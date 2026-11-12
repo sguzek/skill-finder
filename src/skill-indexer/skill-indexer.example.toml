@@ -1,0 +1,34 @@
+# Copy beside the executable as skill-indexer.toml.
+# Machine-specific settings may go in skill-indexer.local.toml beside it.
+[skills]
+root = ""
+discovery_depth = 1 # 0 means unlimited
+include_dirs = []
+
+[embedding]
+provider = "local"
+model = "BAAI/bge-small-en-v1.5"
+
+# Ollama alternative:
+# provider = "ollama"
+# ollama_url = "http://localhost:11434"
+# ollama_model = "nomic-embed-text"
+
+# API mode sends skill text to the configured external service.
+# Set the key in the environment; never put it in this file.
+# provider = "api"
+# model = "your-embedding-model-revision"
+# api_url = "https://your-provider.example/v1/embeddings"
+# api_key_env = "SKILL_EMBEDDING_API_KEY"
+# dimensions = 1024
+# batch_size = 32
+# document_parameters = { input_type = "search_document" }
+# query_parameters = { input_type = "search_query" }
+
+# Batch CLI alternative; the adapter reads one JSON batch and returns embeddings.
+# provider = "cli"
+# model = "your-embedding-model-revision"
+# cli_program = "C:/Python/python.exe"
+# cli_args = ["D:/adapters/embed.py", "--batch"]
+# cli_timeout_seconds = 120
+# api_key_env = "SKILL_EMBEDDING_API_KEY" # Optional inherited credential name.

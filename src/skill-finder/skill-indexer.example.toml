@@ -1,0 +1,19 @@
+# Copy beside skill-finder as skill-indexer.toml; local overrides use skill-indexer.local.toml.
+# Automatic embedding settings must match the published manifest.
+# For host/session functions, change provider below to "external".
+[skills]
+root = "" # Infer the parent of the executable's directory; SKILLS_ROOT can override.
+
+[embedding]
+provider = "local"
+model = "BAAI/bge-small-en-v1.5"
+
+# Session alternative: provider = "external". Encoder settings come from the index.
+# No API key or local model is needed. Call skill_prepare_query, obtain its query
+# vector through your host embedding function, then skill_search with vector+identity.
+
+[output]
+max_results_default = 5
+
+# API mode sends query text to the configured service. Store its key in the named environment variable.
+# provider, model, api_url, and api_key_env belong under [embedding].

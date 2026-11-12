@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "judgment_status": "provisional assistant-authored development set; user review required before model selection",
+  "cases": [
+    {"id":"code-review-short","group":"review","query":"code review","relevant":{"code-review-and-quality":2,"sdd-code-review":1,"rust-code-review":1},"hard_negatives":["cv-review","copy-editing"]},
+    {"id":"code-review-paraphrase","group":"review","query":"find defects in my implementation before i merge it","relevant":{"code-review-and-quality":2,"sdd-code-review":1},"hard_negatives":["cv-review","copy-editing"]},
+    {"id":"rust-review","group":"review","query":"check rust changes for ownership mistakes and thread safety","relevant":{"rust-code-review":2},"hard_negatives":["cv-review","golang-security"]},
+    {"id":"cv-review","group":"review","query":"review my cv against the job description","relevant":{"cv-review":2,"cv-optimisation":1},"hard_negatives":["code-review-and-quality","sdd-code-review"]},
+    {"id":"cv-paraphrase","group":"review","query":"does my employment history demonstrate the experience this vacancy requires","relevant":{"cv-review":2,"cv-optimisation":1},"hard_negatives":["code-review-and-quality"]},
+    {"id":"spec-review","group":"review","query":"check that the specification matches the original request without invented requirements","relevant":{"sdd-review-spec":2},"hard_negatives":["cv-review","sdd-code-review"]},
+    {"id":"copy-edit","group":"review","query":"polish the wording and clarity of existing marketing copy","relevant":{"copy-editing":2},"hard_negatives":["code-review-and-quality","cv-review"]},
+    {"id":"interview","group":"intent","query":"rehearse answers to questions a hiring manager might ask me","relevant":{"job-interview-preparation":2},"hard_negatives":["customer-research"]},
+    {"id":"simplify-code","group":"intent","query":"make working code easier to understand without changing what it does","relevant":{"code-simplification":2},"hard_negatives":["copy-editing"]},
+    {"id":"api-design","group":"intent","query":"design a stable rest interface and define how clients handle errors","relevant":{"api-and-interface-design":2},"hard_negatives":["aldc-skill-api"]},
+    {"id":"browser-debug","group":"intent","query":"inspect the dom and console to diagnose a broken browser page","relevant":{"browser-testing-with-devtools":2,"webapp-testing":1},"hard_negatives":["seo-audit"]},
+    {"id":"rust-tests","group":"intent","query":"write property based tests and integration tests for a rust crate","relevant":{"rust-testing":2,"rust-coverage-meaningful-tests":1},"hard_negatives":["go-test-quality","aldc-skill-testing"]},
+    {"id":"go-runtime","group":"intent","query":"diagnose a goroutine leak and deadlock in a go service","relevant":{"go-troubleshooting":2},"hard_negatives":["rust-code-review"]},
+    {"id":"ci-pipeline","group":"intent","query":"automate builds tests and deployment in a continuous integration pipeline","relevant":{"ci-cd-and-automation":2},"hard_negatives":["content-strategy"]},
+    {"id":"customer-research","group":"intent","query":"interview customers to understand their pain points and buying decisions","relevant":{"customer-research":2,"babok":1},"hard_negatives":["job-interview-preparation"]},
+    {"id":"pricing","group":"intent","query":"decide how much to charge and how to package subscription tiers","relevant":{"pricing-strategy":2},"hard_negatives":["paid-ads"]},
+    {"id":"seo","group":"intent","query":"investigate why search engines are not indexing my website","relevant":{"seo-audit":2},"hard_negatives":["browser-testing-with-devtools"]},
+    {"id":"signup","group":"intent","query":"reduce the number of people abandoning account registration","relevant":{"signup-flow-cro":2},"hard_negatives":["onboarding-cro","form-cro"]},
+    {"id":"onboarding","group":"intent","query":"help users reach their first useful result after they have created an account","relevant":{"onboarding-cro":2},"hard_negatives":["signup-flow-cro"]},
+    {"id":"bc-events","group":"business-central","query":"create an event subscriber for a business central extension","relevant":{"aldc-skill-events":2},"hard_negatives":["email-sequence"]},
+    {"id":"bc-permissions","group":"business-central","query":"give business central users only the table permissions they need","relevant":{"aldc-skill-permissions":2},"hard_negatives":["paid-ads"]},
+    {"id":"bc-translation","group":"business-central","query":"translate business central extension captions using xlf files","relevant":{"aldc-skill-translate":2},"hard_negatives":["aldc-skill-migrate"]},
+    {"id":"bc-runtime","group":"business-central","query":"use telemetry and snapshot debugging to find an al runtime error","relevant":{"aldc-skill-debug":2},"hard_negatives":["go-troubleshooting"]},
+    {"id":"bc-setup","group":"business-central","query":"build a guided assisted setup wizard for a business central extension","relevant":{"aldc-bc-setup-wizard-generator":2},"hard_negatives":["signup-flow-cro"]}
+  ]
+}

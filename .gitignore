@@ -1,0 +1,12 @@
+/temp/
+/src/*/target/
+/src/*/native/
+/src/**/skill-indexer.local.toml
+/.index/
+/app/target/
+/app/shots/
+/src/*/temp/
+/src/*/prompt-doctor/
+/capture/
+/checks/
+/build-activity.log
