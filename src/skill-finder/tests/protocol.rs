@@ -1,7 +1,10 @@
 #[path = "../src/protocol.rs"]
 mod protocol;
 
-use protocol::{Request, error_response, parse_command, parse_json};
+use protocol::{
+    Request, RequestBatch, error_response, parse_command, parse_command_batch, parse_json,
+    parse_json_batch,
+};
 use serde_json::json;
 use skill_finder::{errors, preprocess};
 
@@ -82,12 +85,92 @@ fn json_debug_rejects_non_boolean_values_without_echoing_query() {
 }
 
 #[test]
-fn rejects_json_that_is_not_one_object_without_echoing_it() {
-    // Malformed and non-object input returns a safe canonical error.
+fn rejects_json_that_is_not_an_object_or_array_without_echoing_it() {
+    // Non-JSON values use the top-level shape guidance without leaking request text.
     let error = parse_json(r#"["private query"]"#, 5).unwrap_err();
-    assert!(error.contains("The request is not valid JSON ("));
+    assert!(error.contains("The request must be a JSON object or a nonempty array"));
     assert!(!error.contains("private query"));
-    assert!(error.contains("Send one JSON object"));
+    assert!(error.contains("Send {\"query\":\"code review\"}"));
+}
+
+#[test]
+fn parses_json_batch_of_strings_and_objects() {
+    // Each array entry becomes its own validated search and preserves its own options.
+    assert_eq!(
+        parse_json_batch(
+            r#"["code review", {"query":"write tests","top_n":3,"debug":true}]"#,
+            5
+        ),
+        Ok(RequestBatch {
+            requests: vec![
+                Request {
+                    query: "code review".into(),
+                    top_n: 5,
+                    debug: false,
+                    prepare: false,
+                    external_embedding: None
+                },
+                Request {
+                    query: "write tests".into(),
+                    top_n: 3,
+                    debug: true,
+                    prepare: false,
+                    external_embedding: None
+                },
+            ],
+            batch: true,
+        })
+    );
+}
+
+#[test]
+fn single_json_object_has_non_batch_shape() {
+    // A single request object remains distinguishable from even a one-entry array.
+    assert!(
+        !parse_json_batch(r#"{"query":"code review"}"#, 5)
+            .unwrap()
+            .batch
+    );
+    assert!(parse_json_batch(r#"["code review"]"#, 5).unwrap().batch);
+}
+
+#[test]
+fn json_batch_reports_first_invalid_entry_and_rejects_preparation() {
+    // Whole-batch validation identifies the first bad one-based position before execution.
+    let invalid = parse_json_batch(r#"["code review", {"top_n":2}, "later"]"#, 5).unwrap_err();
+    assert!(invalid.starts_with("Batch entry 2: "));
+    let prepare = parse_json_batch(
+        r#"["code review", {"tool":"skill_prepare_query","query":"write tests"}]"#,
+        5,
+    )
+    .unwrap_err();
+    assert!(prepare.starts_with("Batch entry 2: skill_prepare_query is not supported"));
+}
+
+#[test]
+fn empty_nested_and_wrong_type_batches_are_rejected() {
+    // Empty arrays, nested arrays, and unsupported entry types cannot reach execution.
+    assert!(
+        parse_json_batch("[]", 5)
+            .unwrap_err()
+            .contains("search batch is empty")
+    );
+    for input in [r#"[["code review"]]"#, r#"[null]"#] {
+        assert!(
+            parse_json_batch(input, 5)
+                .unwrap_err()
+                .contains("Batch entry 1:")
+        );
+    }
+}
+
+#[test]
+fn malformed_json_message_offers_object_and_batch_example() {
+    // Syntax errors use the updated message with both accepted input shapes.
+    let error = parse_json_batch("{broken", 5).unwrap_err();
+    assert!(error.starts_with("The request is not valid JSON ("));
+    assert!(error.contains("one JSON request object or a nonempty array"));
+    assert!(error.contains(r#"[{"query":"code review"},{"query":"write tests"}]"#));
 }
 
 #[test]
@@ -145,21 +228,53 @@ fn rejects_non_integer_or_out_of_range_top_n_with_actual_value() {
 }
 
 #[test]
-fn parses_search_command_with_joined_query_and_top_n() {
-    // Shell-separated words form one query and accept the equivalent JSON limit.
+fn parses_search_command_as_independent_queries_with_top_n() {
+    // Every positional argument is a literal independent query and flags apply to each.
     let args = vec!["search", "code", "review", "--top-n", "7"]
         .into_iter()
         .map(String::from)
         .collect::<Vec<_>>();
     assert_eq!(
-        parse_command(&args, 5),
-        Ok(Request {
-            query: "code review".into(),
-            top_n: 7,
-            debug: false,
-            prepare: false,
-            external_embedding: None
+        parse_command_batch(&args, 5),
+        Ok(RequestBatch {
+            requests: vec!["code", "review"]
+                .into_iter()
+                .map(|query| Request {
+                    query: query.into(),
+                    top_n: 7,
+                    debug: false,
+                    prepare: false,
+                    external_embedding: None
+                })
+                .collect(),
+            batch: true,
         })
+    );
+}
+
+#[test]
+fn command_batch_flags_apply_to_every_query_and_invalid_later_query_is_located() {
+    // Shared command flags are copied to each literal query and failures use one-based positions.
+    let args = vec!["search", "one", "two", "--top-n", "7", "--debug"]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    let batch = parse_command_batch(&args, 5).unwrap();
+    assert!(
+        batch
+            .requests
+            .iter()
+            .all(|request| request.top_n == 7 && request.debug)
+    );
+
+    let invalid = vec!["search", "one", "!!!"]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    assert!(
+        parse_command_batch(&invalid, 5)
+            .unwrap_err()
+            .starts_with("Batch entry 2: ")
     );
 }
 
@@ -180,32 +295,25 @@ fn parses_bare_quoted_query() {
 }
 
 #[test]
-fn parses_bare_split_query_with_top_n() {
-    // Positional words remain one query when the optional result limit follows them.
+fn command_wrapper_rejects_multiple_queries_instead_of_joining() {
+    // The single-request compatibility API makes multi-query use explicit and actionable.
     let args = vec!["code", "review", "--top-n", "7"]
         .into_iter()
         .map(String::from)
         .collect::<Vec<_>>();
-    assert_eq!(
-        parse_command(&args, 5),
-        Ok(Request {
-            query: "code review".into(),
-            top_n: 7,
-            debug: false,
-            prepare: false,
-            external_embedding: None
-        })
-    );
+    let error = parse_command(&args, 5).unwrap_err();
+    assert!(error.contains("multiple query arguments"));
+    assert!(parse_command_batch(&args, 5).unwrap().batch);
 }
 
 #[test]
 fn command_debug_flag_is_accepted_in_bare_and_search_forms() {
     // A no-value debug flag enables the same request option in either command form.
-    let bare = vec!["code", "review", "--debug"]
+    let bare = vec!["code review", "--debug"]
         .into_iter()
         .map(String::from)
         .collect::<Vec<_>>();
-    let search = vec!["search", "code", "review", "--debug"]
+    let search = vec!["search", "code review", "--debug"]
         .into_iter()
         .map(String::from)
         .collect::<Vec<_>>();
@@ -229,11 +337,11 @@ fn repeated_debug_flag_is_rejected_with_actionable_error() {
 #[test]
 fn bare_and_search_forms_match_json_for_defaults_and_count_errors() {
     // The bare command preserves the established search and JSON request semantics.
-    let bare = vec!["code", "review"]
+    let bare = vec!["code review"]
         .into_iter()
         .map(String::from)
         .collect::<Vec<_>>();
-    let search = vec!["search", "code", "review"]
+    let search = vec!["search", "code review"]
         .into_iter()
         .map(String::from)
         .collect::<Vec<_>>();

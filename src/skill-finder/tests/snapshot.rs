@@ -50,7 +50,7 @@ fn is_absolute_index_path(path: &str) -> bool {
 }
 
 fn identity() -> Value {
-    json!({"provider":"local", "model":"demo", "preprocessing_version":1})
+    json!({"provider":"local", "model":"demo", "preprocessing_version":2})
 }
 
 #[test]
@@ -65,6 +65,7 @@ fn loads_a_published_index_and_compares_identity_in_order() {
     );
     let loaded = snapshot::load(dir.path(), &identity()).unwrap();
     assert_eq!(loaded.records.len(), 1);
+    assert_eq!(loaded.description, None);
     assert_eq!(loaded.records[0].file, expected_file);
     assert_eq!(
         loaded.records[0].embedding_text,
@@ -203,7 +204,7 @@ fn identity_mismatches_take_precedence_over_manifest_identity_validation() {
     write_fixture(
         dir.path(),
         &json!([]),
-        &json!({"provider":"local", "preprocessing_version":1}),
+        &json!({"provider":"local", "preprocessing_version":2}),
     );
     let missing = snapshot::load(dir.path(), &identity()).unwrap_err();
     assert!(missing.contains("model is \"<absent>\""));
@@ -211,7 +212,7 @@ fn identity_mismatches_take_precedence_over_manifest_identity_validation() {
     write_fixture(
         dir.path(),
         &json!([]),
-        &json!({"provider":false, "model":"demo", "preprocessing_version":1}),
+        &json!({"provider":false, "model":"demo", "preprocessing_version":2}),
     );
     let wrong_type = snapshot::load(dir.path(), &identity()).unwrap_err();
     assert!(wrong_type.contains("provider is \"false\""));
@@ -259,7 +260,7 @@ fn rejects_legacy_relative_paths_with_a_rebuild_instruction() {
     );
     let error = snapshot::load(dir.path(), &identity()).unwrap_err();
     assert!(error.contains("absolute"));
-    assert!(error.contains("skill-indexer rebuild"));
+    assert!(error.contains("skill-finder rebuild"));
 }
 
 #[test]
@@ -272,14 +273,14 @@ fn rejects_missing_or_empty_embedded_text_as_legacy_schema_one_data() {
     write_fixture(dir.path(), &json!([base]), &identity());
     let missing = snapshot::load(dir.path(), &identity()).unwrap_err();
     assert!(missing.contains("embedding text"));
-    assert!(missing.contains("skill-indexer rebuild"));
+    assert!(missing.contains("skill-finder rebuild"));
 
     let mut empty = base;
     empty["embedding_text"] = json!("");
     write_fixture(dir.path(), &json!([empty]), &identity());
     let empty = snapshot::load(dir.path(), &identity()).unwrap_err();
     assert!(empty.contains("embedding text"));
-    assert!(empty.contains("skill-indexer rebuild"));
+    assert!(empty.contains("skill-finder rebuild"));
 }
 
 #[test]
@@ -379,14 +380,14 @@ fn standalone_rejects_invalid_encoder_metadata() {
     let dir = tempdir().unwrap();
     let (path, envelope) = single_file(dir.path());
     for identity in [
-        json!({"provider":"unknown","model":"demo","preprocessing_version":1}),
-        json!({"provider":"local","model":"","preprocessing_version":1}),
-        json!({"provider":"local","model":"demo","endpoint":"https://example.test","preprocessing_version":1}),
-        json!({"provider":"api","model":"demo","endpoint":"file:///model","preprocessing_version":1}),
-        json!({"provider":"ollama","model":"demo","preprocessing_version":1}),
-        json!({"provider":"local","model":"demo","query_prefix":"","preprocessing_version":1}),
-        json!({"provider":"local","model":"demo","query_parameters":{},"preprocessing_version":1}),
-        json!({"provider":"api","model":"demo","endpoint":"https://example.test","query_parameters":{"model":"other"},"preprocessing_version":1}),
+        json!({"provider":"unknown","model":"demo","preprocessing_version":2}),
+        json!({"provider":"local","model":"","preprocessing_version":2}),
+        json!({"provider":"local","model":"demo","endpoint":"https://example.test","preprocessing_version":2}),
+        json!({"provider":"api","model":"demo","endpoint":"file:///model","preprocessing_version":2}),
+        json!({"provider":"ollama","model":"demo","preprocessing_version":2}),
+        json!({"provider":"local","model":"demo","query_prefix":"","preprocessing_version":2}),
+        json!({"provider":"local","model":"demo","query_parameters":{},"preprocessing_version":2}),
+        json!({"provider":"api","model":"demo","endpoint":"https://example.test","query_parameters":{"model":"other"},"preprocessing_version":2}),
     ] {
         let mut invalid = envelope.clone();
         invalid["embedding_parameters"] = identity.clone();
@@ -415,16 +416,36 @@ fn standalone_rejects_invalid_envelope() {
 }
 
 #[test]
-fn unsupported_preprocessing_fails_before_preparation() {
+fn standalone_description_is_optional_and_typed() {
+    // Older JSON envelopes omit the field while a present description must be a string.
+    let dir = tempdir().unwrap();
+    let (path, mut envelope) = single_file(dir.path());
+    fs::write(&path, envelope.to_string()).unwrap();
+    assert_eq!(snapshot::load_file(&path).unwrap().description, None);
+    envelope["description"] = json!("");
+    fs::write(&path, envelope.to_string()).unwrap();
+    assert_eq!(
+        snapshot::load_file(&path).unwrap().description.as_deref(),
+        Some("")
+    );
+    envelope["description"] = json!(false);
+    fs::write(&path, envelope.to_string()).unwrap();
+    assert!(snapshot::load_file(&path).is_err());
+}
+
+#[test]
+fn rejects_v1_and_accepts_v2_preprocessing() {
     // An unavailable preprocessing implementation cannot silently prepare version-one input.
     let dir = tempdir().unwrap();
     let (path, mut envelope) = single_file(dir.path());
-    envelope["embedding_parameters"]["preprocessing_version"] = json!(2);
+    fs::write(&path, envelope.to_string()).unwrap();
+    assert!(snapshot::load_file(&path).is_ok());
+    envelope["embedding_parameters"]["preprocessing_version"] = json!(1);
     fs::write(&path, envelope.to_string()).unwrap();
     assert!(
         snapshot::load_file(&path)
             .unwrap_err()
-            .contains("unsupported preprocessing version 2")
+            .contains("unsupported preprocessing version 1")
     );
 }
 
@@ -433,9 +454,9 @@ fn legacy_validates_actual_encoder_metadata() {
     // Legacy compatibility is checksum-validated data loading, with the same encoder safety checks.
     let dir = tempdir().unwrap();
     for parameters in [
-        json!({"provider":"unknown","model":"demo","preprocessing_version":1}),
-        json!({"provider":"local","model":"demo","preprocessing_version":2}),
-        json!({"provider":"api","model":"demo","endpoint":"file:///model","preprocessing_version":1}),
+        json!({"provider":"unknown","model":"demo","preprocessing_version":2}),
+        json!({"provider":"local","model":"demo","preprocessing_version":1}),
+        json!({"provider":"api","model":"demo","endpoint":"file:///model","preprocessing_version":2}),
     ] {
         write_fixture(dir.path(), &json!([]), &parameters);
         assert!(
@@ -447,10 +468,10 @@ fn legacy_validates_actual_encoder_metadata() {
 
 #[test]
 fn selected_schema_and_records_name_remedy() {
-    // Every explicit-file failure must repair that publication rather than rebuilding the default.
+    // Legacy schema migration preserves the artifact; invalid records identify their publication.
     let dir = tempdir().unwrap();
     let (path, envelope) = single_file(dir.path());
-    let remedy = format!("skill-indexer rebuild --output \"{}\"", path.display());
+    let remedy = format!("skill-finder rebuild --index-path \"{}\"", path.display());
     for (field, value) in [
         ("schema_version", json!(4)),
         (
@@ -465,6 +486,118 @@ fn selected_schema_and_records_name_remedy() {
         invalid[field] = value;
         fs::write(&path, invalid.to_string()).unwrap();
         let error = snapshot::load_file(&path).unwrap_err();
-        assert!(error.contains(&remedy), "{error}");
+        assert!(error.contains(&path.display().to_string()), "{error}");
+        let expected_remedy = if field == "schema_version" {
+            "skill-finder build --index-path NEW.sqlite"
+        } else {
+            &remedy
+        };
+        assert!(error.contains(expected_remedy), "{error}");
+    }
+}
+
+#[test]
+fn default_prefers_the_skills_root_index_before_legacy_locations() {
+    // The current root-local destination wins over installation and skills-root legacy snapshots.
+    let dir = tempdir().unwrap();
+    let skills = dir.path().join("skills");
+    let install = dir.path().join("install");
+    fs::create_dir_all(&skills).unwrap();
+    fs::create_dir_all(install.join("index")).unwrap();
+    write_fixture(
+        &skills,
+        &json!([skill(&skills, "legacy/SKILL.md")]),
+        &identity(),
+    );
+    let mut envelope = single_file(&skills).1;
+    envelope["skills"][0]["name"] = json!("root-local");
+    let root_index = skills.join("skill-finder.index.sqlite");
+    fs::write(&root_index, envelope.to_string()).unwrap();
+    fs::write(install.join("index/index.sqlite"), b"not a database").unwrap();
+
+    let loaded = snapshot::load_default(&install, &skills).unwrap();
+
+    assert_eq!(loaded.records[0].name, "root-local");
+}
+
+#[test]
+fn invalid_first_default_candidate_does_not_fall_through() {
+    // A broken current default must report its own path instead of searching older snapshots.
+    let dir = tempdir().unwrap();
+    let skills = dir.path().join("skills");
+    fs::create_dir_all(&skills).unwrap();
+    write_fixture(
+        &skills,
+        &json!([skill(&skills, "legacy/SKILL.md")]),
+        &identity(),
+    );
+    let selected = skills.join("skill-finder.index.sqlite");
+    fs::write(&selected, b"broken snapshot").unwrap();
+
+    let error = snapshot::load_default(dir.path(), &skills).unwrap_err();
+
+    assert!(error.contains(&selected.display().to_string()), "{error}");
+    assert!(error.contains("cannot be read"), "{error}");
+}
+
+#[test]
+fn missing_default_names_the_current_root_local_destination() {
+    // Missing-index guidance names the selected current default file the indexer should create.
+    let dir = tempdir().unwrap();
+    let skills = dir.path().join("skills");
+    fs::create_dir_all(&skills).unwrap();
+
+    let error = snapshot::load_default(dir.path(), &skills).unwrap_err();
+
+    assert_eq!(
+        error,
+        format!(
+            "No skill index was found at {}. Build one first by running: skill-finder build",
+            skills.join("skill-finder.index.sqlite").display()
+        )
+    );
+}
+
+#[test]
+fn legacy_schema_errors_match_the_catalogue() {
+    // Legacy format errors migrate to a distinct SQLite file and preserve the old artifact.
+    let path = std::path::Path::new("old-index.json");
+    let expected = "The legacy index at old-index.json uses unsupported schema version 9. Build it to a separate SQLite destination with skill-finder build --index-path NEW.sqlite, or update skill-finder if the index schema is newer.";
+    assert_eq!(skill_finder::errors::schema(path, &json!(9)), expected);
+    assert_eq!(
+        skill_finder::errors::selected_schema(path, &json!(9)),
+        expected
+    );
+}
+
+#[test]
+fn diagnostics_recommend_unified_build_and_rebuild_commands() {
+    // Incremental repairs use build, while incompatible snapshots need a full unified rebuild.
+    use skill_finder::errors;
+
+    let path = std::path::Path::new("skills/skill-index.sqlite");
+    let index = errors::no_index(path);
+    assert!(index.contains("skill-finder build"), "{index}");
+
+    let selected_missing = errors::selected_missing(path);
+    assert!(
+        selected_missing.contains("skill-finder build --index-path \"skills/skill-index.sqlite\""),
+        "{selected_missing}"
+    );
+
+    let legacy_schema = errors::schema(path, &json!(2));
+    assert!(
+        legacy_schema.contains("skill-finder build --index-path NEW.sqlite"),
+        "{legacy_schema}"
+    );
+
+    for message in [
+        errors::selected_database_schema(path, 3),
+        errors::recovery(path),
+        errors::incomplete(path),
+        errors::manifest(path),
+    ] {
+        assert!(message.contains("skill-finder rebuild"), "{message}");
+        assert!(!message.contains("skill-indexer"), "{message}");
     }
 }

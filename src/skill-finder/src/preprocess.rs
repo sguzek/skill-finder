@@ -1,5 +1,5 @@
 /// Version of the stable text normalization rules used for skill embeddings.
-pub const PREPROCESSING_VERSION: u32 = 1;
+pub const PREPROCESSING_VERSION: u32 = 2;
 
 /// Normalizes Markdown and plain text into stable lowercase prose.
 pub fn normalize(input: &str) -> String {

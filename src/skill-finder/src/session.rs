@@ -63,7 +63,7 @@ where
     let prepared = prepare(&snapshot, &request.query);
     let vector = embed(&prepared)?;
     validate_vector(&vector, prepared.dimensions)?;
-    search::rank(&vector, &snapshot.records, request.top_n)
+    search::rank_query(&request.query, &vector, &snapshot.records, request.top_n)
 }
 
 /// Execute a JSON preparation or externally embedded search request.
@@ -85,14 +85,22 @@ pub fn execute(
         snapshot::compare_identity(&snapshot.embedding_parameters, &supplied.parameters)?;
         return Err("The supplied embedding identity does not match the current index. Call skill_prepare_query again and use its encoder settings and embedding_parameters.".into());
     }
+    let supplied = request.external_embedding.as_ref();
+    if let Some(supplied) = supplied {
+        validate_vector(&supplied.vector, prepared.dimensions)?;
+    }
     if snapshot.records.is_empty() {
         return Ok(json!({"results":[]}).to_string());
     }
-    let supplied = request.external_embedding.as_ref().ok_or_else(|| {
+    let supplied = supplied.ok_or_else(|| {
         "This session search requires an embedding. Call skill_prepare_query, encode its input with the declared encoder, then call skill_search with embedding and embedding_parameters.".to_owned()
     })?;
-    validate_vector(&supplied.vector, prepared.dimensions)?;
-    let results = search::rank(&supplied.vector, &snapshot.records, request.top_n)?;
+    let results = search::rank_query(
+        &request.query,
+        &supplied.vector,
+        &snapshot.records,
+        request.top_n,
+    )?;
     serialize_results(results, request, &snapshot, &prepared.input)
 }
 
@@ -169,5 +177,5 @@ fn serialize_results(
 }
 
 fn serialization_error() -> String {
-    "The session result cannot be serialized. Check the index and run skill-indexer rebuild.".into()
+    "The session result cannot be serialized. Check the index and run skill-finder rebuild.".into()
 }

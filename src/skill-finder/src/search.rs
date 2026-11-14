@@ -1,6 +1,10 @@
 //! Deterministic cosine ranking for a validated skill snapshot.
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use unicode_normalization::UnicodeNormalization;
 
 /// One ranked skill returned by the finder protocol.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -9,7 +13,7 @@ pub struct SearchResult {
     pub name: String,
     /// Short searchable description.
     pub description: String,
-    /// Relative forward-slash path to the source skill file.
+    /// Published file path to the source skill file.
     pub file: String,
     /// Cosine similarity, clamped to the inclusive range from zero to one.
     pub score: f64,
@@ -48,6 +52,108 @@ pub fn rank(
     });
     results.truncate(top_n);
     Ok(results)
+}
+
+/// Ranks all records with literal skill-name matches before semantic results.
+///
+/// Scores remain cosine similarities; `top_n` is applied after literal priority
+/// and the stable score/name/file ordering.
+pub fn rank_query(
+    query_text: &str,
+    vector: &[f32],
+    records: &[crate::snapshot::SkillRecord],
+    top_n: usize,
+) -> Result<Vec<SearchResult>, String> {
+    let mut results = rank(vector, records, records.len())?
+        .into_iter()
+        .map(|result| {
+            let literal = literal_name_match(query_text, &result.name);
+            (result, literal)
+        })
+        .collect::<Vec<_>>();
+    results.sort_by(|(left, left_literal), (right, right_literal)| {
+        right_literal
+            .cmp(left_literal)
+            .then_with(|| right.score.total_cmp(&left.score))
+            .then_with(|| left.name.as_bytes().cmp(right.name.as_bytes()))
+            .then_with(|| left.file.as_bytes().cmp(right.file.as_bytes()))
+    });
+    results.truncate(top_n);
+    Ok(results.into_iter().map(|(result, _)| result).collect())
+}
+
+/// Returns whether `name` appears as a complete literal name in `query`.
+///
+/// Matching uses NFC normalization and Unicode lowercase, and treats letters,
+/// numbers, combining marks, hyphens, underscores, and colons as name characters.
+pub fn literal_name_match(query: &str, name: &str) -> bool {
+    let query = normalize_name(query);
+    let name = normalize_name(name);
+    if name.is_empty() {
+        return false;
+    }
+    query.char_indices().any(|(start, _)| {
+        if !query[start..].starts_with(&name) {
+            return false;
+        }
+        let end = start + name.len();
+        query[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|value| !is_name_char(value))
+            && query[end..]
+                .chars()
+                .next()
+                .is_none_or(|value| !is_name_char(value))
+    })
+}
+
+fn is_name_char(value: char) -> bool {
+    static NAME_CHAR: OnceLock<Regex> = OnceLock::new();
+    let matcher = NAME_CHAR.get_or_init(|| Regex::new(r"\A[\p{L}\p{N}\p{M}_:-]\z").unwrap());
+    matcher.is_match(value.encode_utf8(&mut [0; 4]))
+}
+
+fn normalize_name(value: &str) -> String {
+    value
+        .nfc()
+        .flat_map(char::to_lowercase)
+        .collect::<String>()
+        .nfc()
+        .collect()
+}
+
+/// Merges per-query results by file, retaining maximum scores and literal priority.
+///
+/// Each batch is assumed to contain results from the same published snapshot;
+/// there is no global result cap or backfill after deduplication.
+pub fn merge_results(batches: Vec<(String, Vec<SearchResult>)>) -> Vec<SearchResult> {
+    let mut merged: HashMap<String, (SearchResult, bool)> = HashMap::new();
+    for (query, results) in batches {
+        for result in results {
+            let literal = literal_name_match(&query, &result.name);
+            match merged.get_mut(&result.file) {
+                Some((current, is_literal)) => {
+                    *is_literal |= literal;
+                    if result.score.total_cmp(&current.score).is_gt() {
+                        current.score = result.score;
+                    }
+                }
+                None => {
+                    merged.insert(result.file.clone(), (result, literal));
+                }
+            }
+        }
+    }
+    let mut results = merged.into_values().collect::<Vec<_>>();
+    results.sort_by(|(left, left_literal), (right, right_literal)| {
+        right_literal
+            .cmp(left_literal)
+            .then_with(|| right.score.total_cmp(&left.score))
+            .then_with(|| left.name.as_bytes().cmp(right.name.as_bytes()))
+            .then_with(|| left.file.as_bytes().cmp(right.file.as_bytes()))
+    });
+    results.into_iter().map(|(result, _)| result).collect()
 }
 
 fn cosine(left: &[f32], right: &[f32]) -> f64 {

@@ -2,7 +2,6 @@
 
 use serde_json::{Value, json};
 use std::env;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 const DEFAULT_MODEL: &str = "BAAI/bge-small-en-v1.5";
@@ -12,6 +11,10 @@ const DEFAULT_MAX_RESULTS: usize = 5;
 /// Effective finder configuration.
 #[derive(Clone, Debug)]
 pub struct Config {
+    /// Root of the installation containing the running binary.
+    pub installation_root: PathBuf,
+    /// Configured index file, overridden by an explicit --index-path selection.
+    pub index_path: Option<PathBuf>,
     /// Absolute path to the skills repository.
     pub root: PathBuf,
     /// Embedding provider settings.
@@ -41,7 +44,6 @@ pub struct EmbeddingConfig {
 
 #[derive(Clone, Debug)]
 struct FileConfig {
-    root: String,
     embedding: EmbeddingConfig,
     max_results_default: usize,
 }
@@ -49,7 +51,6 @@ struct FileConfig {
 impl Default for FileConfig {
     fn default() -> Self {
         Self {
-            root: String::new(),
             embedding: EmbeddingConfig {
                 provider: "local".into(),
                 model: DEFAULT_MODEL.into(),
@@ -67,43 +68,42 @@ impl Default for FileConfig {
 impl Config {
     /// Load, merge, and validate finder configuration beside the running binary.
     pub fn load(binary: &Path, env_root: Option<&str>) -> Result<Self, String> {
-        let binary_dir = binary.parent().ok_or_else(|| {
-            "Cannot determine the configuration folder from the binary path. Check the executable path and run the finder again.".to_string()
-        })?;
-        let mut merged = toml::Value::Table(toml::map::Map::new());
-        for name in ["skill-indexer.toml", "skill-indexer.local.toml"] {
-            let path = binary_dir.join(name);
-            if path.exists() {
-                merge(&mut merged, read_config(&path)?);
-            }
-        }
+        Self::load_selected(binary, env_root, None)
+    }
 
-        let mut file = parse_consumed(&merged)?;
-        if let Some(root) = env_root.filter(|root| !root.is_empty()) {
-            file.root = root.to_string();
-        }
-        if file.root.is_empty() {
-            file.root = binary_dir
-                .parent()
-                .ok_or_else(|| "Cannot infer the skills folder from the binary location. Set skills.root in skill-indexer.toml or set the SKILLS_ROOT environment variable.".to_string())?
-                .to_string_lossy()
-                .into_owned();
-        }
-        let root = PathBuf::from(&file.root);
-        validate_root(&root)?;
+    /// Load finder configuration with an optional explicitly selected config file.
+    pub fn load_selected(
+        binary: &Path,
+        env_root: Option<&str>,
+        config_path: Option<&Path>,
+    ) -> Result<Self, String> {
+        let resolved = crate::settings::load(binary, env_root, config_path, None)?;
+        Self::from_settings(&resolved)
+    }
+
+    /// Parse the finder settings selected by the canonical application resolver.
+    pub fn from_settings(resolved: &crate::settings::Resolved) -> Result<Self, String> {
+        let file = parse_consumed(&resolved.values)?;
         if !(1..=100).contains(&file.max_results_default) {
             return Err(format!(
-                "output.max_results_default is {}, but it must be an integer from 1 to 100. Set it to a value in that range in skill-indexer.toml or skill-indexer.local.toml.",
+                "output.max_results_default is {}, but it must be an integer from 1 to 100. Set it to a value in that range in skill-finder.toml or skill-finder.local.toml.",
                 file.max_results_default
             ));
         }
 
         let config = Self {
-            root,
+            installation_root: resolved.installation_root.clone(),
+            index_path: resolved.explicit_index.then(|| resolved.index_path.clone()),
+            root: resolved.root.clone(),
             embedding: file.embedding,
             max_results_default: file.max_results_default,
         };
         Ok(config)
+    }
+
+    /// Return the default index directly inside the selected skills root.
+    pub fn default_index_path(&self) -> PathBuf {
+        self.root.join("skill-finder.index.sqlite")
     }
 
     /// Return stable embedding identity fields for index compatibility checks.
@@ -119,7 +119,7 @@ impl Config {
         let mut identity = json!({
             "provider": self.embedding.provider,
             "model": model,
-            "preprocessing_version": 1
+            "preprocessing_version": 2
         });
         match self.embedding.provider.as_str() {
             "ollama" => identity["endpoint"] = json!(self.embedding.ollama_url),
@@ -138,7 +138,7 @@ impl Config {
             return Ok(());
         }
         let Some(name) = self.embedding.api_key_env.as_deref() else {
-            return Err("embedding.api_key_env is required for provider api. Set it to the environment variable name containing the API key in skill-indexer.toml or skill-indexer.local.toml.".into());
+            return Err("embedding.api_key_env is required for provider api. Set it to the environment variable name containing the API key in skill-finder.toml or skill-finder.local.toml.".into());
         };
         match env::var(name) {
             Ok(value) if !value.is_empty() => Ok(()),
@@ -147,28 +147,18 @@ impl Config {
     }
 }
 
-fn read_config(path: &Path) -> Result<toml::Value, String> {
-    let contents = fs::read_to_string(path).map_err(|_| {
-        format!("The configuration file {} cannot be read. Check file permissions and encoding, or rename the file to start with defaults.", path.display())
-    })?;
-    toml::from_str(&contents).map_err(|error: toml::de::Error| {
-        let (line, column) = error.span().map_or((1, 1), |span| {
-            let before = &contents[..span.start.min(contents.len())];
-            let line = before.bytes().filter(|byte| *byte == b'\n').count() + 1;
-            let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-            (line, column)
-        });
-        format!("The configuration file {} cannot be read: {} at line {}, column {}. Fix that line, or rename the file to start with defaults.", path.display(), error.message(), line, column)
-    })
-}
-
 fn parse_consumed(value: &toml::Value) -> Result<FileConfig, String> {
     let Some(root_table) = value.as_table() else {
-        return Err("The configuration root must be a TOML table. Correct skill-indexer.toml or skill-indexer.local.toml.".into());
+        return Err("The configuration root must be a TOML table. Correct skill-finder.toml or skill-finder.local.toml.".into());
     };
     let mut config = FileConfig::default();
-    if let Some(skills) = consumed_section(root_table, "skills")? {
-        config.root = string_value(skills, "root", "skills.root", &config.root)?;
+    if let Some(section) = root_table.get("skills")
+        && !section.is_table()
+    {
+        return Err(
+            "skills must be a table. Correct that section in the selected configuration file."
+                .into(),
+        );
     }
     if let Some(embedding) = consumed_section(root_table, "embedding")? {
         config.embedding.provider = string_value(
@@ -184,9 +174,9 @@ fn parse_consumed(value: &toml::Value) -> Result<FileConfig, String> {
         && let Some(value) = output.get("max_results_default")
     {
         let integer = value.as_integer().filter(|number| *number >= 0).ok_or_else(|| {
-                "output.max_results_default must be an integer from 1 to 100. Set it to a value in that range in skill-indexer.toml or skill-indexer.local.toml.".to_string()
+                "output.max_results_default must be an integer from 1 to 100. Set it to a value in that range in skill-finder.toml or skill-finder.local.toml.".to_string()
             })?;
-        config.max_results_default = usize::try_from(integer).map_err(|_| "output.max_results_default must be an integer from 1 to 100. Set it to a value in that range in skill-indexer.toml or skill-indexer.local.toml.".to_string())?;
+        config.max_results_default = usize::try_from(integer).map_err(|_| "output.max_results_default must be an integer from 1 to 100. Set it to a value in that range in skill-finder.toml or skill-finder.local.toml.".to_string())?;
     }
     Ok(config)
 }
@@ -199,7 +189,7 @@ fn consumed_section<'a>(
         return Ok(None);
     };
     value.as_table().map(Some).ok_or_else(|| {
-        format!("{} must be a table. Correct that section in skill-indexer.toml or skill-indexer.local.toml.", name)
+        format!("{} must be a table. Correct that section in skill-finder.toml or skill-finder.local.toml.", name)
     })
 }
 
@@ -213,7 +203,7 @@ fn string_value(
         None => Ok(default.to_string()),
         Some(toml::Value::String(value)) => Ok(value.clone()),
         Some(_) => Err(format!(
-            "{setting} must be a string. Correct that setting in skill-indexer.toml or skill-indexer.local.toml."
+            "{setting} must be a string. Correct that setting in skill-finder.toml or skill-finder.local.toml."
         )),
     }
 }
@@ -227,26 +217,9 @@ fn optional_string(
         None => Ok(None),
         Some(toml::Value::String(value)) => Ok(Some(value.clone())),
         Some(_) => Err(format!(
-            "{setting} must be a string. Correct that setting in skill-indexer.toml or skill-indexer.local.toml."
+            "{setting} must be a string. Correct that setting in skill-finder.toml or skill-finder.local.toml."
         )),
     }
-}
-
-fn validate_root(root: &Path) -> Result<(), String> {
-    if !root.is_absolute() {
-        return Err(format!(
-            "skills.root must be an absolute path, but {} is relative. Set skills.root or SKILLS_ROOT to an absolute folder path.",
-            root.display()
-        ));
-    }
-    if !root.is_dir() {
-        return Err(format!(
-            "Cannot find the skills folder: {} does not exist or cannot be read. Set skills.root in skill-indexer.toml, or set the SKILLS_ROOT environment variable.",
-            root.display()
-        ));
-    }
-    fs::read_dir(root).map_err(|_| format!("Cannot read the skills folder {}. Check folder permissions or set skills.root to an accessible folder.", root.display()))?;
-    Ok(())
 }
 
 fn normalize_model(value: &str) -> String {
@@ -258,22 +231,6 @@ fn normalize_model(value: &str) -> String {
         .filter(|character| character.is_ascii_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
-}
-
-fn merge(base: &mut toml::Value, overlay: toml::Value) {
-    match (base, overlay) {
-        (toml::Value::Table(base), toml::Value::Table(overlay)) => {
-            for (key, value) in overlay {
-                match base.get_mut(&key) {
-                    Some(existing) => merge(existing, value),
-                    None => {
-                        base.insert(key, value);
-                    }
-                }
-            }
-        }
-        (base, overlay) => *base = overlay,
-    }
 }
 
 /// Input preparation, provider batching, and external adapter settings.
@@ -358,7 +315,7 @@ impl EmbeddingOptions {
             || !(1..=256).contains(&self.batch_size)
             || self.cli_timeout_seconds == 0
         {
-            return Err("Embedding dimensions, batch_size, or cli_timeout_seconds are invalid. Use positive dimensions, batch_size from 1 to 256, and a positive timeout in skill-indexer.toml.".into());
+            return Err("Embedding dimensions, batch_size, or cli_timeout_seconds are invalid. Use positive dimensions, batch_size from 1 to 256, and a positive timeout in skill-finder.toml.".into());
         }
         for parameters in [&self.document_parameters, &self.query_parameters] {
             if parameters.keys().any(|key| {
@@ -459,5 +416,5 @@ impl Config {
 }
 
 fn index_settings_error() -> String {
-    "The selected index has invalid embedding parameters. Rebuild it with a compatible skill-indexer binary.".into()
+    "The selected index has invalid embedding parameters. Rebuild it with a compatible skill-finder binary by running `skill-finder rebuild`.".into()
 }

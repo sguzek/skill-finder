@@ -38,13 +38,9 @@ fn finder_local_provider_reports_missing_model_without_creating_cache() {
         .err()
         .expect("model is absent");
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), before);
-    assert!(error.contains("skill-indexer rebuild"));
+    assert!(error.contains("skill-finder build"));
     assert!(error.contains("all-MiniLM-L6-v2"));
-    let model_path = root
-        .path()
-        .join(".index")
-        .join("models")
-        .join("all-MiniLM-L6-v2");
+    let model_path = root.path().join("models").join("all-MiniLM-L6-v2");
     assert_eq!(
         error,
         errors::missing_model("all-MiniLM-L6-v2", &model_path)
@@ -55,7 +51,7 @@ fn finder_local_provider_reports_missing_model_without_creating_cache() {
 fn finder_local_provider_preserves_partial_cache_and_reports_missing_model() {
     // An interrupted acquisition remains untouched and is never opened or cleaned by the finder.
     let root = tempfile::tempdir().unwrap();
-    let partial = root.path().join(".index/models/all-MiniLM-L6-v2.partial");
+    let partial = root.path().join("models/all-MiniLM-L6-v2.partial");
     std::fs::create_dir_all(&partial).unwrap();
     std::fs::write(partial.join("sentinel"), b"keep").unwrap();
     let before = std::fs::read(partial.join("sentinel")).unwrap();
@@ -63,14 +59,14 @@ fn finder_local_provider_preserves_partial_cache_and_reports_missing_model() {
         .err()
         .expect("partial model is unavailable");
     assert_eq!(std::fs::read(partial.join("sentinel")).unwrap(), before);
-    assert!(error.contains("skill-indexer rebuild"));
+    assert!(error.contains("skill-finder build"));
 }
 
 #[test]
 fn finder_local_provider_leaves_incomplete_hugging_face_snapshot_untouched() {
     // A malformed completed cache is reported without adding, deleting, or rewriting files.
     let root = tempfile::tempdir().unwrap();
-    let folder = root.path().join(".index/models/all-MiniLM-L6-v2");
+    let folder = root.path().join("models/all-MiniLM-L6-v2");
     let repository = folder.join("models--Qdrant--all-MiniLM-L6-v2-onnx");
     let snapshot = repository.join("snapshots").join("revision-one");
     std::fs::create_dir_all(repository.join("refs")).unwrap();
@@ -82,11 +78,7 @@ fn finder_local_provider_leaves_incomplete_hugging_face_snapshot_untouched() {
         .err()
         .expect("required model files are missing");
     assert_eq!(cache_files(&folder), before);
-    let expected_folder = root
-        .path()
-        .join(".index")
-        .join("models")
-        .join("all-MiniLM-L6-v2");
+    let expected_folder = root.path().join("models").join("all-MiniLM-L6-v2");
     assert_eq!(
         error,
         errors::missing_model("all-MiniLM-L6-v2", &expected_folder)
@@ -99,7 +91,10 @@ fn explicitly_selected_cached_model_returns_repeatable_vector() {
     // An opt-in real-cache smoke test verifies finder inference matches the registry model metadata.
     let root = std::env::var_os("SKILL_FINDER_LOCAL_MODEL_SMOKE_ROOT")
         .expect("set SKILL_FINDER_LOCAL_MODEL_SMOKE_ROOT to an existing skills root");
-    let mut provider = embed::create(Path::new(&root), &settings("local", "")).unwrap();
+    let mut selected = settings("local", "");
+    selected.model = std::env::var("SKILL_FINDER_LOCAL_MODEL_SMOKE_MODEL")
+        .unwrap_or_else(|_| "BAAI/bge-small-en-v1.5".to_owned());
+    let mut provider = embed::create(Path::new(&root), &selected).unwrap();
     assert_eq!(provider.tokenization(), "local-model");
     assert_eq!(
         provider.tokens("code review").unwrap(),
@@ -140,7 +135,7 @@ fn invalid_cached_onnx_failure_emits_no_process_output() {
     let root = tempfile::tempdir().unwrap();
     let repository = root
         .path()
-        .join(".index/models/all-MiniLM-L6-v2/models--Qdrant--all-MiniLM-L6-v2-onnx");
+        .join("models/all-MiniLM-L6-v2/models--Qdrant--all-MiniLM-L6-v2-onnx");
     let snapshot = repository.join("snapshots/revision-one");
     std::fs::create_dir_all(repository.join("refs")).unwrap();
     std::fs::create_dir_all(&snapshot).unwrap();
@@ -412,3 +407,4 @@ fn assert_test_harness_only(output: &[u8], test_name: &str) {
         "unexpected stdout: {stdout}"
     );
 }
+use skill_finder::settings;

@@ -116,7 +116,7 @@ fn normalization_is_idempotent_and_version_is_one() {
     // Stable normalization lets the indexer and finder share versioned output.
     let once = normalize("## Hello **WORLD** https://example.test");
     assert_eq!(normalize(&once), once);
-    assert_eq!(PREPROCESSING_VERSION, 1);
+    assert_eq!(PREPROCESSING_VERSION, 2);
 }
 
 #[test]

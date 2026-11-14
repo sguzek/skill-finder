@@ -7,7 +7,7 @@ use skill_finder::{
 use std::{fs, path::Path};
 
 fn fixture(root: &Path) -> Value {
-    let identity = json!({"provider":"cli","model":"encoder-revision-1","preprocessing_version":1,"query_prefix":"query: ","query_parameters":{"task":"retrieval.query"},"dimensions":2});
+    let identity = json!({"provider":"cli","model":"encoder-revision-1","preprocessing_version":2,"query_prefix":"query: ","query_parameters":{"task":"retrieval.query"},"dimensions":2});
     let data = root.join(".index/data");
     fs::create_dir_all(&data).unwrap();
     let file = root
@@ -22,11 +22,39 @@ fn fixture(root: &Path) -> Value {
     identity
 }
 
+fn add_semantic_distractor(root: &Path) {
+    let data = root.join(".index/data");
+    let mut rows: Value =
+        serde_json::from_slice(&fs::read(data.join("skills.json")).unwrap()).unwrap();
+    rows[0]["embedding"] = json!([0.0, 1.0]);
+    let file = root
+        .join("semantic/SKILL.md")
+        .to_string_lossy()
+        .replace('\\', "/");
+    rows.as_array_mut().unwrap().push(json!({
+        "name":"semantic-match",
+        "description":"Strong semantic match",
+        "file":file,
+        "embedding_text":"semantic skill input",
+        "embedding":[1.0,0.0],
+        "nested":false,
+        "duplicate":false
+    }));
+    let bytes = serde_json::to_vec(&rows).unwrap();
+    fs::write(data.join("skills.json"), &bytes).unwrap();
+    let mut manifest: Value =
+        serde_json::from_slice(&fs::read(data.join("manifest.json")).unwrap()).unwrap();
+    manifest["skill_count"] = json!(2);
+    manifest["skills_md5"] = json!(format!("{:x}", md5::compute(bytes)));
+    manifest["file_md5"][file] = json!("00000000000000000000000000000000");
+    fs::write(data.join("manifest.json"), manifest.to_string()).unwrap();
+}
+
 fn external_config(root: &Path) -> Config {
     let bin = root.join("bin/skill-finder.exe");
     fs::create_dir_all(bin.parent().unwrap()).unwrap();
     fs::write(
-        bin.parent().unwrap().join("skill-indexer.toml"),
+        bin.parent().unwrap().join("skill-finder.toml"),
         "[embedding]\nprovider='external'\napi_key_env='THIS_KEY_IS_NOT_REQUIRED'\n",
     )
     .unwrap();
@@ -60,7 +88,7 @@ fn session_prepares_exact_input_and_searches_without_credentials_or_model_files(
     );
     assert_eq!(result["results"][0]["name"], "code-review");
     assert_eq!(result["results"][0].as_object().unwrap().len(), 4);
-    assert!(!root.path().join(".index/models").exists());
+    assert!(!root.path().join("models").exists());
     assert_eq!(
         fs::read(root.path().join(".index/data/manifest.json")).unwrap(),
         before
@@ -112,6 +140,19 @@ fn callback_receives_encoder_settings_once_and_propagates_failure() {
     );
 }
 
+#[test]
+fn callback_ranks_literal_skill_before_higher_semantic_score() {
+    // The callback API gives the named skill priority while preserving its lower cosine score.
+    let root = tempfile::tempdir().unwrap();
+    fixture(root.path());
+    add_semantic_distractor(root.path());
+    let results =
+        session::search_with_embedding(root.path(), "code-review", 1, |_| Ok(vec![1.0, 0.0]))
+            .unwrap();
+    assert_eq!(results[0].name, "code-review");
+    assert_eq!(results[0].score, 0.0);
+}
+
 fn selected_fixture(root: &Path) -> (std::path::PathBuf, Value) {
     fixture(root);
     let data = root.join(".index/data");
@@ -152,7 +193,7 @@ fn callback_uses_explicit_file_identity() {
     assert_eq!(calls, 1);
     assert_eq!(results[0].name, "selected-review");
     assert_eq!(fs::read(&selected).unwrap(), before);
-    assert!(!root.path().join(".index/models").exists());
+    assert!(!root.path().join("models").exists());
 }
 
 #[test]
@@ -180,4 +221,53 @@ fn empty_index_does_not_inherit_dimensions() {
         response["embedding_parameters"],
         envelope["embedding_parameters"]
     );
+}
+
+#[test]
+fn callback_uses_skills_root_default_snapshot() {
+    // The convenience API reads the root-local default before the legacy pair.
+    let root = tempfile::tempdir().unwrap();
+    let identity = fixture(root.path());
+    let legacy = root.path().join(".index/data/skills.json");
+    let mut rows: Value = serde_json::from_slice(&fs::read(&legacy).unwrap()).unwrap();
+    rows[0]["name"] = json!("root-local");
+    let file = rows[0]["file"].as_str().unwrap().to_owned();
+    let envelope = json!({
+        "schema_version":3,
+        "embedding_parameters":identity,
+        "built_at":"2026-11-12T00:00:00Z",
+        "skill_count":1,
+        "file_md5":{file:"00000000000000000000000000000000"},
+        "skills":rows
+    });
+    fs::write(
+        root.path().join("skill-finder.index.sqlite"),
+        envelope.to_string(),
+    )
+    .unwrap();
+
+    let results =
+        session::search_with_embedding(root.path(), "code review", 1, |_| Ok(vec![1.0, 0.0]))
+            .unwrap();
+
+    assert_eq!(results[0].name, "root-local");
+}
+
+#[test]
+fn callback_does_not_guess_installation_root() {
+    // A source-only API must not treat an ordinary source subfolder as installation storage.
+    let root = tempfile::tempdir().unwrap();
+    fixture(root.path());
+    fs::create_dir_all(root.path().join("index")).unwrap();
+    fs::write(
+        root.path().join("index/index.sqlite"),
+        b"unrelated source file",
+    )
+    .unwrap();
+
+    let results =
+        session::search_with_embedding(root.path(), "code review", 1, |_| Ok(vec![1.0, 0.0]))
+            .unwrap();
+
+    assert_eq!(results[0].name, "code-review");
 }

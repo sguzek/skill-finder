@@ -1,8 +1,9 @@
 //! Read and validate one immutable published skill-index snapshot.
 
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashSet, fs, path::Path};
+use std::{collections::HashSet, fs, path::Path, rc::Rc};
 
 const SCHEMA_VERSION: i64 = 3;
 const IDENTITY_KEYS: [&str; 9] = [
@@ -45,6 +46,10 @@ pub struct Snapshot {
     pub records: Vec<SkillRecord>,
     /// Embedding-space identity from the validated publication.
     pub embedding_parameters: Value,
+    /// Optional description published as SQLite index metadata.
+    pub description: Option<String>,
+    /// Kept open to preserve the selected SQLite snapshot for this invocation.
+    pub database: Option<Rc<Connection>>,
 }
 
 /// Loads a compatible index rooted at `root` and compares its embedding identity.
@@ -52,9 +57,61 @@ pub fn load(root: &Path, identity: &Value) -> Result<Snapshot, String> {
     load_snapshot(root, Some(identity))
 }
 
-/// Load a complete snapshot for a host-managed embedding session.
+/// Load a skills-root snapshot without inferring an installation cache location.
 pub fn load_for_session(root: &Path) -> Result<Snapshot, String> {
+    if let Some(snapshot) = load_existing(&root.join("skill-finder.index.sqlite"))? {
+        return Ok(snapshot);
+    }
+    if let Some(snapshot) = load_existing(&root.join("skill-index.sqlite"))? {
+        return Ok(snapshot);
+    }
     load_snapshot(root, None)
+}
+
+/// Load the skills-root default before read-only legacy locations.
+pub fn load_default(installation_root: &Path, skills_root: &Path) -> Result<Snapshot, String> {
+    let root_default = skills_root.join("skill-finder.index.sqlite");
+    let candidates = [
+        skills_root.join("skill-index.sqlite"),
+        installation_root.join("index/index.sqlite"),
+        installation_root.join("index/index.json"),
+        installation_root
+            .parent()
+            .unwrap_or(installation_root)
+            .join("index/index.sqlite"),
+        installation_root
+            .parent()
+            .unwrap_or(installation_root)
+            .join("index/index.json"),
+        skills_root.join(".index/data/index.json"),
+    ];
+    if let Some(snapshot) = load_existing(&root_default)? {
+        return Ok(snapshot);
+    }
+    for path in &candidates {
+        if let Some(snapshot) = load_existing(path)? {
+            return Ok(snapshot);
+        }
+    }
+    let data_dir = skills_root.join(".index/data");
+    let skills_path = data_dir.join("skills.json");
+    let manifest_path = data_dir.join("manifest.json");
+    if exists_checked(&skills_path)? || exists_checked(&manifest_path)? {
+        return load_snapshot(skills_root, None);
+    }
+    Err(crate::errors::no_index(&root_default))
+}
+
+fn load_existing(path: &Path) -> Result<Option<Snapshot>, String> {
+    if exists_checked(path)? {
+        return load_file(path).map(Some);
+    }
+    Ok(None)
+}
+
+fn exists_checked(path: &Path) -> Result<bool, String> {
+    path.try_exists()
+        .map_err(|_| crate::errors::selected_missing(path))
 }
 
 fn load_snapshot(root: &Path, identity: Option<&Value>) -> Result<Snapshot, String> {
@@ -146,26 +203,31 @@ fn load_snapshot(root: &Path, identity: Option<&Value>) -> Result<Snapshot, Stri
     Ok(Snapshot {
         records,
         embedding_parameters: parameters.clone(),
+        description: manifest
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        database: None,
     })
 }
 
 fn invalid_records(path: &Path) -> String {
     format!(
-        "The skill index at {} contains invalid skill records. Rebuild it by running: skill-indexer rebuild",
+        "The skill index at {} contains invalid skill records. Rebuild it by running: skill-finder rebuild",
         path.display()
     )
 }
 
 fn invalid_absolute_paths(path: &Path) -> String {
     format!(
-        "The skill index at {} contains skill paths that are not absolute forward-slash paths. Rebuild it by running: skill-indexer rebuild",
+        "The skill index at {} contains skill paths that are not absolute forward-slash paths. Rebuild it by running: skill-finder rebuild",
         path.display()
     )
 }
 
 fn invalid_embedding_text(path: &Path) -> String {
     format!(
-        "The skill index at {} is missing the embedding text used for debug-token search. Rebuild it by running: skill-indexer rebuild",
+        "The skill index at {} is missing the embedding text used for debug-token search. Rebuild it by running: skill-finder rebuild",
         path.display()
     )
 }
@@ -175,6 +237,9 @@ fn validate_manifest(manifest: &Value) -> Result<(), ()> {
         .get("built_at")
         .and_then(Value::as_str)
         .is_some_and(valid_timestamp)
+        || manifest
+            .get("description")
+            .is_some_and(|value| !value.is_string())
         || manifest
             .get("skill_count")
             .and_then(Value::as_u64)
@@ -291,7 +356,7 @@ fn validate_role_parameters(value: &Value) -> Result<(), ()> {
     Ok(())
 }
 
-fn valid_timestamp(value: &str) -> bool {
+pub(crate) fn valid_timestamp(value: &str) -> bool {
     static TIMESTAMP: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let pattern = TIMESTAMP.get_or_init(|| regex::Regex::new(r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\.[0-9]+)?(Z|\+00:00)$").expect("static timestamp pattern"));
     if !pattern.is_match(value) {
@@ -346,7 +411,7 @@ fn same_identity_value(left: Option<&Value>, right: Option<&Value>) -> bool {
     }
 }
 
-fn validate_records(records: &[SkillRecord]) -> Result<(), ()> {
+pub(crate) fn validate_records(records: &[SkillRecord]) -> Result<(), ()> {
     let mut paths = HashSet::with_capacity(records.len());
     let mut dimensions = None;
     for record in records {
@@ -365,7 +430,7 @@ fn validate_records(records: &[SkillRecord]) -> Result<(), ()> {
     Ok(())
 }
 
-fn valid_absolute_path(path: &str) -> bool {
+pub(crate) fn valid_absolute_path(path: &str) -> bool {
     if path.is_empty() || path.contains('\\') || path.contains('\0') {
         return false;
     }
@@ -386,8 +451,52 @@ fn valid_absolute_path(path: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+pub(crate) fn validate_database_identity(value: &Value) -> Result<(), ()> {
+    let object = value.as_object().ok_or(())?;
+    if object
+        .keys()
+        .any(|key| !IDENTITY_KEYS.contains(&key.as_str()))
+    {
+        return Err(());
+    }
+    if object.get("provider").and_then(Value::as_str).is_none()
+        || object.get("model").and_then(Value::as_str).is_none()
+        || object
+            .get("preprocessing_version")
+            .and_then(Value::as_i64)
+            .is_none()
+        || object
+            .get("dimensions")
+            .is_some_and(|v| v.as_u64().is_none_or(|n| n == 0))
+        || object.get("endpoint").is_some_and(|v| !v.is_string())
+        || ["query_prefix", "document_prefix"]
+            .iter()
+            .any(|k| object.get(*k).is_some_and(|v| !v.is_string()))
+        || ["query_parameters", "document_parameters"]
+            .iter()
+            .any(|k| object.get(*k).is_some_and(|v| !v.is_object()))
+    {
+        return Err(());
+    }
+    validate_encoder(object)
+}
+
 /// Load only the explicitly selected self-contained index file, without fallback or writes.
 pub fn load_file(path: &Path) -> Result<Snapshot, String> {
+    let mut header = [0u8; 16];
+    if let Ok(mut file) = fs::File::open(path) {
+        use std::io::Read;
+        if file.read_exact(&mut header).is_ok() && &header == b"SQLite format 3\0" {
+            let (records, embedding_parameters, database) = crate::database::open(path)?;
+            let description = crate::database::read_description(&database, path)?;
+            return Ok(Snapshot {
+                records,
+                embedding_parameters,
+                description,
+                database: Some(database),
+            });
+        }
+    }
     let bytes = fs::read(path).map_err(|_| crate::errors::selected_missing(path))?;
     let value: Value =
         serde_json::from_slice(&bytes).map_err(|_| crate::errors::index_file(path))?;
@@ -425,20 +534,31 @@ pub fn load_file(path: &Path) -> Result<Snapshot, String> {
     Ok(Snapshot {
         records,
         embedding_parameters: parameters.clone(),
+        description: value
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        database: None,
     })
 }
 
 fn validate_envelope(value: &Value) -> Result<(), ()> {
     let object = value.as_object().ok_or(())?;
-    const KEYS: [&str; 6] = [
+    const KEYS: [&str; 7] = [
         "schema_version",
         "embedding_parameters",
         "built_at",
         "skill_count",
         "file_md5",
         "skills",
+        "description",
     ];
-    if object.len() != KEYS.len() || object.keys().any(|key| !KEYS.contains(&key.as_str())) {
+    if !(object.len() == KEYS.len() || object.len() == KEYS.len() - 1)
+        || object.keys().any(|key| !KEYS.contains(&key.as_str()))
+        || object
+            .get("description")
+            .is_some_and(|value| !value.is_string())
+    {
         return Err(());
     }
     let records = value["skills"].as_array().ok_or(())?;
@@ -456,9 +576,9 @@ fn validate_envelope(value: &Value) -> Result<(), ()> {
 }
 
 fn validate_preprocessing(identity: &Value) -> Result<(), String> {
-    if identity["preprocessing_version"].as_i64() != Some(1) {
+    if identity["preprocessing_version"].as_i64() != Some(2) {
         return Err(format!(
-            "The selected index uses unsupported preprocessing version {}. Rebuild it with a compatible skill-indexer binary.",
+            "The selected index uses unsupported preprocessing version {}. Rebuild it with a compatible skill-finder release.",
             identity["preprocessing_version"]
         ));
     }

@@ -19,6 +19,15 @@ pub struct Request {
     pub external_embedding: Option<ExternalEmbedding>,
 }
 
+/// A validated single request or a validated multi-entry input batch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RequestBatch {
+    /// Requests in input order, each with its own effective settings.
+    pub requests: Vec<Request>,
+    /// Whether the caller supplied batch syntax, including a one-entry array.
+    pub batch: bool,
+}
+
 /// A numeric query embedding supplied by the session's embedding function.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExternalEmbedding {
@@ -33,9 +42,42 @@ pub fn parse_json(input: &str, default: usize) -> Result<Request, String> {
     let request: Value =
         serde_json::from_str(input).map_err(|error| errors::invalid_json(&error.to_string()))?;
     let Some(fields) = request.as_object() else {
-        return Err(errors::invalid_json("expected one JSON object"));
+        return Err(errors::invalid_top_level());
     };
+    parse_object(fields, default)
+}
 
+/// Parses one JSON object or a nonempty array of independent search requests.
+pub fn parse_json_batch(input: &str, default: usize) -> Result<RequestBatch, String> {
+    let value: Value =
+        serde_json::from_str(input).map_err(|error| errors::invalid_json(&error.to_string()))?;
+    if let Some(fields) = value.as_object() {
+        return Ok(RequestBatch {
+            requests: vec![parse_object(fields, default)?],
+            batch: false,
+        });
+    }
+    let Some(entries) = value.as_array() else {
+        return Err(errors::invalid_top_level());
+    };
+    if entries.is_empty() {
+        return Err(errors::EMPTY_BATCH.to_owned());
+    }
+    let requests = entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| parse_batch_entry(entry, index + 1, default))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(RequestBatch {
+        requests,
+        batch: true,
+    })
+}
+
+fn parse_object(
+    fields: &serde_json::Map<String, Value>,
+    default: usize,
+) -> Result<Request, String> {
     let Some(query) = fields.get("query") else {
         return Err(errors::MISSING_QUERY.to_owned());
     };
@@ -59,25 +101,72 @@ pub fn parse_json(input: &str, default: usize) -> Result<Request, String> {
 
 /// Parses an optional `search` command followed by a query and optional result limit.
 pub fn parse_command(args: &[String], default: usize) -> Result<Request, String> {
+    let batch = parse_command_batch(args, default)?;
+    if batch.requests.len() > 1 {
+        return Err("The command contains multiple query arguments. Use parse_command_batch to parse independent searches, or quote a multiword query as one argument.".to_owned());
+    }
+    batch
+        .requests
+        .into_iter()
+        .next()
+        .ok_or_else(|| errors::NO_COMMAND_QUERY.to_owned())
+}
+
+/// Parses command arguments as one or more independent literal query strings.
+pub fn parse_command_batch(args: &[String], default: usize) -> Result<RequestBatch, String> {
     let command_args = if args.first().is_some_and(|arg| arg == "search") {
         &args[1..]
     } else {
         args
     };
-    let (query_parts, top_n, debug) = parse_command_arguments(command_args, default)?;
-    if query_parts.is_empty() {
+    let (queries, top_n, debug) = parse_command_arguments(command_args, default)?;
+    if queries.is_empty() {
         return Err(errors::NO_COMMAND_QUERY.to_owned());
     }
-    let query = query_parts.join(" ");
-    validate_query(&query)?;
+    let batch = queries.len() > 1;
+    let requests = queries
+        .into_iter()
+        .enumerate()
+        .map(|(index, query)| {
+            validate_query(&query).map_err(|error| {
+                if batch {
+                    format!("Batch entry {}: {error}", index + 1)
+                } else {
+                    error
+                }
+            })?;
+            Ok(Request {
+                query,
+                top_n,
+                debug,
+                prepare: false,
+                external_embedding: None,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(RequestBatch { requests, batch })
+}
 
-    Ok(Request {
-        query,
-        top_n,
-        debug,
-        prepare: false,
-        external_embedding: None,
-    })
+fn parse_batch_entry(entry: &Value, position: usize, default: usize) -> Result<Request, String> {
+    let request = match entry {
+        Value::String(query) => Request {
+            query: query.clone(),
+            top_n: default,
+            debug: false,
+            prepare: false,
+            external_embedding: None,
+        },
+        Value::Object(fields) => {
+            if fields.get("tool").and_then(Value::as_str) == Some("skill_prepare_query") {
+                return Err(errors::batch_prepare(position));
+            }
+            parse_object(fields, default)
+                .map_err(|error| format!("Batch entry {position}: {error}"))?
+        }
+        _ => return Err(errors::invalid_batch_entry(position)),
+    };
+    validate_query(&request.query).map_err(|error| format!("Batch entry {position}: {error}"))?;
+    Ok(request)
 }
 
 /// Serializes a one-field JSON error response without appending a newline.
@@ -135,7 +224,7 @@ fn parse_command_arguments(
     args: &[String],
     default: usize,
 ) -> Result<(Vec<String>, usize, bool), String> {
-    let mut query_parts = Vec::new();
+    let mut queries = Vec::new();
     let mut top_n = None;
     let mut debug = false;
     let mut index = 0;
@@ -154,13 +243,13 @@ fn parse_command_arguments(
             "--debug" => return Err(duplicate_debug_error()),
             argument if argument.starts_with('-') => return Err(unknown_argument(argument)),
             _ => {
-                query_parts.push(args[index].clone());
+                queries.push(args[index].clone());
                 index += 1;
             }
         }
     }
 
-    Ok((query_parts, top_n.unwrap_or(default), debug))
+    Ok((queries, top_n.unwrap_or(default), debug))
 }
 
 fn parse_command_top_n(value: Option<&str>, default: usize) -> Result<usize, String> {

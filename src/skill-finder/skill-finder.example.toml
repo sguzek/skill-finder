@@ -1,0 +1,27 @@
+# Copy beside skill-finder as skill-finder.toml; local overrides use skill-finder.local.toml.
+# Search uses the selected index's exact encoder identity and query preparation.
+# For host/session functions, change provider below to "external".
+[skills]
+root = "" # Infer the executable directory; SKILL_ROOT can override adjacent settings.
+
+# Optional shared SQLite database destination; relative paths resolve from this configuration file.
+# [index]
+# path = "../index/team.sqlite" # Omit to use <skills root>/skill-finder.index.sqlite.
+
+[embedding]
+provider = "local"
+# Local builds own the BGE-small-en-v1.5 quantized export and 384 dimensions.
+# Only normalized frontmatter descriptions are embedded, without a document prefix.
+# Query prefix: "Represent this sentence for searching relevant passages: " (trailing space).
+# Omit model, dimensions, prefixes and role parameters to use these defaults.
+# Incompatible local overrides are rejected; remove the setting named in the error.
+
+# Session alternative: provider = "external". Encoder settings come from the index.
+# No API key or local model is needed. Call skill_prepare_query, obtain its query
+# vector through your host embedding function, then skill_search with vector+identity.
+
+[output]
+max_results_default = 5
+
+# API mode sends query text to the configured service. Store its key in the named environment variable.
+# provider, model, api_url, and api_key_env belong under [embedding].

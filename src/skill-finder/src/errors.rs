@@ -14,7 +14,25 @@ pub const NO_COMMAND_QUERY: &str = "No search query was given. Run: skill-finder
 /// Formats a malformed request diagnostic without including its contents.
 pub fn invalid_json(detail: &str) -> String {
     format!(
-        "The request is not valid JSON ({detail}). Send one JSON object, for example {{\"query\": \"code review\"}}."
+        "The request is not valid JSON ({detail}). Send one JSON request object or a nonempty array of search requests, for example [{{\"query\":\"code review\"}},{{\"query\":\"write tests\"}}]."
+    )
+}
+/// Formats an unsupported top-level JSON value diagnostic.
+pub fn invalid_top_level() -> String {
+    "The request must be a JSON object or a nonempty array of search requests. Send {\"query\":\"code review\"} or [\"code review\",\"write tests\"].".to_owned()
+}
+/// Formats the empty batch diagnostic.
+pub const EMPTY_BATCH: &str = "The search batch is empty. Add at least one query string or search request object to the array.";
+/// Formats an invalid batch-entry diagnostic with its one-based position.
+pub fn invalid_batch_entry(position: usize) -> String {
+    format!(
+        "Batch entry {position}: expected a query string or search request object. Replace this entry with a string or an object containing query."
+    )
+}
+/// Formats an unsupported preparation operation inside a search batch.
+pub fn batch_prepare(position: usize) -> String {
+    format!(
+        "Batch entry {position}: skill_prepare_query is not supported in a search batch. Prepare this query with a separate request, then include its embedding and embedding_parameters in a batch search entry."
     )
 }
 /// Formats the permitted result-count range.
@@ -32,21 +50,21 @@ pub fn unknown_tool(value: &str) -> String {
 /// Formats the missing snapshot diagnostic.
 pub fn no_index(path: &Path) -> String {
     format!(
-        "No skill index was found at {}. Build one first by running: skill-indexer rebuild",
+        "No skill index was found at {}. Build one first by running: skill-finder build",
         path.display()
     )
 }
 /// Formats the incompatible schema diagnostic.
 pub fn schema(path: &Path, version: &Value) -> String {
     format!(
-        "The index at {} uses schema version {version}, but this finder requires a schema-3 index file or a default legacy schema-2 pair. Rebuild the selected index with skill-indexer rebuild --output PATH, or update skill-finder if the indexer is newer.",
+        "The legacy index at {} uses unsupported schema version {version}. Build it to a separate SQLite destination with skill-finder build --index-path NEW.sqlite, or update skill-finder if the index schema is newer.",
         path.display()
     )
 }
 /// Formats an explicitly selected file read failure with the selected publication remedy.
 pub fn selected_missing(path: &Path) -> String {
     format!(
-        "The selected index file at {} cannot be read. Check the file path and permissions, or build it by running: skill-indexer rebuild --output \"{}\"",
+        "The selected index file at {} cannot be read. Check the file path and permissions, or build it by running: skill-finder build --index-path \"{}\"",
         path.display(),
         path.display()
     )
@@ -54,15 +72,42 @@ pub fn selected_missing(path: &Path) -> String {
 /// Formats invalid self-contained metadata without naming an unrelated manifest.
 pub fn index_file(path: &Path) -> String {
     format!(
-        "The selected index file at {} cannot be read or contains invalid metadata. Check the file and permissions, or rebuild it by running: skill-indexer rebuild --output \"{}\"",
+        "The selected index file at {} cannot be read or contains invalid metadata. Check the file and permissions, or rebuild it by running: skill-finder rebuild --index-path \"{}\"",
         path.display(),
         path.display()
     )
 }
-/// Formats incompatible selected-file schema with the exact publication destination.
+/// Formats an unsupported legacy file schema without overwriting its artifact.
 pub fn selected_schema(path: &Path, version: &Value) -> String {
+    schema(path, version)
+}
+/// Formats unsupported SQLite application schema.
+pub fn selected_database_schema(path: &Path, version: i64) -> String {
     format!(
-        "The selected index file at {} uses schema version {version}, but this finder requires schema version 3. Rebuild it by running: skill-indexer rebuild --output \"{}\". If the indexer is newer, update skill-finder instead.",
+        "The selected database at {} uses application schema version {}, but this finder requires version 4. Rebuild it by running: skill-finder rebuild --index-path \"{}\". If the database schema is newer, update skill-finder instead.",
+        path.display(),
+        version,
+        path.display()
+    )
+}
+pub fn capability(path: &Path, capability: &str) -> String {
+    format!(
+        "The finder cannot read {} because the required {} capability is unavailable. Install a compatible skill-finder build with FTS5 and sqlite-vec 0.1.9, then retry. The database was not modified.",
+        path.display(),
+        capability
+    )
+}
+pub fn vector_version(path: &Path, required: &str, available: &str) -> String {
+    format!(
+        "The database at {} requires sqlite-vec {}, but this finder provides {}. Use a skill-finder build with the stored extension version, or rebuild the database with a compatible skill-finder release.",
+        path.display(),
+        required,
+        available
+    )
+}
+pub fn recovery(path: &Path) -> String {
+    format!(
+        "The database at {} is not a complete standalone snapshot and cannot be opened safely read-only. Rebuild it by running: skill-finder rebuild --index-path \"{}\". The finder will not recover journals or modify the database.",
         path.display(),
         path.display()
     )
@@ -70,7 +115,7 @@ pub fn selected_schema(path: &Path, version: &Value) -> String {
 /// Formats invalid selected-file records with the exact publication destination.
 pub fn selected_records(path: &Path) -> String {
     format!(
-        "The selected index file at {} contains invalid skill records. Rebuild it by running: skill-indexer rebuild --output \"{}\"",
+        "The selected index file at {} contains invalid skill records. Rebuild it by running: skill-finder rebuild --index-path \"{}\"",
         path.display(),
         path.display()
     )
@@ -78,14 +123,14 @@ pub fn selected_records(path: &Path) -> String {
 /// Formats a manifest read or decoding failure.
 pub fn manifest(path: &Path) -> String {
     format!(
-        "The index manifest at {} cannot be read, so the index may be damaged. Rebuild it by running: skill-indexer rebuild",
+        "The index manifest at {} cannot be read, so the index may be damaged. Rebuild it by running: skill-finder rebuild",
         path.display()
     )
 }
 /// Formats an incomplete publication diagnostic.
 pub fn incomplete(path: &Path) -> String {
     format!(
-        "The index at {} is incomplete; a previous rebuild was probably interrupted. Run again: skill-indexer rebuild",
+        "The index at {} is incomplete; a previous rebuild was probably interrupted. Run again: skill-finder rebuild",
         path.display()
     )
 }
@@ -107,7 +152,7 @@ pub fn identity(key: &str, index: Option<&Value>, supplied: Option<&Value>) -> S
 /// Formats an unavailable model-cache diagnostic.
 pub fn missing_model(model: &str, path: &Path) -> String {
     format!(
-        "The local embedding model \"{model}\" is not available at {}. Download it by running: skill-indexer rebuild",
+        "The local embedding model \"{model}\" is not available at {}. Download it by running: skill-finder build",
         path.display()
     )
 }

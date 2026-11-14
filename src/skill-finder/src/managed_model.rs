@@ -73,17 +73,17 @@ fn repository_name(name: &str) -> bool {
 
 /// Resolve immutable descriptor identity independently of its portable cache folder.
 pub fn folder(root: &Path, identity: &str) -> Result<PathBuf, String> {
-    let base = root.join(".index/models");
+    let base = root.join("models");
     let direct = base.join(crate::embed::sanitise_model_name(identity));
     if direct.join("model-bundle.json").exists() || !base.exists() {
         return Ok(direct);
     }
     let mut matches = Vec::new();
     for entry in fs::read_dir(&base)
-        .map_err(|_| "Cannot read model cache. Check .index/models permissions.".to_owned())?
+        .map_err(|_| "Cannot read model cache. Check permissions on the models directory beside the executable.".to_owned())?
     {
         let path = entry
-            .map_err(|_| "Cannot enumerate model cache. Check .index/models access.".to_owned())?
+            .map_err(|_| "Cannot enumerate model cache. Check access to the models directory beside the executable.".to_owned())?
             .path();
         if !completed_folder(&path) {
             continue;
@@ -128,7 +128,7 @@ pub fn descriptor(folder: &Path) -> Result<Descriptor, String> {
 fn artifact(folder: &Path, name: &str) -> Result<Vec<u8>, String> {
     let root = folder
         .canonicalize()
-        .map_err(|_| "Cannot open managed model folder. Check .index/models access.".to_owned())?;
+        .map_err(|_| "Cannot open managed model folder. Check access to the models directory beside the executable.".to_owned())?;
     let file = folder.join(name).canonicalize().map_err(|_| format!("Missing model artifact {name}. Supply the complete ONNX/tokenizer bundle and retry with --rebuild."))?;
     if !file.starts_with(root) || !file.is_file() {
         return Err(format!(
@@ -302,7 +302,7 @@ mod tests {
     fn clean_folders_resolve_immutable_ids() {
         // Both loaders resolve clean folders by descriptor while ignoring incomplete siblings.
         let root = tempfile::tempdir().unwrap();
-        let clean = root.path().join(".index/models/owner_model");
+        let clean = root.path().join("models/owner_model");
         fs::create_dir_all(&clean).unwrap();
         let (mut meta, _) = fixture();
         meta.identity = "hf-owner_model-revision".into();

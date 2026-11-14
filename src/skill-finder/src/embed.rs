@@ -59,15 +59,15 @@ pub(crate) fn create_with_sleeper(
         "local" => LocalEmbedder::new(root, &settings.model).map(|mut provider| { provider.dimension = settings.options.dimensions; Box::new(provider) as _ }),
         "ollama" => {
             let model = settings.ollama_model.as_deref().filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| "The Ollama model is missing. Set embedding.ollama_model in skill-indexer.toml.".to_owned())?;
+                .ok_or_else(|| "The Ollama model is missing. Set embedding.ollama_model in skill-finder.toml.".to_owned())?;
             RemoteEmbedder::new("ollama", &settings.ollama_url, model, None, RemoteKind::Ollama, sleeper)
                 .map(|mut provider| { provider.dimension = settings.options.dimensions; provider.options = settings.options.clone(); Box::new(provider) as _ })
         }
         "api" => {
             let endpoint = settings.api_url.as_deref().filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| "The API endpoint is missing. Set embedding.api_url in skill-indexer.toml.".to_owned())?;
+                .ok_or_else(|| "The API endpoint is missing. Set embedding.api_url in skill-finder.toml.".to_owned())?;
             let env_name = settings.api_key_env.as_deref().filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| "The API key environment variable is missing. Set embedding.api_key_env in skill-indexer.toml.".to_owned())?;
+                .ok_or_else(|| "The API key environment variable is missing. Set embedding.api_key_env in skill-finder.toml.".to_owned())?;
             let key = std::env::var(env_name).ok().filter(|value| !value.trim().is_empty())
                 .ok_or_else(|| errors::api_key(env_name))?;
             RemoteEmbedder::new("api", endpoint, &settings.model, Some(key), RemoteKind::Api, sleeper)
@@ -153,11 +153,8 @@ impl LocalEmbedder {
         let info = resolve_model(model).ok_or_else(|| {
             format!("The local model '{model}' is not supported by fastembed. Choose a supported ONNX model in embedding.model.")
         })?;
-        let folder = registry_cache_folder(
-            &root.join(".index/models"),
-            model,
-            model_cache_path(root, model)?,
-        )?;
+        let folder =
+            registry_cache_folder(&root.join("models"), model, model_cache_path(root, model)?)?;
         if !folder.is_dir() {
             return Err(errors::missing_model(model, &folder));
         }
@@ -192,7 +189,7 @@ fn model_cache_path(root: &Path, model: &str) -> Result<PathBuf, String> {
     if name.is_empty() || matches!(name.as_str(), "." | "..") {
         return Err("The local model identifier has no safe cache folder name. Set embedding.model to a supported model identifier.".to_owned());
     }
-    Ok(extended_path(root).join(".index").join("models").join(name))
+    Ok(extended_path(root).join("models").join(name))
 }
 
 #[cfg(windows)]
@@ -320,9 +317,9 @@ fn silent_ort_logger() -> ort::logging::LoggerFunction {
 impl Embedder for LocalEmbedder {
     fn embed(&mut self, text: &str) -> Result<Vec<f32>, String> {
         let vectors = self.model.embed([text], None)
-            .map_err(|_| "The local model failed to embed the query. Check the cached model files under .index/models.".to_owned())?;
+            .map_err(|_| "The local model failed to embed the query. Check the cached model files in the models directory beside the executable.".to_owned())?;
         let vector = vectors.into_iter().next()
-            .ok_or_else(|| "The local model returned no embedding. Check the cached model files under .index/models.".to_owned())?;
+            .ok_or_else(|| "The local model returned no embedding. Check the cached model files in the models directory beside the executable.".to_owned())?;
         checked_vector(vector, &mut self.dimension, "local")
     }
 
@@ -332,7 +329,7 @@ impl Embedder for LocalEmbedder {
             .encode(text, true)
             .map(|encoding| encoding.get_tokens().to_vec())
             .map_err(|_| {
-                "The local tokenizer could not process the query. Check the cached model files under .index/models."
+                "The local tokenizer could not process the query. Check the cached model files in the models directory beside the executable."
                     .to_owned()
             })
     }
