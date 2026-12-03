@@ -15,6 +15,7 @@ fn record(
         embedding,
         nested,
         duplicate,
+        agent: None,
     }
 }
 
@@ -230,12 +231,14 @@ fn merges_by_file_using_max_score_any_literal_priority_and_stable_order() {
     // Batch order and duplicates do not affect max score, literal priority, or bytewise ties.
     let first = vec![
         search::SearchResult {
+            agent: None,
             name: "beta".into(),
             description: "d".into(),
             file: "b".into(),
             score: 0.9,
         },
         search::SearchResult {
+            agent: None,
             name: "alpha".into(),
             description: "d".into(),
             file: "a".into(),
@@ -244,12 +247,14 @@ fn merges_by_file_using_max_score_any_literal_priority_and_stable_order() {
     ];
     let second = vec![
         search::SearchResult {
+            agent: None,
             name: "beta".into(),
             description: "d".into(),
             file: "b".into(),
             score: 0.2,
         },
         search::SearchResult {
+            agent: None,
             name: "zeta".into(),
             description: "d".into(),
             file: "z".into(),
@@ -289,6 +294,7 @@ fn merge_priority_is_preserved_when_max_score_is_semantic() {
         (
             "semantic".into(),
             vec![search::SearchResult {
+                agent: None,
                 name: "rust".into(),
                 description: "d".into(),
                 file: "rust".into(),
@@ -298,6 +304,7 @@ fn merge_priority_is_preserved_when_max_score_is_semantic() {
         (
             "rust".into(),
             vec![search::SearchResult {
+                agent: None,
                 name: "rust".into(),
                 description: "d".into(),
                 file: "rust".into(),
@@ -307,6 +314,7 @@ fn merge_priority_is_preserved_when_max_score_is_semantic() {
         (
             "task".into(),
             vec![search::SearchResult {
+                agent: None,
                 name: "task".into(),
                 description: "d".into(),
                 file: "task".into(),
@@ -343,6 +351,7 @@ fn merge_keeps_all_results_without_a_global_cap() {
     let make_batch = |prefix: &str| {
         let results = (0..100)
             .map(|index| search::SearchResult {
+                agent: None,
                 name: format!("{prefix}-{index:03}"),
                 description: "d".into(),
                 file: format!("{prefix}/{index:03}"),

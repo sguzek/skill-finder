@@ -10,7 +10,7 @@ fn sample() -> (Manifest, Vec<SkillRecord>) {
     let file = "D:/skills/demo/SKILL.md".to_owned();
     (
         Manifest {
-            schema_version: 4,
+            schema_version: 5,
             embedding_parameters: json!({"provider":"api","model":"embed-v1","endpoint":"https://example.test/v1/embeddings","dimensions":2,"preprocessing_version":2}),
             built_at: "2026-11-13T12:00:00Z".into(),
             skill_count: 1,
@@ -26,6 +26,7 @@ fn sample() -> (Manifest, Vec<SkillRecord>) {
             embedding: vec![0.6, 0.8],
             nested: false,
             duplicate: false,
+            agent: None,
         }],
     )
 }

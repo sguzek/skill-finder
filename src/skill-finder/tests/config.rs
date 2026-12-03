@@ -270,6 +270,8 @@ fn identity_uses_provider_model_and_only_remote_endpoints() {
             options: Default::default(),
         },
         max_results_default: 5,
+        root_only: true,
+        agent: None,
     };
     assert_eq!(
         local.identity(),
@@ -311,6 +313,8 @@ fn api_credentials_use_canonical_error_without_reading_key_into_config() {
             options: Default::default(),
         },
         max_results_default: 5,
+        root_only: true,
+        agent: None,
     };
     assert_eq!(
         config.check_credentials().unwrap_err(),

@@ -24,8 +24,10 @@ pub struct DiscoveredSkill {
     pub nested: bool,
     /// Whether another record with this name is the canonical winner.
     pub duplicate: bool,
-    /// Root-relative path of the canonical same-name record.
+    /// Root-relative path of the canonical same-name record in the same scope.
     pub canonical: Option<String>,
+    /// Agent scope (`.<agent>` folder directly in the root); `None` for the global scope.
+    pub agent: Option<String>,
 }
 
 /// A skill candidate excluded from indexing because validation failed.
@@ -77,16 +79,14 @@ pub fn discover(
         broken: Vec::new(),
         warnings: Vec::new(),
     };
-    walk(
-        &root,
-        &root,
-        0,
-        depth,
-        &excludes,
-        &includes,
-        &mut Vec::new(),
-        &mut discovery,
-    )?;
+    let ctx = Ctx {
+        root: &root,
+        max_depth: depth,
+        excludes: &excludes,
+        includes: &includes,
+        agent: None,
+    };
+    walk(&ctx, &root, 0, &mut Vec::new(), &mut discovery)?;
     classify(&mut discovery);
     Ok(discovery)
 }
@@ -103,35 +103,50 @@ fn compile_globs(patterns: &[String]) -> Result<GlobSet, String> {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Fixed parameters of one walk: the whole root, or one agent scope inside it.
+#[derive(Clone, Copy)]
+struct Ctx<'a> {
+    root: &'a Path,
+    max_depth: usize,
+    excludes: &'a GlobSet,
+    includes: &'a GlobSet,
+    agent: Option<&'a str>,
+}
+
 fn walk(
-    root: &Path,
+    ctx: &Ctx,
     dir: &Path,
     dir_depth: usize,
-    max_depth: usize,
-    excludes: &GlobSet,
-    includes: &GlobSet,
     stack: &mut Vec<PathBuf>,
     out: &mut Discovery,
 ) -> Result<(), String> {
-    let canonical = match dir.canonicalize() {
-        Ok(path) => path,
-        Err(_) => return Ok(()),
+    let Ok(canonical) = dir.canonicalize() else {
+        return Ok(());
     };
-    if !canonical.starts_with(root) || stack.contains(&canonical) {
+    if !canonical.starts_with(ctx.root) || stack.contains(&canonical) {
         return Ok(());
     }
     stack.push(canonical);
-    let relative = relative_slashes(root, dir);
-    if excluded(excludes, &relative) {
-        stack.pop();
+    let result = walk_entered(ctx, dir, dir_depth, stack, out);
+    stack.pop();
+    result
+}
+
+fn walk_entered(
+    ctx: &Ctx,
+    dir: &Path,
+    dir_depth: usize,
+    stack: &mut Vec<PathBuf>,
+    out: &mut Discovery,
+) -> Result<(), String> {
+    let max_depth = ctx.max_depth;
+    if excluded(ctx.excludes, &relative_slashes(ctx.root, dir)) {
         return Ok(());
     }
     if dir_depth > 0 && (max_depth == 0 || dir_depth <= max_depth) {
-        consider_skill(root, dir, dir_depth, excludes, out)?;
+        consider_skill(ctx, dir, dir_depth, out)?;
     }
-    if max_depth != 0 && dir_depth >= max_depth && includes.is_empty() {
-        stack.pop();
+    if max_depth != 0 && dir_depth >= max_depth && ctx.includes.is_empty() {
         return Ok(());
     }
     let entries = fs::read_dir(dir).map_err(|_| {
@@ -147,57 +162,103 @@ fn walk(
                 dir.display()
             )
         })?;
-        let path = entry.path();
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(meta) => meta,
-            Err(_) => continue,
-        };
-        if !meta.is_dir() && !meta.file_type().is_symlink() {
-            continue;
-        }
-        let child_rel = relative_slashes(root, &path);
-        if excluded(excludes, &child_rel) {
-            continue;
-        }
-        let Ok(target) = path.canonicalize() else {
-            continue;
-        };
-        if !target.starts_with(root) || stack.contains(&target) {
-            continue;
-        }
-        if !fs::metadata(&target).is_ok_and(|meta| meta.is_dir()) {
-            continue;
-        }
-        let included = includes.is_match(&child_rel);
-        if included {
-            consider_skill(root, &path, dir_depth + 1, excludes, out)?;
-        }
-        if !included && (max_depth == 0 || dir_depth < max_depth || !includes.is_empty()) {
-            walk(
-                root,
-                &path,
-                dir_depth + 1,
-                max_depth,
-                excludes,
-                includes,
-                stack,
-                out,
-            )?;
-        }
+        visit_child(ctx, &entry.path(), dir_depth, stack, out)?;
     }
-    stack.pop();
     Ok(())
 }
 
-fn consider_skill(
-    root: &Path,
-    dir: &Path,
+fn visit_child(
+    ctx: &Ctx,
+    path: &Path,
     dir_depth: usize,
-    excludes: &GlobSet,
+    stack: &mut Vec<PathBuf>,
     out: &mut Discovery,
 ) -> Result<(), String> {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return Ok(());
+    };
+    if !meta.is_dir() && !meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    let child_rel = relative_slashes(ctx.root, path);
+    if excluded(ctx.excludes, &child_rel) {
+        return Ok(());
+    }
+    let Ok(target) = path.canonicalize() else {
+        return Ok(());
+    };
+    if !target.starts_with(ctx.root) || stack.contains(&target) {
+        return Ok(());
+    }
+    if !fs::metadata(&target).is_ok_and(|meta| meta.is_dir()) {
+        return Ok(());
+    }
+    if let Some(agent) = scope_name(ctx, dir_depth, path)
+        && has_direct_valid_skill(ctx, path)
+    {
+        let scoped = Ctx {
+            agent: Some(&agent),
+            ..*ctx
+        };
+        return walk(&scoped, path, 0, stack, out);
+    }
+    if ctx.includes.is_match(&child_rel) {
+        return consider_skill(ctx, path, dir_depth + 1, out);
+    }
+    if ctx.max_depth == 0 || dir_depth < ctx.max_depth || !ctx.includes.is_empty() {
+        walk(ctx, path, dir_depth + 1, stack, out)?;
+    }
+    Ok(())
+}
+
+/// The agent name when `path` is a direct child of the root named `.<agent>`.
+fn scope_name(ctx: &Ctx, dir_depth: usize, path: &Path) -> Option<String> {
+    if ctx.agent.is_some() || dir_depth != 0 {
+        return None;
+    }
+    let name = path.file_name()?.to_str()?.strip_prefix('.')?;
+    valid_agent_name(name).then(|| name.to_string())
+}
+
+/// Agent names are lowercase and match `[a-z0-9][a-z0-9-]*`.
+fn valid_agent_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Whether a candidate scope folder holds a direct child folder with a valid `SKILL.md`.
+fn has_direct_valid_skill(ctx: &Ctx, scope: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(scope) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let dir = entry.path();
+        let file = dir.join("SKILL.md");
+        if excluded(ctx.excludes, &relative_slashes(ctx.root, &dir))
+            || excluded(ctx.excludes, &relative_slashes(ctx.root, &file))
+            || !fs::metadata(&dir).is_ok_and(|meta| meta.is_dir())
+        {
+            return false;
+        }
+        let Ok(raw) = fs::read_to_string(&file) else {
+            return false;
+        };
+        validate(&raw, dir.file_name().and_then(|v| v.to_str()).unwrap_or("")).is_ok()
+    })
+}
+
+fn consider_skill(
+    ctx: &Ctx,
+    dir: &Path,
+    dir_depth: usize,
+    out: &mut Discovery,
+) -> Result<(), String> {
+    let root = ctx.root;
     let path = dir.join("SKILL.md");
-    if excluded(excludes, &relative_slashes(root, &path)) {
+    if excluded(ctx.excludes, &relative_slashes(root, &path)) {
         return Ok(());
     }
     let meta = match fs::symlink_metadata(&path) {
@@ -220,7 +281,7 @@ fn consider_skill(
                 Ok(raw) => {
                     match validate(&raw, dir.file_name().and_then(|v| v.to_str()).unwrap_or("")) {
                         Ok((name, description)) => {
-                            let md5 = format!("{:x}", md5::compute(raw.as_bytes()));
+                            let md5 = digest(raw.as_bytes());
                             out.skills.push(DiscoveredSkill {
                                 name,
                                 description,
@@ -230,11 +291,12 @@ fn consider_skill(
                                 nested: dir_depth > 1,
                                 duplicate: false,
                                 canonical: None,
+                                agent: ctx.agent.map(str::to_string),
                             });
                             if dir_depth > 1 {
                                 out.warnings.push(Warning {
                                     file: out.skills.last().unwrap().file.clone(),
-                                    message: "nested skill".into(),
+                                    message: scoped_message("nested skill", ctx.agent),
                                 });
                             }
                             return Ok(());
@@ -324,10 +386,10 @@ fn yaml_string(value: &serde_yaml_ng::Value, key: &str) -> Option<String> {
 }
 
 fn classify(out: &mut Discovery) {
-    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut groups: HashMap<(Option<String>, String), Vec<usize>> = HashMap::new();
     for (idx, skill) in out.skills.iter().enumerate() {
         groups
-            .entry(skill.name.nfc().collect())
+            .entry((skill.agent.clone(), skill.name.nfc().collect()))
             .or_default()
             .push(idx);
     }
@@ -347,9 +409,13 @@ fn classify(out: &mut Discovery) {
             out.skills[loser].duplicate = true;
             let winner_file = winner_path.clone();
             let loser_file = out.skills[loser].file.clone();
+            let agent = out.skills[loser].agent.clone();
             out.warnings.push(Warning {
                 file: loser_file.clone(),
-                message: format!("duplicate of {winner_file}; losing path {loser_file}"),
+                message: scoped_message(
+                    &format!("duplicate of {winner_file}; losing path {loser_file}"),
+                    agent.as_deref(),
+                ),
             });
         }
     }
@@ -377,4 +443,16 @@ fn relative_slashes(root: &Path, path: &Path) -> String {
         .map(|c| c.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+fn scoped_message(message: &str, agent: Option<&str>) -> String {
+    match agent {
+        Some(agent) => format!("{message} in scope {agent}"),
+        None => message.to_string(),
+    }
+}
+
+/// Lowercase hexadecimal MD5 of a skill file's bytes: the digest incremental builds compare.
+pub fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", md5::compute(bytes))
 }

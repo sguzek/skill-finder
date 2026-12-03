@@ -23,31 +23,9 @@ fn stats_ignores_unused_provider_settings() {
     let install = tempfile::tempdir().unwrap();
     let settings = resolved(root.path(), install.path());
 
-    assert_eq!(maintenance::stats(&settings).unwrap(), 0);
+    assert_eq!(maintenance::stats(&settings, None).unwrap(), 0);
     assert!(!settings.index_path.exists());
     assert!(!settings.installation_root.join("models").exists());
-}
-
-#[test]
-fn model_listing_uses_only_the_application_cache() {
-    // Listing is read-only and does not validate or initialize the configured provider.
-    let root = tempfile::tempdir().unwrap();
-    let install = tempfile::tempdir().unwrap();
-    let settings = resolved(root.path(), install.path());
-    let cache = settings.installation_root.join("models");
-    fs::create_dir_all(&cache).unwrap();
-    let before: Vec<PathBuf> = fs::read_dir(&cache)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-
-    assert_eq!(maintenance::list_models(&settings).unwrap(), 0);
-    let after: Vec<PathBuf> = fs::read_dir(&cache)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    assert_eq!(after, before);
-    assert!(!settings.index_path.exists());
 }
 
 #[test]

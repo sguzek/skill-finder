@@ -191,7 +191,7 @@ impl Config {
         };
         let mut root = resolved.root.clone();
         if let Some(source_override) = &overrides.skills_root {
-            root = std::path::absolute(source_override).map_err(|_| "Cannot resolve --skill-root from the invocation directory. Supply an accessible skills folder path.".to_string())?;
+            root = std::path::absolute(source_override).map_err(|_| "Cannot resolve --skills-root from the invocation directory. Supply an accessible skills folder path.".to_string())?;
             validate_root(&root)?;
         } else if build {
             validate_root(&root)?;

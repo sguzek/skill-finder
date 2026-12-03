@@ -17,7 +17,7 @@ use crate::indexing::logging::{Logger, debug};
 use crate::indexing::{preprocess, publication};
 
 /// Published skill-index format version.
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// One valid discovered skill and its semantic vector.
@@ -38,6 +38,9 @@ pub struct SkillRecord {
     pub nested: bool,
     /// Whether this record lost canonical-name selection to another record.
     pub duplicate: bool,
+    /// Agent scope of the skill (`.<agent>` folder in the root); `None` for global skills.
+    #[serde(default)]
+    pub agent: Option<String>,
 }
 
 /// Metadata describing the matching published skill snapshot.
@@ -312,6 +315,7 @@ fn embed_discovered(
                 old_manifest
                     .is_some_and(|manifest| manifest.file_md5.get(&file) == Some(&skill.md5))
                     && record.name == skill.name
+                    && record.agent == skill.agent
                     && record.description == skill.description
                     && record.embedding_text == embedding_text
             });
@@ -329,6 +333,7 @@ fn embed_discovered(
             embedding,
             nested: skill.nested,
             duplicate: skill.duplicate,
+            agent: skill.agent.clone(),
         });
     }
     stats.reused = records.len() - pending.len();
@@ -817,4 +822,239 @@ fn valid_identity_fields(value: &Value) -> bool {
         && object
             .get("dimensions")
             .is_none_or(|n| n.as_u64().is_some_and(|n| n > 0))
+}
+
+/// A skill that a pending operation will add to the skills root, for index previews.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlannedSkill {
+    /// Skill name.
+    pub name: String,
+    /// Scope agent, or `None` for a global skill.
+    pub agent: Option<String>,
+    /// Absolute destination `SKILL.md` path with forward slashes.
+    pub file: String,
+    /// Source digest of the skill file, as [`skill_md5`] computes it.
+    pub md5: String,
+}
+
+/// Preview what an incremental build would add, update and remove, without embedding, locks,
+/// writes or model access. `planned` lists skills that do not exist in the root yet.
+pub fn preview(
+    config: &Config,
+    planned: &[PlannedSkill],
+) -> Result<crate::migrate::plan::IndexPlan, String> {
+    use crate::migrate::plan::{IndexAction, IndexPlan};
+    let discovery = discover(
+        &config.skills.root,
+        config.skills.discovery_depth,
+        &config.skills.exclude_paths,
+        &config.skills.include_dirs,
+    )?;
+    let wanted = wanted_skills(config, &discovery, planned);
+    let stored = stored_index(&config.index_path())?;
+    let mut plan = IndexPlan::default();
+    match stored {
+        StoredIndex::Unusable(reason) => {
+            plan.full_rebuild_needed = true;
+            plan.reason = Some(reason);
+            plan.add = wanted.values().map(|item| item.entry()).collect();
+        }
+        StoredIndex::Usable(stored) => {
+            plan.model = stored.model.clone();
+            let same_model = stored.model_matches(&config.identity());
+            diff_index(&mut plan, &wanted, &stored.skills, same_model);
+        }
+    }
+    plan.action = if plan.full_rebuild_needed
+        || !(plan.add.is_empty() && plan.update.is_empty() && plan.remove.is_empty())
+    {
+        IndexAction::IncrementalBuild
+    } else {
+        IndexAction::None
+    };
+    Ok(plan)
+}
+
+/// A skill the closing build will hold, keyed by absolute file path.
+struct WantedSkill {
+    name: String,
+    agent: Option<String>,
+    file: String,
+    md5: String,
+}
+
+impl WantedSkill {
+    fn entry(&self) -> crate::migrate::plan::IndexEntry {
+        crate::migrate::plan::IndexEntry {
+            name: self.name.clone(),
+            agent: self.agent.clone(),
+            file: self.file.clone(),
+        }
+    }
+}
+
+fn wanted_skills(
+    config: &Config,
+    discovery: &Discovery,
+    planned: &[PlannedSkill],
+) -> BTreeMap<String, WantedSkill> {
+    let mut wanted = BTreeMap::new();
+    for skill in &discovery.skills {
+        let file = absolute_slashes(&config.skills.root, &skill.file);
+        wanted.insert(
+            file.clone(),
+            WantedSkill {
+                name: skill.name.clone(),
+                agent: skill.agent.clone(),
+                file,
+                md5: skill.md5.clone(),
+            },
+        );
+    }
+    for skill in planned {
+        wanted.insert(
+            skill.file.clone(),
+            WantedSkill {
+                name: skill.name.clone(),
+                agent: skill.agent.clone(),
+                file: skill.file.clone(),
+                md5: skill.md5.clone(),
+            },
+        );
+    }
+    wanted
+}
+
+struct StoredSkill {
+    name: String,
+    agent: Option<String>,
+    md5: String,
+}
+
+struct StoredSkills {
+    skills: BTreeMap<String, StoredSkill>,
+    identity: Option<Value>,
+    model: Option<String>,
+}
+
+impl StoredSkills {
+    fn model_matches(&self, identity: &Value) -> bool {
+        self.identity
+            .as_ref()
+            .is_none_or(|stored| stored == identity)
+    }
+}
+
+enum StoredIndex {
+    Usable(StoredSkills),
+    Unusable(String),
+}
+
+fn diff_index(
+    plan: &mut crate::migrate::plan::IndexPlan,
+    wanted: &BTreeMap<String, WantedSkill>,
+    stored: &BTreeMap<String, StoredSkill>,
+    same_model: bool,
+) {
+    for (file, skill) in wanted {
+        match stored.get(file) {
+            None => plan.add.push(skill.entry()),
+            Some(old) if !same_model || old.md5 != skill.md5 => plan.update.push(skill.entry()),
+            Some(_) => {}
+        }
+    }
+    for (file, old) in stored {
+        if !wanted.contains_key(file) {
+            plan.remove.push(crate::migrate::plan::IndexEntry {
+                name: old.name.clone(),
+                agent: old.agent.clone(),
+                file: file.clone(),
+            });
+        }
+    }
+    for list in [&mut plan.add, &mut plan.update, &mut plan.remove] {
+        list.sort_by(|a, b| (&a.agent, &a.name, &a.file).cmp(&(&b.agent, &b.name, &b.file)));
+    }
+}
+
+const REBUILD_HINT: &str = "Run skill-finder rebuild.";
+
+/// Read the stored digests without failing on an old index and without any write.
+fn stored_index(path: &Path) -> Result<StoredIndex, String> {
+    use rusqlite::{Connection, OpenFlags};
+    if !path.is_file() {
+        return Ok(StoredIndex::Unusable(format!(
+            "no index exists at {}. {REBUILD_HINT}",
+            path.display()
+        )));
+    }
+    let Ok(connection) = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return Err(format!(
+            "The index {} could not be opened read-only. Check it, then run: skill-finder rebuild.",
+            path.display()
+        ));
+    };
+    let version: Result<u32, _> = connection.pragma_query_value(None, "user_version", |r| r.get(0));
+    match version {
+        Ok(5) => read_stored(&connection, path).map(StoredIndex::Usable),
+        Ok(found) => Ok(StoredIndex::Unusable(format!(
+            "the index uses schema {found}, older than schema 5. {REBUILD_HINT}"
+        ))),
+        Err(_) => Ok(StoredIndex::Unusable(format!(
+            "the index at {} is not a SQLite index of this version. {REBUILD_HINT}",
+            path.display()
+        ))),
+    }
+}
+
+fn read_stored(connection: &rusqlite::Connection, path: &Path) -> Result<StoredSkills, String> {
+    let bad = |error: rusqlite::Error| {
+        format!(
+            "The index {} could not be read ({error}). Check it, then run: skill-finder rebuild.",
+            path.display()
+        )
+    };
+    let mut statement = connection
+        .prepare("SELECT s.file,s.name,s.agent,d.md5 FROM skills s JOIN source_digests d USING(skill_id)")
+        .map_err(bad)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                StoredSkill {
+                    name: row.get(1)?,
+                    agent: row.get(2)?,
+                    md5: row.get(3)?,
+                },
+            ))
+        })
+        .map_err(bad)?;
+    let mut skills = BTreeMap::new();
+    for row in rows {
+        let (file, skill) = row.map_err(bad)?;
+        skills.insert(file, skill);
+    }
+    let identity: Option<Value> = connection
+        .query_row(
+            "SELECT value FROM metadata WHERE key='embedding_parameters'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok());
+    let model = identity
+        .as_ref()
+        .and_then(|value| value["model"].as_str())
+        .map(str::to_string);
+    Ok(StoredSkills {
+        skills,
+        identity,
+        model,
+    })
+}
+
+/// Source digest of one skill file, identical to the digest incremental builds compare.
+pub fn skill_md5(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    Ok(crate::indexing::discovery::digest(&bytes))
 }

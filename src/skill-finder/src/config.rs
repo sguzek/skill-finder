@@ -19,6 +19,10 @@ pub struct Config {
     pub root: PathBuf,
     /// Embedding provider settings.
     pub embedding: EmbeddingConfig,
+    /// Invocation visibility; root-only by default and excluded from embedding identity.
+    pub root_only: bool,
+    /// Agent scope selected by `--agent` for search; `None` selects global skills only.
+    pub agent: Option<String>,
     /// Default maximum number of results returned by a search.
     pub max_results_default: usize,
 }
@@ -97,6 +101,8 @@ impl Config {
             root: resolved.root.clone(),
             embedding: file.embedding,
             max_results_default: file.max_results_default,
+            root_only: true,
+            agent: None,
         };
         Ok(config)
     }

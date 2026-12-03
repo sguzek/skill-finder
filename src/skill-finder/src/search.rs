@@ -17,6 +17,9 @@ pub struct SearchResult {
     pub file: String,
     /// Cosine similarity, clamped to the inclusive range from zero to one.
     pub score: f64,
+    /// Agent scope of the record; omitted from JSON for global records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// Ranks every record by cosine similarity, then applies the requested result cap.
@@ -41,6 +44,7 @@ pub fn rank(
             description: record.description.clone(),
             file: record.file.clone(),
             score: cosine(query, &record.embedding),
+            agent: record.agent.clone(),
         });
     }
     results.sort_by(|left, right| {
@@ -80,6 +84,87 @@ pub fn rank_query(
     });
     results.truncate(top_n);
     Ok(results.into_iter().map(|(result, _)| result).collect())
+}
+
+/// Rank the selected visibility scope before literal priority and the result cap.
+pub fn rank_query_scoped(
+    query_text: &str,
+    vector: &[f32],
+    records: &[crate::snapshot::SkillRecord],
+    top_n: usize,
+    root_only: bool,
+) -> Result<Vec<SearchResult>, String> {
+    rank_query_selected(query_text, vector, records, top_n, root_only, None)
+}
+
+/// Rank the records visible under the root/all scope and the agent selection.
+///
+/// The selection applies before literal-name priority, ordering and the cap.
+pub fn rank_query_selected(
+    query_text: &str,
+    vector: &[f32],
+    records: &[crate::snapshot::SkillRecord],
+    top_n: usize,
+    root_only: bool,
+    agent: Option<&str>,
+) -> Result<Vec<SearchResult>, String> {
+    let selected = select_records(records, root_only, agent)
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    rank_query(query_text, vector, &selected, top_n)
+}
+
+/// Select the visible records: root/all filter, then global plus the agent's records,
+/// then hide each global record whose name an agent record of the selection shares.
+pub fn select_records<'a>(
+    records: &'a [crate::snapshot::SkillRecord],
+    root_only: bool,
+    agent: Option<&str>,
+) -> Vec<&'a crate::snapshot::SkillRecord> {
+    let candidates = records
+        .iter()
+        .filter(|record| !(root_only && record.nested))
+        .filter(|record| record.agent.is_none() || record.agent.as_deref() == agent)
+        .collect::<Vec<_>>();
+    let overriding = candidates
+        .iter()
+        .filter(|record| record.agent.is_some())
+        .map(|record| record.name.as_str())
+        .collect::<std::collections::HashSet<_>>();
+    candidates
+        .into_iter()
+        .filter(|record| record.agent.is_some() || !overriding.contains(record.name.as_str()))
+        .collect()
+}
+
+/// Returns whether `name` is a well-formed agent name (`[a-z0-9][a-z0-9-]*`).
+pub fn valid_agent_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Sorted distinct agent names that hold at least one record.
+pub fn agent_names(records: &[crate::snapshot::SkillRecord]) -> Vec<String> {
+    let names = records
+        .iter()
+        .filter_map(|record| record.agent.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    names.into_iter().collect()
+}
+
+/// Validate an agent selection against the name pattern; list the indexed agents on failure.
+///
+/// The agent registry (`[agents.home]`) is not visible to the read path, so a
+/// well-formed name without records is accepted and selects the global records.
+pub fn check_agent(agent: &str, records: &[crate::snapshot::SkillRecord]) -> Result<(), String> {
+    if valid_agent_name(agent) {
+        return Ok(());
+    }
+    Err(crate::errors::unknown_agent(agent, &agent_names(records)))
 }
 
 /// Returns whether `name` appears as a complete literal name in `query`.

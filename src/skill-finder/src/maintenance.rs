@@ -57,12 +57,12 @@ pub fn build(
 }
 
 /// Report the selected index without loading providers or creating model state.
-pub fn stats(resolved: &Resolved) -> Result<i32, String> {
+pub fn stats(resolved: &Resolved, agent: Option<&str>) -> Result<i32, String> {
     let config = Config::for_inspection(resolved)?;
     print_index_location(&config)?;
     let data = config.index_path();
     let logger = Logger::new(&publication::state_dir(&data));
-    let Some((manifest, _records)) = index::read_selected(&config)? else {
+    let Some((manifest, records)) = index::read_selected(&config)? else {
         println!(
             "status: no index found at {}. Build one by running: skill-finder build",
             data.display()
@@ -78,11 +78,28 @@ pub fn stats(resolved: &Resolved) -> Result<i32, String> {
         .as_str()
         .unwrap_or("unknown");
     let model = if provider == "local" {
-        indexing::model_selection::display_model(&config.installation_root, identity)
+        indexing::managed_model::display_model(&config.installation_root, identity)
     } else {
         identity.to_owned()
     };
-    println!("skills: {}", manifest.skill_count);
+    if let Some(agent) = agent.filter(|a| !crate::search::valid_agent_name(a)) {
+        let names = scope_counts(records.iter().map(|r| r.agent.as_deref()), None)
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| name != "global")
+            .collect::<Vec<_>>();
+        return Err(crate::errors::unknown_agent(agent, &names));
+    }
+    let counts = scope_counts(records.iter().map(|r| r.agent.as_deref()), agent);
+    let total = if agent.is_some() {
+        counts.iter().map(|(_, count)| count).sum()
+    } else {
+        manifest.skill_count
+    };
+    println!("skills: {total}");
+    for (scope, count) in counts {
+        println!("scope {scope}: {count}");
+    }
     let description = manifest.description.as_deref().unwrap_or("(not set)");
     println!(
         "description: {}",
@@ -97,10 +114,29 @@ pub fn stats(resolved: &Resolved) -> Result<i32, String> {
     Ok(0)
 }
 
-/// List completed models in the one resolved application cache.
-pub fn list_models(resolved: &Resolved) -> Result<i32, String> {
-    indexing::model_selection::list(&resolved.installation_root)?;
-    Ok(0)
+/// Count records per scope. Global comes first, then agents in name order.
+///
+/// Without a selection every scope that holds records is listed. With a selection
+/// only the global scope and the selected agent are listed, each even when it is empty.
+pub fn scope_counts<'a>(
+    agents: impl IntoIterator<Item = Option<&'a str>>,
+    selected: Option<&str>,
+) -> Vec<(String, usize)> {
+    let mut global = 0;
+    let mut per_agent = std::collections::BTreeMap::<&str, usize>::new();
+    for agent in agents {
+        match agent {
+            None => global += 1,
+            Some(name) => *per_agent.entry(name).or_default() += 1,
+        }
+    }
+    let Some(selected) = selected else {
+        let first = (global > 0).then(|| ("global".to_owned(), global));
+        let rest = per_agent.into_iter().map(|(n, c)| (n.to_owned(), c));
+        return first.into_iter().chain(rest).collect();
+    };
+    let count = per_agent.get(selected).copied().unwrap_or(0);
+    vec![("global".to_owned(), global), (selected.to_owned(), count)]
 }
 
 fn print_index_location(config: &Config) -> Result<(), String> {
@@ -128,7 +164,7 @@ fn print_index_location(config: &Config) -> Result<(), String> {
 
 fn display_model(config: &Config) -> String {
     if config.embedding.provider == "local" {
-        indexing::model_selection::display_model(
+        indexing::managed_model::display_model(
             &config.installation_root,
             config.embedding.model_name(),
         )

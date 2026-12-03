@@ -17,7 +17,7 @@ pub fn open(
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(|_| crate::errors::index_file(path))?;
-    if version != 4 {
+    if version != 5 {
         return Err(crate::errors::selected_database_schema(path, version));
     }
     validate_structure(&connection, path)?;
@@ -191,7 +191,7 @@ fn validate_structure(c: &Connection, p: &Path) -> Result<(), String> {
         ),
         (
             "skills",
-            "SELECT skill_id,name,description,file,embedding_text,nested,duplicate FROM skills LIMIT 0",
+            "SELECT skill_id,name,description,file,embedding_text,nested,duplicate,agent FROM skills LIMIT 0",
         ),
         (
             "source_digests",
@@ -320,7 +320,7 @@ fn read_records(
     dims: usize,
     expected: usize,
 ) -> Result<Vec<super::snapshot::SkillRecord>, String> {
-    let mut stmt = c.prepare("SELECT s.skill_id,s.name,s.description,s.file,s.embedding_text,s.nested,s.duplicate,d.md5 FROM skills s JOIN source_digests d USING(skill_id) ORDER BY s.skill_id").map_err(|_| crate::errors::index_file(p))?;
+    let mut stmt = c.prepare("SELECT s.skill_id,s.name,s.description,s.file,s.embedding_text,s.nested,s.duplicate,s.agent,d.md5 FROM skills s JOIN source_digests d USING(skill_id) ORDER BY s.skill_id").map_err(|_| crate::errors::index_file(p))?;
     let rows = stmt
         .query_map([], |r| {
             Ok((
@@ -331,22 +331,25 @@ fn read_records(
                 r.get::<_, String>(4)?,
                 r.get::<_, i64>(5)?,
                 r.get::<_, i64>(6)?,
-                r.get::<_, String>(7)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, String>(8)?,
             ))
         })
         .map_err(|_| crate::errors::index_file(p))?;
     let mut out = Vec::new();
     for row in rows {
-        let (id, name, description, file, embedding_text, nested, duplicate, digest) =
+        let (id, name, description, file, embedding_text, nested, duplicate, agent, digest) =
             row.map_err(|_| crate::errors::index_file(p))?;
-        if id <= 0
-            || name.trim().is_empty()
-            || description.trim().is_empty()
-            || !valid_path(&file)
-            || !valid_md5(&digest)
-            || !matches!(nested, 0 | 1)
-            || !matches!(duplicate, 0 | 1)
-        {
+        if !valid_row(
+            id,
+            &name,
+            &description,
+            &file,
+            nested,
+            duplicate,
+            agent.as_deref(),
+            &digest,
+        ) {
             return Err(crate::errors::selected_records(p));
         }
         let blob: Vec<u8> = c
@@ -385,6 +388,7 @@ fn read_records(
             embedding,
             nested: nested == 1,
             duplicate: duplicate == 1,
+            agent,
         });
     }
     if out.len() != expected {
@@ -397,4 +401,25 @@ fn valid_path(s: &str) -> bool {
 }
 fn valid_md5(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn valid_row(
+    id: i64,
+    name: &str,
+    description: &str,
+    file: &str,
+    nested: i64,
+    duplicate: i64,
+    agent: Option<&str>,
+    digest: &str,
+) -> bool {
+    id > 0
+        && !name.trim().is_empty()
+        && !description.trim().is_empty()
+        && valid_path(file)
+        && valid_md5(digest)
+        && matches!(nested, 0 | 1)
+        && matches!(duplicate, 0 | 1)
+        && agent.is_none_or(crate::search::valid_agent_name)
 }

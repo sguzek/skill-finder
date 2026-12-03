@@ -105,6 +105,7 @@ fn search_request(
         Some(path) => snapshot::load_file(path)?,
         None => snapshot::load_default(&config.installation_root, &config.root)?,
     };
+    validate_agents(config, &batch.requests, &snapshot)?;
     let description = snapshot.description.clone();
     let include_description = if batch.batch {
         batch.requests.iter().any(|request| request.debug)
@@ -166,6 +167,27 @@ struct DebugMetadata {
     tokenization: &'static str,
 }
 
+/// The request's own agent, else the invocation-wide one.
+pub(crate) fn effective_agent<'a>(
+    config: &'a Config,
+    request: &'a protocol::Request,
+) -> Option<&'a str> {
+    request.agent.as_deref().or(config.agent.as_deref())
+}
+
+fn validate_agents(
+    config: &Config,
+    requests: &[protocol::Request],
+    snapshot: &snapshot::Snapshot,
+) -> Result<(), String> {
+    for request in requests {
+        if let Some(agent) = effective_agent(config, request) {
+            search::check_agent(agent, &snapshot.records)?;
+        }
+    }
+    Ok(())
+}
+
 fn execute_search(
     config: &Config,
     request: protocol::Request,
@@ -187,7 +209,14 @@ fn execute_search(
         Vec::new()
     } else {
         let vector = embedder.embed(&normalized_query)?;
-        search::rank_query(&request.query, &vector, &snapshot.records, request.top_n)?
+        search::rank_query_selected(
+            &request.query,
+            &vector,
+            &snapshot.records,
+            request.top_n,
+            config.root_only,
+            effective_agent(config, &request),
+        )?
     };
     let results = if request.debug {
         serde_json::Value::Array(enrich_results(results, &snapshot.records, &*embedder)?)
@@ -240,7 +269,7 @@ fn execute_batch(
     } else {
         None
     };
-    execute_batch_entries(requests, snapshot, auto)
+    execute_batch_entries(config, requests, snapshot, auto)
 }
 
 fn validate_batch_requests(
@@ -321,6 +350,7 @@ fn validate_supplied(
 }
 
 fn execute_batch_entries(
+    config: &Config,
     requests: Vec<protocol::Request>,
     snapshot: snapshot::Snapshot,
     mut auto: Option<Box<dyn embed::Embedder>>,
@@ -329,7 +359,7 @@ fn execute_batch_entries(
     let mut diagnostics = Vec::new();
     for (position, request) in requests.into_iter().enumerate() {
         let index = position + 1;
-        let result = batch_entry(&request, index, &snapshot, &mut auto)?;
+        let result = batch_entry(config, &request, index, &snapshot, &mut auto)?;
         groups.push((request.query.clone(), result));
         if request.debug {
             diagnostics.push(batch_debug(&request, index, &snapshot, &mut auto)?);
@@ -351,6 +381,7 @@ fn execute_batch_entries(
 }
 
 fn batch_entry(
+    config: &Config,
     request: &protocol::Request,
     position: usize,
     snapshot: &snapshot::Snapshot,
@@ -360,11 +391,13 @@ fn batch_entry(
         if snapshot.records.is_empty() {
             return Ok(Vec::new());
         }
-        return search::rank_query(
+        return search::rank_query_selected(
             &request.query,
             &supplied.vector,
             &snapshot.records,
             request.top_n,
+            config.root_only,
+            effective_agent(config, request),
         )
         .map_err(|error| batch_error(position, &error));
     }
@@ -378,8 +411,15 @@ fn batch_entry(
     let vector = embedder
         .embed(&prepared)
         .map_err(|error| batch_error(position, &error))?;
-    search::rank_query(&request.query, &vector, &snapshot.records, request.top_n)
-        .map_err(|error| batch_error(position, &error))
+    search::rank_query_selected(
+        &request.query,
+        &vector,
+        &snapshot.records,
+        request.top_n,
+        config.root_only,
+        effective_agent(config, request),
+    )
+    .map_err(|error| batch_error(position, &error))
 }
 
 fn batch_debug(
@@ -438,13 +478,7 @@ fn enrich_batch_results(
                     .map(str::to_owned)
                     .collect()
             };
-            Ok(serde_json::json!({
-                "name": result.name,
-                "description": result.description,
-                "file": result.file,
-                "score": result.score,
-                "tokens": tokens,
-            }))
+            Ok(debug_result(&result, tokens))
         })
         .collect()
 }
@@ -482,13 +516,7 @@ fn enrich_results(
                     "A ranked skill could not be matched to its indexed record. Rebuild the index by running: skill-finder build".to_owned()
                 })?;
             let tokens = embedder.tokens(&record.embedding_text)?;
-            Ok(serde_json::json!({
-                "name": result.name,
-                "description": result.description,
-                "file": result.file,
-                "score": result.score,
-                "tokens": tokens,
-            }))
+            Ok(debug_result(&result, tokens))
         })
         .collect()
 }
@@ -514,6 +542,12 @@ pub fn startup_options(args: Vec<String>) -> Result<StartupArgs, String> {
     let mut options = StartupArgs::default();
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
+        let name = arg.split('=').next().unwrap_or(&arg);
+        if crate::help::retired_option(name) {
+            return Err(format!(
+                "The option `{name}` is not supported. Use --index-path to select an index file."
+            ));
+        }
         if arg == "--top-n" {
             options.request_args.push(arg);
             if let Some(value) = args.next() {
@@ -566,14 +600,11 @@ fn startup_option(arg: &str) -> Option<(&'static str, Option<&str>)> {
     if let Some(value) = arg.strip_prefix("--config=") {
         return Some(("--config", Some(value)));
     }
-    if arg == "--skill-index" || arg == "--index" {
-        return Some(("--skill-index", None));
+    if arg == "--index-path" {
+        return Some(("--index-path", None));
     }
-    if let Some(value) = arg
-        .strip_prefix("--skill-index=")
-        .or_else(|| arg.strip_prefix("--index="))
-    {
-        return Some(("--skill-index", Some(value)));
+    if let Some(value) = arg.strip_prefix("--index-path=") {
+        return Some(("--index-path", Some(value)));
     }
     None
 }
@@ -604,4 +635,18 @@ fn set_selection(
     }
     *slot = Some(path);
     Ok(())
+}
+
+fn debug_result(result: &search::SearchResult, tokens: Vec<String>) -> serde_json::Value {
+    let mut value = serde_json::json!({
+        "name": result.name,
+        "description": result.description,
+        "file": result.file,
+        "score": result.score,
+        "tokens": tokens,
+    });
+    if let Some(agent) = &result.agent {
+        value["agent"] = serde_json::json!(agent);
+    }
+    value
 }

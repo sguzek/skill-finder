@@ -84,7 +84,7 @@ pub fn selected_schema(path: &Path, version: &Value) -> String {
 /// Formats unsupported SQLite application schema.
 pub fn selected_database_schema(path: &Path, version: i64) -> String {
     format!(
-        "The selected database at {} uses application schema version {}, but this finder requires version 4. Rebuild it by running: skill-finder rebuild --index-path \"{}\". If the database schema is newer, update skill-finder instead.",
+        "The selected database at {} uses application schema version {}, but this finder requires version 5. Rebuild it by running: skill-finder rebuild --index-path \"{}\". If the database schema is newer, update skill-finder instead.",
         path.display(),
         version,
         path.display()
@@ -160,5 +160,17 @@ pub fn missing_model(model: &str, path: &Path) -> String {
 pub fn api_key(name: &str) -> String {
     format!(
         "The selected index requires API embeddings, but the environment variable \"{name}\" is not set. Set it to the API key for the selected index, or supply a host embedding with skill_prepare_query and skill_search."
+    )
+}
+
+/// Formats the unsupported `agent` selection diagnostic with the agent names the index holds.
+pub fn unknown_agent(value: &str, names: &[String]) -> String {
+    let list = if names.is_empty() {
+        "(none indexed)".to_owned()
+    } else {
+        names.join(", ")
+    };
+    format!(
+        "The agent \"{value}\" is not supported. Use one of: {list}, or leave the \"agent\" field out to search global skills only."
     )
 }

@@ -1,41 +1,184 @@
 //! Pure plain-text command help and help-flag recognition.
 
-const COMMANDS: [&str; 5] = ["build", "rebuild", "search", "stats", "list-model"];
+const COMMANDS: [&str; 6] = ["build", "rebuild", "search", "list", "stats", "migrate"];
+const HELP_WIDTH: usize = 70;
 const CONFIG_OPTION: [&str; 1] = ["--config"];
-const LOCATION_OPTIONS: [&str; 6] = [
-    "--config",
-    "--index-path",
-    "--skill-index",
-    "--index",
-    "--output",
-    "--out",
+
+/// One documented option: its help line, the commands that accept it and whether it takes a value.
+struct OptionSpec {
+    name: &'static str,
+    usage: &'static str,
+    value: bool,
+    commands: &'static [&'static str],
+    text: &'static str,
+}
+
+const ALL: &[&str] = &["build", "rebuild", "search", "list", "stats", "migrate"];
+const BUILD: &[&str] = &["build", "rebuild"];
+const AGENT_COMMANDS: &[&str] = &["search", "list", "stats", "migrate"];
+
+const OPTIONS: [OptionSpec; 19] = [
+    OptionSpec {
+        name: "--config",
+        usage: "--config PATH",
+        value: true,
+        commands: ALL,
+        text: "(all commands) Use this configuration file. Without it, read skill-finder.toml and optional skill-finder.local.toml beside the executable. An explicit file must exist; no local overlay is loaded beside it.",
+    },
+    OptionSpec {
+        name: "--index-path",
+        usage: "--index-path PATH",
+        value: true,
+        commands: ALL,
+        text: "(all commands) Select the exact index file. Build can create a missing file; reads fail if it is missing or invalid.",
+    },
+    OptionSpec {
+        name: "--skills-root",
+        usage: "--skills-root PATH",
+        value: true,
+        commands: &["build", "rebuild", "migrate"],
+        text: "(build, rebuild, migrate) Build and rebuild: select the source folder to scan; this does not move the selected index. Without it, use the configured root or SKILL_ROOT. Migrate: select the destination skills root; it is required when no root is configured.",
+    },
+    OptionSpec {
+        name: "--summary",
+        usage: "--summary",
+        value: false,
+        commands: BUILD,
+        text: "(build, rebuild) Print a summary of processed and reused skills and elapsed processing times. Default off.",
+    },
+    OptionSpec {
+        name: "--description",
+        usage: "--description TEXT",
+        value: true,
+        commands: BUILD,
+        text: "(build, rebuild) Set the index description shown by stats and search --debug. Omit to keep an existing description; --description= clears it. A new index defaults to a description of its source folder.",
+    },
+    OptionSpec {
+        name: "--discovery-depth",
+        usage: "--discovery-depth N",
+        value: true,
+        commands: BUILD,
+        text: "(build, rebuild) Scan up to N folder levels; default 1. Use 0 for unlimited depth.",
+    },
+    OptionSpec {
+        name: "--exclude-path",
+        usage: "--exclude-path GLOB",
+        value: true,
+        commands: BUILD,
+        text: "(build, rebuild) Exclude matching root-relative folders and their descendants. Repeat to add exclusions.",
+    },
+    OptionSpec {
+        name: "--top-n",
+        usage: "--top-n N",
+        value: true,
+        commands: &["search"],
+        text: "(search) Return 1-100 results per query. Default: output.max_results_default, or 5 when unset.",
+    },
+    OptionSpec {
+        name: "--root-only",
+        usage: "--root-only",
+        value: false,
+        commands: &["search", "list"],
+        text: "(list, search) Include root-level skills only. This is the search default.",
+    },
+    OptionSpec {
+        name: "--all",
+        usage: "--all",
+        value: false,
+        commands: &["search", "list"],
+        text: "(list, search) Include root and nested skills. This is the list default. Cannot combine with --root-only.",
+    },
+    OptionSpec {
+        name: "--verbose",
+        usage: "--verbose",
+        value: false,
+        commands: &["list"],
+        text: "(list) Show skill, description, root/nested type, file path and agent. Default: names only.",
+    },
+    OptionSpec {
+        name: "--regex",
+        usage: "--regex PATTERN",
+        value: true,
+        commands: &["list", "migrate"],
+        text: "(list, migrate) Select names with a regular expression. Matching ignores case. In list it replaces the positional wildcard. In migrate it selects the skills to move and replaces the checklist.",
+    },
+    OptionSpec {
+        name: "--exclude",
+        usage: "--exclude",
+        value: false,
+        commands: &["migrate"],
+        text: "(migrate) With --regex, select the skills whose names do not match. This is unrelated to the --exclude-path option of build and rebuild.",
+    },
+    OptionSpec {
+        name: "--agent",
+        usage: "--agent NAME",
+        value: true,
+        commands: AGENT_COMMANDS,
+        text: "(search, list, stats, migrate) Search, list and stats: use the global skills plus the skills of one agent, such as claude; a skill of that agent hides a global skill of the same name. Without it, only global skills are used. Migrate: required; give one or more names separated by commas without spaces, such as claude,codex. Repeating a name is an error.",
+    },
+    OptionSpec {
+        name: "--dry-run",
+        usage: "--dry-run",
+        value: false,
+        commands: &["migrate"],
+        text: "(migrate) Print the complete plan as text and change nothing. No question is asked and every skill, or every --regex selection, is planned.",
+    },
+    OptionSpec {
+        name: "--dry-run-json-report",
+        usage: "--dry-run-json-report",
+        value: false,
+        commands: &["migrate"],
+        text: "(migrate) A dry run that prints the plan as one JSON line for external tools. It implies --dry-run.",
+    },
+    OptionSpec {
+        name: "--no-confirm",
+        usage: "--no-confirm",
+        value: false,
+        commands: &["migrate"],
+        text: "(migrate) Skip the final confirmation question. The checklist is not skipped.",
+    },
+    OptionSpec {
+        name: "--debug",
+        usage: "--debug",
+        value: false,
+        commands: &["search"],
+        text: "(search) Add query and match diagnostics to the results. Default off.",
+    },
+    OptionSpec {
+        name: "--help",
+        usage: "-h, --help",
+        value: false,
+        commands: ALL,
+        text: "Show help without loading settings or reading input.",
+    },
 ];
-const BUILD_OPTIONS: [&str; 11] = [
-    "--config",
-    "--index-path",
-    "--skill-index",
-    "--index",
-    "--output",
-    "--out",
-    "--skill-root",
-    "--skills-root",
-    "--description",
-    "--discovery-depth",
-    "--exclude-path",
-];
-const SEARCH_OPTIONS: [&str; 7] = [
-    "--config",
-    "--index-path",
-    "--skill-index",
-    "--index",
-    "--output",
-    "--out",
-    "--top-n",
-];
+
+/// The long option names that a command accepts, in help order.
+pub fn options_for(command: &str) -> Vec<&'static str> {
+    OPTIONS
+        .iter()
+        .filter(|option| option.name != "--help" && option.commands.contains(&command))
+        .map(|option| option.name)
+        .collect()
+}
+
+/// Whether the named option consumes the next argument as its value.
+pub fn option_takes_value(option: &str) -> bool {
+    OPTIONS.iter().any(|spec| spec.name == option && spec.value)
+}
+
+/// Identify removed selector spellings, including one that could otherwise expand as a prefix.
+pub fn retired_option(option: &str) -> bool {
+    matches!(
+        option,
+        "--skill-root" | "--skill-index" | "--index" | "--output" | "--out"
+    )
+}
 
 /// Detect a help flag without treating recognized option values as flags.
 pub fn requested(args: &[String]) -> bool {
     let names = value_options(topic(args));
+    let names = names.as_slice();
     let mut index = 0;
     while index < args.len() {
         let argument = args[index].as_str();
@@ -50,39 +193,131 @@ pub fn requested(args: &[String]) -> bool {
     false
 }
 
-fn value_options(command: Option<&str>) -> &'static [&'static str] {
+fn value_options(command: Option<&str>) -> Vec<&'static str> {
     match command {
-        Some("build" | "rebuild") => &BUILD_OPTIONS,
-        Some("search") => &SEARCH_OPTIONS,
-        Some("stats") => &LOCATION_OPTIONS,
-        Some("list-model") => &CONFIG_OPTION,
-        _ => &CONFIG_OPTION,
+        Some(command) => options_for(command),
+        None => CONFIG_OPTION.to_vec(),
     }
 }
 
-/// Return a recognized command only when it is the first argument.
+/// Resolve an exact command or unique prefix, retaining literal unknown words for search.
+pub fn resolve_command(word: &str) -> Result<Option<&'static str>, String> {
+    if word.starts_with("list-") {
+        return Err(format!(
+            "The `{word}` command is not supported. Run `skill-finder --help` for available commands."
+        ));
+    }
+    if word.is_empty() {
+        return Ok(None);
+    }
+    if let Some(exact) = COMMANDS.iter().copied().find(|command| *command == word) {
+        return Ok(Some(exact));
+    }
+    let matches = COMMANDS
+        .iter()
+        .copied()
+        .filter(|command| command.starts_with(word))
+        .collect::<Vec<_>>();
+    match matches.as_slice() {
+        [] => Ok(None),
+        [command] => Ok(Some(*command)),
+        _ => Err(format!(
+            "The command shortcut `{word}` is ambiguous: {}. Use a full command name, or use `skill-finder search` to search literal words.",
+            matches.join(", ")
+        )),
+    }
+}
+
+/// Return the canonical help topic selected by a leading command or unique shortcut.
 pub fn topic(args: &[String]) -> Option<&str> {
     args.first()
-        .map(String::as_str)
-        .filter(|candidate| COMMANDS.contains(candidate))
+        .and_then(|word| resolve_command(word).ok().flatten())
 }
 
 /// Render global or command-focused plain-text help without external access.
 pub fn render(command: Option<&str>) -> String {
     let mut output = String::from(HEADER);
-    match command {
-        Some("build") => output.push_str(BUILD_HELP),
-        Some("rebuild") => output.push_str(REBUILD_HELP),
-        Some("search") => output.push_str(SEARCH_HELP),
-        Some("stats") => output.push_str(STATS_HELP),
-        Some("list-model") => output.push_str(LIST_MODEL_HELP),
-        _ => output.push_str(COMMAND_HELP),
-    }
+    output.push_str(match command {
+        Some("build") => BUILD_HELP,
+        Some("rebuild") => REBUILD_HELP,
+        Some("search") => SEARCH_HELP,
+        Some("list") => LIST_HELP,
+        Some("stats") => STATS_HELP,
+        Some("migrate") => MIGRATE_HELP,
+        _ => COMMAND_HELP,
+    });
+    output.push_str(&options_section(command));
     output.push_str(COMMON_HELP);
-    if command.is_none() {
-        output.push_str(EXAMPLES);
+    output.push_str(match command {
+        None => EXAMPLES,
+        Some("migrate") => MIGRATE_EXAMPLES,
+        Some(_) => "",
+    });
+    format_help(&output)
+}
+
+fn options_section(command: Option<&str>) -> String {
+    let mut section = String::from("Options:\n");
+    for option in &OPTIONS {
+        if command.is_none_or(|name| option.commands.contains(&name)) {
+            section.push_str(&format!("  {}  {}\n", option.usage, option.text));
+        }
     }
-    output
+    section.push('\n');
+    section
+}
+
+fn format_help(text: &str) -> String {
+    let lines = text.lines().flat_map(format_line).collect::<Vec<_>>();
+    format!("{}\n", lines.join("\n"))
+}
+
+fn format_line(line: &str) -> Vec<String> {
+    if line.trim().is_empty() {
+        return vec![String::new()];
+    }
+    if let Some((prefix, body)) = definition(line) {
+        if prefix.trim_start().starts_with('-') {
+            let mut lines = vec![format!("  {}", prefix.trim())];
+            lines.extend(wrap_words(body, "    ", "    "));
+            lines.push(String::new());
+            return lines;
+        }
+        return wrap_words(body, prefix, &" ".repeat(prefix.len()));
+    }
+    let indent = &line[..line.len() - line.trim_start().len()];
+    wrap_words(line.trim_start(), indent, indent)
+}
+
+fn definition(line: &str) -> Option<(&str, &str)> {
+    let (_, body) = line.trim_start().split_once("  ")?;
+    let body = body.trim_start();
+    Some((&line[..line.len() - body.len()], body))
+}
+
+fn wrap_words(text: &str, first: &str, continuation: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = first.to_owned();
+    for word in text.split_whitespace() {
+        append_word(&mut lines, &mut current, word, continuation);
+    }
+    lines.push(current);
+    lines
+}
+
+fn append_word(lines: &mut Vec<String>, current: &mut String, word: &str, indent: &str) {
+    let length = current.len() + usize::from(needs_space(current)) + word.len();
+    if length > HELP_WIDTH && !current.trim().is_empty() {
+        lines.push(std::mem::replace(current, indent.to_owned()));
+    }
+    if needs_space(current) {
+        current.push(' ');
+    }
+    current.push_str(word);
+}
+
+fn needs_space(value: &str) -> bool {
+    !value.is_empty() && !value.ends_with(' ')
 }
 
 fn consumes_value(argument: &str, names: &[&'static str]) -> bool {
@@ -90,14 +325,13 @@ fn consumes_value(argument: &str, names: &[&'static str]) -> bool {
 }
 
 fn resolve_option(argument: &str, names: &[&'static str]) -> Option<&'static str> {
-    if !argument.starts_with("--") {
+    if !argument.starts_with("--") || retired_option(argument) {
         return None;
     }
     let mut matches = names
         .iter()
         .copied()
         .filter(|name| name.starts_with(argument))
-        .map(canonical_option)
         .collect::<Vec<_>>();
     matches.sort_unstable();
     matches.dedup();
@@ -107,81 +341,68 @@ fn resolve_option(argument: &str, names: &[&'static str]) -> Option<&'static str
     names.iter().copied().find(|name| *name == argument)
 }
 
-fn canonical_option(option: &str) -> &str {
-    match option {
-        "--skill-index" | "--index" | "--output" | "--out" => "--index-path",
-        "--skills-root" => "--skill-root",
-        _ => option,
-    }
-}
+const HEADER: &str = r#"skill-finder - find and manage indexed skills
 
-fn option_takes_value(option: &str) -> bool {
-    matches!(
-        option,
-        "--config"
-            | "--index-path"
-            | "--skill-index"
-            | "--index"
-            | "--output"
-            | "--out"
-            | "--skill-root"
-            | "--skills-root"
-            | "--description"
-            | "--discovery-depth"
-            | "--exclude-path"
-            | "--top-n"
-    )
-}
+Usage:
+  skill-finder <command> [options]
+  skill-finder search <query> [options]
+  skill-finder <query>
+  skill-finder --help
 
-const HEADER: &str = "skill-finder - find skills with one local index\n\nUsage:\n  skill-finder <command> [options] [query ...]\n  skill-finder <query> [<query> ...]\n  skill-finder                         Read one JSON request object or array from redirected stdin\n  skill-finder --help                  Show this help\n\nCommands require their full names. Options require an explicit command. With no command or options, skill-finder uses search; provide a query or redirected JSON input.\n\n";
+Quote multiword queries. Without a command, search is the default.
+With redirected input, search reads a JSON request or array.
+Commands and long options accept unique prefixes. Try b, r, se, l,
+st or m. The command shortcut s is ambiguous. Use full names in
+scripts.
+Options require an explicit command.
 
-const COMMAND_HELP: &str = "Commands:\n  build       Incrementally create or refresh the selected index. Reuse compatible vectors for unchanged skills; index changed and new valid skills, and remove deleted or excluded records.\n  rebuild     Recompute all valid discovered skills and atomically replace the selected index. This command is the full rebuild; no force flag is needed. A failed rebuild preserves the previous usable index.\n  search      Search the selected existing index using the encoder identity stored in that index. It does not download a model or rebuild an index.\n  stats       Report selected-index counts, saved collection description, build time and age, encoder, warnings, and diagnostic location without loading a model.\n  list-model  Show completed models in the application cache without network access, downloading, model initialization, or inference.\n\n";
-const BUILD_HELP: &str = "Usage: skill-finder build [options]\n\nIncrementally refresh the selected index. Unchanged compatible vectors are reused. Local indexing uses the application-owned BAAI/bge-small-en-v1.5 encoder.\n\n";
-const REBUILD_HELP: &str = "Usage: skill-finder rebuild [options]\n\nRecompute every valid discovered skill and atomically replace the selected index. No --force or --rebuild flag is needed. If rebuilding fails, the previous usable index remains available.\n\n";
-const SEARCH_HELP: &str = "Usage: skill-finder search <query> [<query> ...] [options]\n\nSearch each positional query independently in the selected existing index. Quote multiword queries. Redirected JSON input overrides positional queries and request flags; location selectors still apply. Search never downloads a model or rebuilds the index.\n\n";
-const STATS_HELP: &str = "Usage: skill-finder stats [options]\n\nInspect the selected index, including its human description, without initializing an encoder or changing index or model files.\n\n";
-const LIST_MODEL_HELP: &str = "Usage: skill-finder list-model [--config PATH]\n\nList completed models from the single application model cache. This read-only command does not access the network, acquire a model, initialize an encoder, or run inference.\n\n";
+"#;
 
-const COMMON_HELP: &str = r#"Options:
-  --config PATH             (all commands) Select the explicit configuration file. Also accepts --config=PATH. Without it, skill-finder.toml and optional skill-finder.local.toml are read beside the executable. The selected file must exist and be valid TOML; its values override matching adjacent settings, while omitted values retain lower-priority settings. No local overlay is read beside the selected file.
-  --index-path PATH         (build, rebuild, search, stats) Select this exact index file. Also accepts --index-path=PATH and aliases --skill-index, --index, --output, --out. A missing file may be created by build; search never falls back to another index. Without this option, resolve index.path or the root-derived default using explicit configuration, SKILL_ROOT, adjacent settings, then the executable directory. This does not move the model cache.
-  --skill-root PATH         (build, rebuild) Override the configured skills root for discovery only. Also accepts the compatibility alias --skills-root. Without it, use the configured root or SKILL_ROOT. It does not select the index path or library used by search and stats.
-  --summary                 (build, rebuild) Print a run summary; default off. It includes provider/model, vector length, attempted and reused skills, batch-amortized min/max/average embedding time, and API failure/retry counts when using the API provider.
-  --description TEXT        (build, rebuild) Set the index's human scope note; shown by stats and search --debug. New-index default: Global repository of all skills installed at <actual indexed source root>. If omitted for an existing index, keep its description; supplied text replaces it; --description= clears it. This note does not affect embeddings or re-embedding decisions.
-  --discovery-depth N       (build, rebuild) Scan up to N folder levels; nonnegative integer, default 1. 0 means unlimited.
-  --exclude-path GLOB       (build, rebuild) Add a root-relative path glob to configured exclusions; repeatable. Matching folders and their descendants are excluded; exclusions override inclusions.
-  --top-n N                 (search) Return N results per query; integer 1-100. Defaults to output.max_results_default, which is 5 when unset.
-  --debug                   (search) Show the original query, query subword tokens and tokenization method, tokens for each result, and the index description. Default off; does not change ranking.
-  -h, --help                Show help without loading configuration, initializing a provider, or reading stdin.
+const COMMAND_HELP: &str = r#"Commands:
+  build    Create or update an index, processing changed skills.
+  rebuild  Recreate the complete index. A failed rebuild keeps the previous index available.
+  search   Find relevant skills in an existing index.
+  list     List indexed skill names, with optional filters and details.
+  stats    Show the index description, skill count, build time and diagnostics.
+  migrate  Move the skills of agents into the skills root, then index them.
 
-Local build and rebuild use BAAI/bge-small-en-v1.5 with 384 dimensions and the supported quantized export. Search uses the encoder identity stored in its selected index.
+"#;
+const BUILD_HELP: &str = "Usage: skill-finder build [options]\n\nCreate or update the selected index. Process new and changed skills and remove deleted or excluded skills.\n\n";
+const REBUILD_HELP: &str = "Usage: skill-finder rebuild [options]\n\nRecreate the complete index. If rebuilding fails, the previous index remains available.\n\n";
+const SEARCH_HELP: &str = "Usage: skill-finder search <query> [<query> ...] [options]\n\nFind relevant skills in the selected index. Quote multiword queries; separate arguments are searched independently. Search defaults to root-level skills; --all includes nested skills. Redirected JSON supplies the search requests; command-line location and scope options still apply.\n\n";
+const LIST_HELP: &str = "Usage: skill-finder list [PATTERN] [options]\n\nList all indexed names by default. --root-only excludes nested skills. Without --verbose, output contains names only. --verbose adds tab-separated skill, description, type (root/nested) and file columns.\n\nQuote a wildcard such as '[AB]*' to match whole names, or use --regex '^[AB]' for a regular expression. Both ignore case. Regex supports lookahead, lookbehind and backreferences. For example, --regex '^(?!al).*' excludes names starting with al. Use one wildcard or one regex. No matches produces empty output, or just the verbose header. If a matching-limit error occurs, simplify the expression.\n\n";
+const MIGRATE_HELP: &str = "Usage: skill-finder migrate --agent NAME[,NAME...] [options]
 
-Unique prefixes of long options are accepted; ambiguous prefixes are errors. Option values are literal strings and are not expanded as options.
-Relative command-line paths are resolved from the current working directory. A relative index.path in a configuration file is resolved from that file's directory.
+Move the skills of one or more agents from their own skill folders into the skills root. A skill held by one agent, or by several agents with identical content, is stored once in the root. Differing copies are stored in a folder for each agent. Then install the skill-finder skill in each agent folder and update the index.
 
-Default locations:
-  Application:   The directory containing skill-finder.exe, independent of the current working directory.
-  Models:        <executable directory>/models, shared by build, rebuild, search and list-model.
-  Skills root:   skills.root or SKILL_ROOT; if neither is set, the executable directory.
-  Index:         <selected skills root>/skill-finder.index.sqlite, directly in that root.
-  Configuration: <executable directory>/skill-finder.toml, then optional skill-finder.local.toml beside it.
-  Diagnostics:   <selected index file>.state/index.log; the publication lock is in that same .state folder.
-  Model lock:    <executable directory>/models/.lock, used only for model acquisition.
+Without --regex or --dry-run, migrate shows a checklist and needs a terminal: arrow keys move, Space ticks, a ticks all, Enter confirms, Escape or q cancels. Without --no-confirm it then asks before it changes anything. Redirected input is never read. A skills root must be set with --skills-root, skills.root, SKILL_ROOT or an existing index. Use --dry-run first to preview every step.
 
-  Example: with skill-finder.exe in D:\tools\skill-finder and SKILL_ROOT=D:\skills:
-    Models: D:\tools\skill-finder\models
-    Index:  D:\skills\skill-finder.index.sqlite
-  With no root setting, that example instead uses D:\tools\skill-finder\skill-finder.index.sqlite.
+";
+const STATS_HELP: &str = "Usage: skill-finder stats [options]\n\nShow the selected index's human description, skill count, build time, age, warnings and diagnostic location.\n\n";
 
-Location overrides and input:
-  All commands use one configuration resolver. --index-path selects the exact database file without fallback and does not move models. --skill-root affects build/rebuild source discovery only; it does not move the selected index. --config selects configuration from another file.
-  Without --index-path, index selection uses the first applicable explicit-config index/root, SKILL_ROOT, adjacent-config index/root, then executable-directory default. A higher-priority root supplies its default index before a lower-priority index setting.
-  When the implicit default is absent, reads can use the previous skill-index.sqlite or supported legacy locations. New builds publish skill-finder.index.sqlite. Search uses the encoder identity and absolute skill paths stored in the selected index.
-  The skills library can be read-only when build or rebuild writes to an explicit --index-path in a writable location.
-  Configure the library used by search and stats with skills.root or SKILL_ROOT. Search reads paths stored in the index and does not need --skill-root.
-  Redirected stdin is read only by search as one JSON request object or nonempty array, producing one JSON response line. Maintenance commands still run when stdin is redirected.
-  Search does not acquire a model or rebuild an index automatically. list-model is read-only. Keep provider credentials in environment variables.
+const COMMON_HELP: &str = r#"Value options accept --option VALUE or --option=VALUE. Unique prefixes
+are accepted; ambiguous prefixes fail. Option values remain literal.
 
+Locations:
+  Skills:         skills.root or SKILL_ROOT; otherwise the executable directory.
+  Index:          <skills root>/skill-finder.index.sqlite
+  Configuration:  skill-finder.toml beside the executable, with optional skill-finder.local.toml overrides.
+  Diagnostics:    <selected index file>.state/index.log
+
+Relative command-line paths use the current working directory.
+Relative index.path settings use the configuration file's directory.
+Without --index-path, index selection uses explicit configuration,
+SKILL_ROOT, adjacent configuration, then the executable directory.
+For a read-only skills library, choose a writable --index-path.
+
+"#;
+
+const MIGRATE_EXAMPLES: &str = r#"PowerShell examples:
+  skill-finder migrate --agent claude,codex --dry-run
+  skill-finder migrate --agent claude --skills-root "D:\skills"
+  skill-finder migrate --agent codex --regex "^(rust|python)-" `
+    --no-confirm
+  skill-finder migrate --agent claude --dry-run-json-report
 "#;
 
 const EXAMPLES: &str = r#"PowerShell examples:
@@ -189,14 +410,20 @@ const EXAMPLES: &str = r#"PowerShell examples:
   skill-finder build --summary
   skill-finder rebuild --summary
   skill-finder search "python code review" --top-n 5
-  skill-finder search stats
+  skill-finder search "branching fiction" --all
+  skill-finder list "[AB]*" --root-only
+  skill-finder list --all --verbose
+  skill-finder list --regex "^(?!al).*"
+  skill-finder search --agent claude "code review"
+  skill-finder migrate --agent claude,codex --dry-run
   skill-finder stats --index-path "D:\indexes\skills.sqlite"
-  skill-finder list-model
-  skill-finder build --description "Approved skills for the platform team; use when relevant."
-  skill-finder build --skill-root "D:\team-skills" --index-path "D:\indexes\team.sqlite"
-  skill-finder rebuild --config ".\settings\team.toml" --summary
+  skill-finder build --skills-root "D:\team-skills" `
+    --index-path "D:\indexes\team.sqlite"
+  skill-finder build --description "Platform team skills"
   skill-finder search --debug "rust testing"
-  '[{"query":"code review"},{"query":"python"}]' | skill-finder search --config ".\settings\team.toml"
+  '[{"query":"code review"},{"query":"python"}]' |
+    skill-finder search --config ".\settings\team.toml"
 
-The command word is literal query text after search: `skill-finder search stats` searches for "stats".
+Use explicit search for a query that looks like a command:
+  skill-finder search stats
 "#;

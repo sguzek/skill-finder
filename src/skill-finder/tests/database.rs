@@ -16,7 +16,7 @@ fn fixture(path: &std::path::Path) {
         rusqlite::ffi::sqlite3_auto_extension(Some(init));
     }
     let c = Connection::open(path).unwrap();
-    c.execute_batch("PRAGMA user_version=4; CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE metadata_keys(key TEXT PRIMARY KEY,mandatory INTEGER NOT NULL,description TEXT NOT NULL); CREATE TABLE skills(skill_id INTEGER PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,file TEXT UNIQUE NOT NULL,embedding_text TEXT NOT NULL,nested INTEGER NOT NULL,duplicate INTEGER NOT NULL); CREATE TABLE source_digests(skill_id INTEGER PRIMARY KEY REFERENCES skills(skill_id),md5 TEXT NOT NULL); CREATE VIRTUAL TABLE skill_vectors USING vec0(skill_id INTEGER PRIMARY KEY,embedding float[2] distance_metric=cosine); CREATE VIRTUAL TABLE skill_fts USING fts5(description,tokenize='unicode61');") .unwrap();
+    c.execute_batch("PRAGMA user_version=5; CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE metadata_keys(key TEXT PRIMARY KEY,mandatory INTEGER NOT NULL,description TEXT NOT NULL); CREATE TABLE skills(skill_id INTEGER PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,file TEXT UNIQUE NOT NULL,embedding_text TEXT NOT NULL,nested INTEGER NOT NULL,duplicate INTEGER NOT NULL,agent TEXT); CREATE TABLE source_digests(skill_id INTEGER PRIMARY KEY REFERENCES skills(skill_id),md5 TEXT NOT NULL); CREATE VIRTUAL TABLE skill_vectors USING vec0(skill_id INTEGER PRIMARY KEY,embedding float[2] distance_metric=cosine); CREATE VIRTUAL TABLE skill_fts USING fts5(description,tokenize='unicode61');") .unwrap();
     let values = [
         (
             "embedding_parameters",
@@ -38,7 +38,7 @@ fn fixture(path: &std::path::Path) {
         c.execute("INSERT INTO metadata_keys VALUES(?1,1,'fixture')", [k])
             .unwrap();
     }
-    c.execute("INSERT INTO skills VALUES(1,'review','Code review','D:/skills/review/SKILL.md','Code review',0,0)",[]).unwrap();
+    c.execute("INSERT INTO skills VALUES(1,'review','Code review','D:/skills/review/SKILL.md','Code review',0,0,NULL)",[]).unwrap();
     c.execute(
         "INSERT INTO source_digests VALUES(1,'0123456789abcdef0123456789abcdef')",
         [],
@@ -218,7 +218,7 @@ fn duplicate_source_paths_are_rejected() {
         CREATE TABLE replacement AS SELECT * FROM skills;
         DROP TABLE skills;
         ALTER TABLE replacement RENAME TO skills;
-        INSERT INTO skills SELECT 2,name,description,file,embedding_text,nested,duplicate FROM skills WHERE skill_id=1;
+        INSERT INTO skills SELECT 2,name,description,file,embedding_text,nested,duplicate,agent FROM skills WHERE skill_id=1;
         INSERT INTO source_digests SELECT 2,md5 FROM source_digests WHERE skill_id=1;
         INSERT INTO skill_vectors(skill_id,embedding) SELECT 2,embedding FROM skill_vectors WHERE skill_id=1;
         INSERT INTO skill_fts(rowid,description) SELECT 2,description FROM skill_fts WHERE rowid=1;

@@ -1,12 +1,17 @@
 //! One executable for index maintenance, read-only search and standalone help.
 
+mod checklist;
+
 use skill_finder::{
     app::{self, Input, Outcome},
-    cli::{self, Invocation, Operation},
+    cli::{self, Invocation, Operation, SkillScope},
     config::Config,
-    help, maintenance, settings,
+    help, listing, maintenance,
+    migrate::{self, MigrateEnv, MigrateError, MigrateRequest},
+    settings,
 };
 use std::io::{self, IsTerminal, Read, Write};
+use std::path::PathBuf;
 
 fn main() {
     std::panic::set_hook(Box::new(|_| {}));
@@ -21,6 +26,14 @@ fn main() {
 
 fn run() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = match args
+        .first()
+        .map(|word| help::resolve_command(word))
+        .transpose()
+    {
+        Ok(command) => command.flatten(),
+        Err(error) => return fail(&error, 2, false),
+    };
     if help::requested(&args) {
         return emit(Outcome {
             line: help::render(help::topic(&args)),
@@ -28,14 +41,17 @@ fn run() -> i32 {
         });
     }
     let search_output = !matches!(
-        args.first().map(String::as_str),
-        Some("build" | "rebuild" | "stats" | "list-model")
+        command,
+        Some("build" | "rebuild" | "list" | "stats" | "migrate")
     );
     let redirected = !io::stdin().is_terminal();
     let invocation = match cli::parse(args, redirected) {
         Ok(invocation) => invocation,
         Err(error) => return fail(&error, 2, search_output),
     };
+    if let Some(error) = terminal_requirement(&invocation) {
+        return fail(error, 2, false);
+    }
     let binary = match std::env::current_exe() {
         Ok(binary) => binary,
         Err(_) => {
@@ -63,6 +79,9 @@ fn execute(invocation: &Invocation, resolved: &settings::Resolved, redirected: b
     if invocation.operation == Operation::Search {
         return execute_search(invocation, resolved, redirected);
     }
+    if invocation.operation == Operation::Migrate {
+        return execute_migrate(invocation, resolved);
+    }
     match execute_maintenance(invocation, resolved) {
         Ok(code) => code,
         Err(error) => {
@@ -84,19 +103,219 @@ fn execute_maintenance(
         ..Default::default()
     };
     match invocation.operation {
-        Operation::Build => maintenance::build(resolved, &overrides, false, invocation.summary),
-        Operation::Rebuild => maintenance::build(resolved, &overrides, true, invocation.summary),
-        Operation::Stats => maintenance::stats(resolved),
-        Operation::ListModel => maintenance::list_models(resolved),
-        Operation::Search => unreachable!("search is dispatched before maintenance"),
+        Operation::Build => {
+            seed_agents(invocation, resolved);
+            maintenance::build(resolved, &overrides, false, invocation.summary)
+        }
+        Operation::Rebuild => {
+            seed_agents(invocation, resolved);
+            maintenance::build(resolved, &overrides, true, invocation.summary)
+        }
+        Operation::List => listing::list(
+            resolved,
+            invocation.scope == Some(SkillScope::RootOnly),
+            invocation.verbose,
+            invocation.pattern.as_deref(),
+            invocation.regex.as_deref(),
+            invocation.agents.first().map(String::as_str),
+        ),
+        Operation::Stats => {
+            maintenance::stats(resolved, invocation.agents.first().map(String::as_str))
+        }
+        Operation::Migrate | Operation::Search => {
+            unreachable!("search and migrate are dispatched before maintenance")
+        }
+    }
+}
+
+/// Write the default agent registry seed when it is missing; a failure is only a warning.
+fn seed_agents(invocation: &Invocation, resolved: &settings::Resolved) {
+    if let Err(error) = migrate::seed_agents_if_missing(resolved, invocation.config.as_deref()) {
+        println!("Warning: the default agent list was not saved to the configuration. {error}");
+    }
+}
+
+/// The reason a real `migrate` run cannot start without a terminal, checked before any read.
+fn terminal_requirement(invocation: &Invocation) -> Option<&'static str> {
+    if invocation.operation != Operation::Migrate || invocation.dry_run || invocation.dry_run_json {
+        return None;
+    }
+    if invocation.regex.is_some() || interactive() {
+        return None;
+    }
+    Some(
+        "Migrate needs a terminal to show its checklist, and redirected input is never read. Run it in a terminal, or add --regex PATTERN to select skills by name, or add --dry-run to preview the plan.",
+    )
+}
+
+fn interactive() -> bool {
+    io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+fn execute_migrate(invocation: &Invocation, resolved: &settings::Resolved) -> i32 {
+    let env = ProcessEnv::new();
+    let mut request = migrate_request(invocation);
+    let outcome = if request.dry_run {
+        dry_run(invocation, &request, resolved, &env)
+    } else {
+        real_run(&mut request, resolved, &env)
+    };
+    match outcome {
+        Ok(code) => code,
+        Err(error) => {
+            println!("Failed: {}", error.message);
+            error.exit_code
+        }
+    }
+}
+
+fn migrate_request(invocation: &Invocation) -> MigrateRequest {
+    MigrateRequest {
+        agents: invocation.agents.clone(),
+        regex: invocation.regex.clone(),
+        exclude: invocation.exclude,
+        dry_run: invocation.dry_run || invocation.dry_run_json,
+        no_confirm: invocation.no_confirm,
+        skills_root: invocation.skills_root.clone(),
+        index_path: invocation.index.clone(),
+        config: invocation.config.clone(),
+        unselected: Vec::new(),
+    }
+}
+
+fn dry_run(
+    invocation: &Invocation,
+    request: &MigrateRequest,
+    resolved: &settings::Resolved,
+    env: &ProcessEnv,
+) -> Result<i32, MigrateError> {
+    let plan = migrate::plan(request, resolved, env)?;
+    if invocation.dry_run_json {
+        println!("{}", migrate::render_json(&plan));
+    } else {
+        print!("{}", migrate::render_text(&plan));
+    }
+    Ok(0)
+}
+
+fn real_run(
+    request: &mut MigrateRequest,
+    resolved: &settings::Resolved,
+    env: &ProcessEnv,
+) -> Result<i32, MigrateError> {
+    if request.regex.is_none() && !choose_skills(request, resolved, env)? {
+        println!("Cancelled. Nothing was changed.");
+        return Ok(0);
+    }
+    let plan = migrate::plan(request, resolved, env)?;
+    let moves = plan.totals.move_global + plan.totals.move_scope;
+    let folders = moves + plan.totals.remove_duplicate;
+    if !request.no_confirm && !confirm(moves, folders)? {
+        println!("Cancelled. Nothing was changed.");
+        return Ok(0);
+    }
+    let report = migrate::execute(&plan, resolved, env)?;
+    print!("{}", migrate::render_report(&plan, &report));
+    Ok(report.exit_code)
+}
+
+/// Run the interactive checklist; `false` means the user cancelled.
+fn choose_skills(
+    request: &mut MigrateRequest,
+    resolved: &settings::Resolved,
+    env: &ProcessEnv,
+) -> Result<bool, MigrateError> {
+    let rows = migrate::checklist_rows(request, resolved, env)?;
+    if rows.is_empty() {
+        return Ok(true);
+    }
+    match checklist::run(rows) {
+        Ok(Some(unselected)) => {
+            request.unselected = unselected;
+            Ok(true)
+        }
+        Ok(None) => Ok(false),
+        Err(error) => Err(MigrateError::new(
+            1,
+            format!(
+                "The checklist could not use the terminal: {error}. Use --regex or --dry-run instead."
+            ),
+        )),
+    }
+}
+
+/// Ask the final question. Without a terminal it is an argument error.
+fn confirm(moves: usize, folders: usize) -> Result<bool, MigrateError> {
+    if !interactive() {
+        return Err(MigrateError::new(
+            2,
+            "Migrate needs a terminal to ask for confirmation. Run it in a terminal, or add --no-confirm.",
+        ));
+    }
+    print!("Move {moves} skills and remove {folders} folders from the agent folders? [y/N] ");
+    let _ = io::stdout().flush();
+    let mut answer = String::new();
+    io::stdin()
+        .read_line(&mut answer)
+        .map_err(|error| MigrateError::new(1, format!("The answer could not be read: {error}.")))?;
+    Ok(is_yes(&answer))
+}
+
+fn is_yes(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// The real process environment for `migrate`.
+struct ProcessEnv {
+    installation: PathBuf,
+}
+
+impl ProcessEnv {
+    fn new() -> Self {
+        let installation = std::env::current_exe()
+            .ok()
+            .and_then(|binary| binary.parent().map(PathBuf::from))
+            .unwrap_or_default();
+        Self { installation }
+    }
+}
+
+impl MigrateEnv for ProcessEnv {
+    fn var(&self, name: &str) -> Option<String> {
+        std::env::var(name).ok().filter(|value| !value.is_empty())
+    }
+
+    fn profile_dir(&self) -> Option<PathBuf> {
+        ["USERPROFILE", "HOME"]
+            .iter()
+            .find_map(|name| self.var(name))
+            .map(PathBuf::from)
+    }
+
+    fn installation_dir(&self) -> PathBuf {
+        self.installation.clone()
+    }
+
+    fn run_id(&self) -> String {
+        use std::hash::{BuildHasher, Hasher};
+        let random = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish();
+        format!(
+            "{}-{:08x}",
+            chrono::Local::now().format("%Y%m%d-%H%M%S"),
+            random & 0xffff_ffff
+        )
     }
 }
 
 fn execute_search(invocation: &Invocation, resolved: &settings::Resolved, redirected: bool) -> i32 {
-    let config = match Config::from_settings(resolved) {
+    let mut config = match Config::from_settings(resolved) {
         Ok(config) => config,
         Err(error) => return emit(app::failure(&error, 1)),
     };
+    config.root_only = invocation.scope != Some(SkillScope::All);
+    config.agent = invocation.agents.first().cloned();
     if !redirected {
         let arguments = search_arguments(&invocation.search_args);
         return emit(app::execute_config(&config, Input::Command(&arguments)));
@@ -138,6 +357,60 @@ fn fail(message: &str, code: i32, search_output: bool) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(args: &[&str]) -> Invocation {
+        cli::parse(args.iter().map(|arg| (*arg).to_owned()).collect(), true).unwrap()
+    }
+
+    #[test]
+    fn only_y_and_yes_confirm_a_migration() {
+        for answer in ["y", "Y\n", " yes ", "YES\r\n"] {
+            assert!(is_yes(answer), "{answer:?}");
+        }
+        for answer in ["", "\n", "n", "no", "yep", "ye", "y y"] {
+            assert!(!is_yes(answer), "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn run_ids_are_unique_and_safe_for_folder_names() {
+        let env = ProcessEnv::new();
+        let (first, second) = (env.run_id(), env.run_id());
+        assert_ne!(first, second);
+        assert!(first.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+    }
+
+    #[test]
+    fn the_request_carries_the_invocation_and_dry_run_json_implies_dry_run() {
+        let invocation = parse(&[
+            "migrate",
+            "--agent",
+            "claude,codex",
+            "--dry-run-json-report",
+            "--regex",
+            "^a",
+            "--exclude",
+        ]);
+        let request = migrate_request(&invocation);
+        assert_eq!(request.agents, ["claude", "codex"]);
+        assert!(request.dry_run && request.exclude && !request.no_confirm);
+        assert_eq!(request.regex.as_deref(), Some("^a"));
+        assert!(request.unselected.is_empty());
+    }
+
+    #[test]
+    fn a_real_run_without_regex_needs_a_terminal_unless_it_is_a_dry_run() {
+        // The test process has no terminal on standard input.
+        if io::stdin().is_terminal() {
+            return;
+        }
+        assert!(terminal_requirement(&parse(&["migrate", "--agent", "x"])).is_some());
+        assert!(terminal_requirement(&parse(&["migrate", "--agent", "x", "--dry-run"])).is_none());
+        assert!(
+            terminal_requirement(&parse(&["migrate", "--agent", "x", "--regex", "a"])).is_none()
+        );
+        assert!(terminal_requirement(&parse(&["build"])).is_none());
+    }
 
     #[test]
     fn literal_search_survives_dispatch() {

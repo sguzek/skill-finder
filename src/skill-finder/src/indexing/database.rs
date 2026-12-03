@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 const EXTENSION_VERSION: &str = "0.1.9";
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 const MANDATORY: [&str; 6] = [
     "embedding_parameters",
     "built_at",
@@ -49,7 +49,7 @@ fn vector_bytes(vector: &[f32]) -> Vec<u8> {
         .collect()
 }
 
-/// Create a complete schema-4 SQLite snapshot at the caller's working path.
+/// Create a complete schema-5 SQLite snapshot at the caller's working path.
 pub fn write(
     path: &Path,
     manifest: &Manifest,
@@ -95,7 +95,7 @@ pub fn write(
     connection.execute_batch("PRAGMA foreign_keys=ON;
         CREATE TABLE metadata(key TEXT PRIMARY KEY REFERENCES metadata_keys(key),value TEXT NOT NULL);
         CREATE TABLE metadata_keys(key TEXT PRIMARY KEY,mandatory INTEGER NOT NULL CHECK(mandatory IN (0,1)),description TEXT NOT NULL);
-        CREATE TABLE skills(skill_id INTEGER PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,file TEXT NOT NULL UNIQUE,embedding_text TEXT NOT NULL,nested INTEGER NOT NULL CHECK(nested IN (0,1)),duplicate INTEGER NOT NULL CHECK(duplicate IN (0,1)));
+        CREATE TABLE skills(skill_id INTEGER PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,file TEXT NOT NULL UNIQUE,embedding_text TEXT NOT NULL,nested INTEGER NOT NULL CHECK(nested IN (0,1)),duplicate INTEGER NOT NULL CHECK(duplicate IN (0,1)),agent TEXT);
         CREATE TABLE source_digests(skill_id INTEGER PRIMARY KEY REFERENCES skills(skill_id),md5 TEXT NOT NULL);
         CREATE VIRTUAL TABLE skill_fts USING fts5(description,tokenize='unicode61');")
         .and_then(|_| connection.execute_batch(&format!("CREATE VIRTUAL TABLE skill_vectors USING vec0(skill_id INTEGER PRIMARY KEY,embedding float[{dimensions}] distance_metric=cosine);")))
@@ -122,7 +122,7 @@ pub fn write(
             return Err(fail(path, "contains duplicate or invalid stable skill IDs"));
         }
         tx.execute(
-            "INSERT INTO skills VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            "INSERT INTO skills(skill_id,name,description,file,embedding_text,nested,duplicate,agent) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
             params![
                 id,
                 record.name,
@@ -130,7 +130,8 @@ pub fn write(
                 record.file,
                 record.embedding_text,
                 record.nested,
-                record.duplicate
+                record.duplicate,
+                record.agent
             ],
         )
         .map_err(|error| fail(path, &format!("skill insertion failed: {error}")))?;
@@ -210,7 +211,7 @@ pub fn write(
     read(path).map(|_| ())
 }
 
-/// Read and validate a self-contained schema-4 SQLite snapshot.
+/// Read and validate a self-contained schema-5 SQLite snapshot.
 pub fn read(path: &Path) -> Result<(Manifest, Vec<SkillRecord>), String> {
     register_extension();
     if !path.is_file() {
@@ -246,7 +247,9 @@ pub fn read(path: &Path) -> Result<(Manifest, Vec<SkillRecord>), String> {
     if version != SCHEMA_VERSION {
         return Err(fail(
             path,
-            "uses schema version incompatible with this writer",
+            &format!(
+                "uses schema version {version}, but this writer needs version {SCHEMA_VERSION} (agent scopes)"
+            ),
         ));
     }
     let extension: String = connection
@@ -307,7 +310,7 @@ pub fn read(path: &Path) -> Result<(Manifest, Vec<SkillRecord>), String> {
     let count = values["skill_count"].as_u64().unwrap_or(u64::MAX) as usize;
     let mut records = Vec::new();
     let mut digests = BTreeMap::new();
-    let mut stmt = connection.prepare("SELECT s.skill_id,s.name,s.description,s.file,s.embedding_text,s.nested,s.duplicate,d.md5,v.embedding,f.description FROM skills s JOIN source_digests d USING(skill_id) JOIN skill_vectors v USING(skill_id) JOIN skill_fts f ON f.rowid=s.skill_id ORDER BY s.file").map_err(|error| fail(path, &error.to_string()))?;
+    let mut stmt = connection.prepare("SELECT s.skill_id,s.name,s.description,s.file,s.embedding_text,s.nested,s.duplicate,d.md5,v.embedding,f.description,s.agent FROM skills s JOIN source_digests d USING(skill_id) JOIN skill_vectors v USING(skill_id) JOIN skill_fts f ON f.rowid=s.skill_id ORDER BY s.file").map_err(|error| fail(path, &error.to_string()))?;
     let rows = stmt
         .query_map([], |row| {
             Ok((
@@ -319,6 +322,7 @@ pub fn read(path: &Path) -> Result<(Manifest, Vec<SkillRecord>), String> {
                     embedding_text: row.get(4)?,
                     nested: false,
                     duplicate: false,
+                    agent: row.get(10)?,
                     embedding: {
                         let bytes: Vec<u8> = row.get(8)?;
                         if !bytes.len().is_multiple_of(4) {
@@ -350,6 +354,13 @@ pub fn read(path: &Path) -> Result<(Manifest, Vec<SkillRecord>), String> {
                 path,
                 "contains non-boolean skill classification flags",
             ));
+        }
+        if record
+            .agent
+            .as_deref()
+            .is_some_and(|agent| !valid_agent(agent))
+        {
+            return Err(fail(path, "contains an invalid agent name"));
         }
         record.nested = nested == 1;
         record.duplicate = duplicate == 1;
@@ -423,7 +434,24 @@ pub fn read(path: &Path) -> Result<(Manifest, Vec<SkillRecord>), String> {
     Ok((manifest, records))
 }
 
+const SKILLS_DDL: &str = "createtableskills(skill_idintegerprimarykey,nametextnotnull,descriptiontextnotnull,filetextnotnullunique,embedding_texttextnotnull,nestedintegernotnullcheck(nestedin(0,1)),duplicateintegernotnullcheck(duplicatein(0,1)),agenttext)";
+
+fn valid_agent(agent: &str) -> bool {
+    let mut chars = agent.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
 fn validate_tables(connection: &Connection, path: &Path, dimensions: usize) -> Result<(), String> {
+    let skills = table_sql(connection, "skills", path)?;
+    if normalize_sql(&skills) != SKILLS_DDL {
+        return Err(fail(
+            path,
+            "does not contain the required skills table with its nullable agent column",
+        ));
+    }
     let fts = table_sql(connection, "skill_fts", path)?;
     if normalize_sql(&fts)
         != "createvirtualtableskill_ftsusingfts5(description,tokenize='unicode61')"

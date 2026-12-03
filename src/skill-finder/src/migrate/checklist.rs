@@ -1,0 +1,61 @@
+//! Rows of the interactive checklist.
+
+use super::classify::Status;
+use super::plan::SkillClass;
+use super::plan_build::Prepared;
+use super::{ChecklistRow, MigrateError};
+use std::collections::BTreeMap;
+
+/// One row per unique or identical group, one row per holder of a differing group.
+pub fn rows(prepared: &Prepared) -> Result<Vec<ChecklistRow>, MigrateError> {
+    let mut by_name: BTreeMap<String, Vec<(String, Option<String>)>> = BTreeMap::new();
+    for candidate in prepared.scans.iter().flatten() {
+        if candidate.status == Status::Movable && prepared.selector.selects(&candidate.name)? {
+            by_name
+                .entry(candidate.name.clone())
+                .or_default()
+                .push((candidate.agent.clone(), candidate.digest.clone()));
+        }
+    }
+    let mut rows = Vec::new();
+    for (name, holders) in by_name {
+        rows.extend(group_rows(&name, &holders));
+    }
+    Ok(rows)
+}
+
+fn group_rows(name: &str, holders: &[(String, Option<String>)]) -> Vec<ChecklistRow> {
+    let agents: Vec<String> = holders.iter().map(|(a, _)| a.clone()).collect();
+    if holders.len() == 1 {
+        return vec![row(
+            name,
+            agents.clone(),
+            SkillClass::Unique,
+            format!("only in {}", agents[0]),
+        )];
+    }
+    if holders.iter().all(|(_, d)| *d == holders[0].1) {
+        let label = format!("identical in {}", agents.join(", "));
+        return vec![row(name, agents, SkillClass::Identical, label)];
+    }
+    agents
+        .iter()
+        .map(|agent| {
+            row(
+                name,
+                vec![agent.clone()],
+                SkillClass::Differing,
+                format!("{agent}'s copy differs from the other agents"),
+            )
+        })
+        .collect()
+}
+
+fn row(name: &str, agents: Vec<String>, class: SkillClass, label: String) -> ChecklistRow {
+    ChecklistRow {
+        name: name.to_owned(),
+        agents,
+        class,
+        label,
+    }
+}

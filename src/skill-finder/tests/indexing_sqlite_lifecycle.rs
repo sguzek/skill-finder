@@ -49,7 +49,7 @@ fn publishes_standalone_database_outside_library() {
     let built = rebuild(&config, false, &mut encoder).unwrap();
     let path = config.index_path();
     assert!(fs::read(&path).unwrap().starts_with(b"SQLite format 3\0"));
-    assert_eq!(built.manifest.schema_version, 4);
+    assert_eq!(built.manifest.schema_version, 5);
     let connection = rusqlite::Connection::open(&path).unwrap();
     let description: String = connection
         .query_row(

@@ -17,6 +17,8 @@ pub struct Request {
     pub prepare: bool,
     /// Optional query vector and the embedding space asserted by the caller.
     pub external_embedding: Option<ExternalEmbedding>,
+    /// Agent selected by the request's own `agent` field, if any.
+    pub agent: Option<String>,
 }
 
 /// A validated single request or a validated multi-entry input batch.
@@ -89,6 +91,7 @@ fn parse_object(
     let external_embedding = parse_embedding(fields, prepare)?;
     let top_n = parse_top_n(fields.get("top_n"), default)?;
     let debug = parse_json_debug(fields.get("debug"))?;
+    let agent = parse_agent(fields.get("agent"))?;
 
     Ok(Request {
         query: query.to_owned(),
@@ -96,7 +99,16 @@ fn parse_object(
         debug,
         prepare,
         external_embedding,
+        agent,
     })
+}
+
+fn parse_agent(value: Option<&Value>) -> Result<Option<String>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(name)) => Ok(Some(name.clone())),
+        Some(_) => Err("The \"agent\" field must be a string. Send one agent name, for example {\"query\": \"code review\", \"agent\": \"claude\"}, or leave the field out.".to_owned()),
+    }
 }
 
 /// Parses an optional `search` command followed by a query and optional result limit.
@@ -141,6 +153,7 @@ pub fn parse_command_batch(args: &[String], default: usize) -> Result<RequestBat
                 debug,
                 prepare: false,
                 external_embedding: None,
+                agent: None,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -155,6 +168,7 @@ fn parse_batch_entry(entry: &Value, position: usize, default: usize) -> Result<R
             debug: false,
             prepare: false,
             external_embedding: None,
+            agent: None,
         },
         Value::Object(fields) => {
             if fields.get("tool").and_then(Value::as_str) == Some("skill_prepare_query") {

@@ -544,7 +544,7 @@ fn executable_folder_inside_library_is_excluded_without_hiding_library() {
 
 #[test]
 fn discovery_override_does_not_relocate_selected_index() {
-    // The canonical --skill-root source override leaves the resolved index location unchanged.
+    // The canonical --skills-root source override leaves the resolved index location unchanged.
     let temp = TempDir::new();
     let binary = temp.path().join("install/bin/skill-finder.exe");
     let env_root = temp.path().join("environment-skills");

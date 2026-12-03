@@ -238,6 +238,15 @@ pub fn activate(folder: &Path) -> Result<TextEmbedding, String> {
         .map_err(|_| format!("Cannot activate ONNX bundle {}. Check ONNX compatibility and tokenizer/pooling metadata.", folder.display()))
 }
 
+/// Resolve a stored managed identity to its display name, preserving other identities.
+pub fn display_model(root: &Path, identity: &str) -> String {
+    folder(root, identity)
+        .ok()
+        .and_then(|folder| descriptor(&folder).ok())
+        .map(|meta| meta.display_name().to_owned())
+        .unwrap_or_else(|| identity.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -37,6 +37,9 @@ pub struct SkillRecord {
     pub nested: bool,
     /// Whether another record was selected as canonical for this name.
     pub duplicate: bool,
+    /// Agent scope of the skill; `None` for global skills.
+    #[serde(default)]
+    pub agent: Option<String>,
 }
 
 /// A validated collection of skill records from a matching publication.

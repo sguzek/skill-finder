@@ -13,8 +13,19 @@ pub enum Operation {
     Search,
     /// Inspect the selected index without acquiring a model.
     Stats,
-    /// List models already present in the application cache.
-    ListModel,
+    /// Enumerate the selected index without embedding.
+    List,
+    /// Move agent skills into the skills root (see `migrate-contract.md`).
+    Migrate,
+}
+
+/// Visibility selection shared by indexed listing and search.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SkillScope {
+    /// Include only records classified as root-level.
+    RootOnly,
+    /// Include both root-level and nested records.
+    All,
 }
 
 /// Parsed command options, with file selectors resolved against the invocation directory.
@@ -36,10 +47,28 @@ pub struct Invocation {
     pub exclude_paths: Vec<String>,
     /// Whether build summary output was requested.
     pub summary: bool,
+    /// Explicit invocation-wide root/nested scope; defaults depend on operation.
+    pub scope: Option<SkillScope>,
+    /// Include description, classification and file in listing output.
+    pub verbose: bool,
+    /// Optional whole-name wildcard for indexed listing.
+    pub pattern: Option<String>,
+    /// Optional regular expression for indexed listing.
+    pub regex: Option<String>,
     /// Search query arguments and normalized request controls.
     pub search_args: Vec<String>,
-    /// Whether an exact operation command appeared in argv.
+    /// Whether argv selected an operation by full name or unique prefix.
     pub explicit_command: bool,
+    /// Agent names from `--agent`: one name for search, list and stats; a list for migrate.
+    pub agents: Vec<String>,
+    /// `migrate --exclude`: select the skills whose names do not match `regex`.
+    pub exclude: bool,
+    /// `migrate --dry-run` (also set by `--dry-run-json-report`).
+    pub dry_run: bool,
+    /// `migrate --dry-run-json-report`: print the dry-run plan as JSON.
+    pub dry_run_json: bool,
+    /// `migrate --no-confirm`: skip the final confirmation question.
+    pub no_confirm: bool,
 }
 
 impl Default for Invocation {
@@ -53,8 +82,17 @@ impl Default for Invocation {
             discovery_depth: None,
             exclude_paths: Vec::new(),
             summary: false,
+            scope: None,
+            verbose: false,
+            pattern: None,
+            regex: None,
             search_args: Vec::new(),
             explicit_command: false,
+            agents: Vec::new(),
+            exclude: false,
+            dry_run: false,
+            dry_run_json: false,
+            no_confirm: false,
         }
     }
 }
@@ -71,34 +109,51 @@ pub fn parse(args: Vec<String>, redirected: bool) -> Result<Invocation, String> 
         ..Invocation::default()
     };
     if !explicit_command && rest.iter().any(|arg| arg.starts_with('-')) {
-        return Err("Options need an explicit command. Run `skill-finder search` for search options, or choose build, rebuild, stats, or list-model.".into());
+        return Err("Options need an explicit command. Run `skill-finder search` for search options, or choose build, rebuild, list, stats, migrate.".into());
     }
     if !explicit_command {
         invocation.search_args = rest;
         return Ok(invocation);
     }
     parse_options(&mut invocation, &mut rest, redirected)?;
+    crate::listing::validate_filter(invocation.pattern.as_deref(), invocation.regex.as_deref())?;
+    validate_migrate(&invocation)?;
     if invocation.operation == Operation::Search && redirected {
         invocation.search_args.clear();
     }
     Ok(invocation)
 }
 
+fn validate_migrate(invocation: &Invocation) -> Result<(), String> {
+    if invocation.operation != Operation::Migrate {
+        return Ok(());
+    }
+    if invocation.agents.is_empty() {
+        return Err("Migrate needs --agent NAME[,NAME...]. Name one or more agents, for example: skill-finder migrate --agent claude --dry-run.".into());
+    }
+    if invocation.exclude && invocation.regex.is_none() {
+        return Err("The --exclude option reverses --regex. Add --regex PATTERN, or remove --exclude, and run the command again.".into());
+    }
+    Ok(())
+}
+
 fn select_operation(args: Vec<String>) -> Result<(Operation, bool, Vec<String>), String> {
     let Some(first) = args.first() else {
         return Ok((Operation::Search, false, Vec::new()));
     };
-    let operation = match first.as_str() {
+    let command = crate::help::resolve_command(first)?.unwrap_or(first);
+    let operation = match command {
         "build" => Operation::Build,
         "rebuild" => Operation::Rebuild,
         "search" => Operation::Search,
+        "list" => Operation::List,
         "stats" => Operation::Stats,
-        "list-model" => Operation::ListModel,
+        "migrate" => Operation::Migrate,
         "status" | "validate" | "list-models"
             if args.iter().skip(1).any(|arg| arg.starts_with('-')) =>
         {
             return Err(format!(
-                "The `{first}` command is not supported. Run `skill-finder --help` and use one of build, rebuild, search, stats, or list-model."
+                "The `{first}` command is not supported. Run `skill-finder --help` and use one of build, rebuild, search, list, stats, migrate."
             ));
         }
         _ => return Ok((Operation::Search, false, args)),
@@ -118,6 +173,13 @@ fn parse_options(
             if invocation.operation == Operation::Search {
                 if !redirected {
                     invocation.search_args.push(args[position].clone());
+                }
+                position += 1;
+                continue;
+            }
+            if invocation.operation == Operation::List {
+                if invocation.pattern.replace(args[position].clone()).is_some() {
+                    return Err("List accepts one wildcard pattern. Quote a multiword pattern and remove extra arguments.".into());
                 }
                 position += 1;
                 continue;
@@ -165,7 +227,15 @@ fn option_parts(arg: &str) -> (&str, Option<&str>) {
 }
 
 fn expand_option(operation: Operation, option: &str) -> Result<String, String> {
+    if crate::help::retired_option(option) {
+        return Err(format!(
+            "The option `{option}` is not supported. Use --index-path for an index file or --skills-root for build/rebuild sources."
+        ));
+    }
     let accepted = accepted_options(operation);
+    if let Some(exact) = accepted.iter().find(|candidate| **candidate == option) {
+        return Ok((*exact).to_owned());
+    }
     let matches: Vec<&str> = accepted
         .iter()
         .filter(|candidate| candidate.starts_with(option) && option.len() > 1)
@@ -182,11 +252,7 @@ fn expand_option(operation: Operation, option: &str) -> Result<String, String> {
         });
     match normalized.as_slice() {
         [one] => Ok((*one).to_owned()),
-        [] => Err(format!(
-            "The option `{option}` is not supported by `{}`. Run `skill-finder {} --help` and remove it or use a supported option.",
-            operation_name(operation),
-            operation_name(operation)
-        )),
+        [] => Err(unsupported_option(operation, option)),
         _ => Err(format!(
             "The option `{option}` is ambiguous for `{}`. Use one of these full option names: {}.",
             operation_name(operation),
@@ -195,65 +261,33 @@ fn expand_option(operation: Operation, option: &str) -> Result<String, String> {
     }
 }
 
-fn accepted_options(operation: Operation) -> &'static [&'static str] {
-    match operation {
-        Operation::Build | Operation::Rebuild => &[
-            "--config",
-            "--index-path",
-            "--skill-index",
-            "--index",
-            "--output",
-            "--out",
-            "--skill-root",
-            "--skills-root",
-            "--description",
-            "--summary",
-            "--discovery-depth",
-            "--exclude-path",
-        ],
-        Operation::Search => &[
-            "--config",
-            "--index-path",
-            "--skill-index",
-            "--index",
-            "--output",
-            "--out",
-            "--top-n",
-            "--debug",
-        ],
-        Operation::Stats => &[
-            "--config",
-            "--index-path",
-            "--skill-index",
-            "--index",
-            "--output",
-            "--out",
-        ],
-        Operation::ListModel => &["--config"],
-    }
+fn accepted_options(operation: Operation) -> Vec<&'static str> {
+    crate::help::options_for(operation_name(operation))
+}
+
+/// Explain an option the command does not accept and name the commands that do.
+fn unsupported_option(operation: Operation, option: &str) -> String {
+    let command = operation_name(operation);
+    let owners: Vec<&str> = ["build", "rebuild", "search", "list", "stats", "migrate"]
+        .into_iter()
+        .filter(|name| crate::help::options_for(name).contains(&option))
+        .collect();
+    let advice = if owners.is_empty() {
+        "Remove it or use a supported option.".to_owned()
+    } else {
+        format!("It applies to: {}.", owners.join(", "))
+    };
+    format!(
+        "The option `{option}` is not supported by `{command}`. {advice} Run `skill-finder {command} --help` for its options."
+    )
 }
 
 fn canonical_option(option: &str) -> &str {
-    match option {
-        "--skill-index" | "--index" | "--output" | "--out" => "--index-path",
-        "--skills-root" => "--skill-root",
-        _ => option,
-    }
+    option
 }
 
 fn option_value(option: &str) -> bool {
-    matches!(
-        option,
-        "--config"
-            | "--index-path"
-            | "--skill-index"
-            | "--skill-root"
-            | "--skills-root"
-            | "--description"
-            | "--discovery-depth"
-            | "--exclude-path"
-            | "--top-n"
-    )
+    crate::help::option_takes_value(option)
 }
 
 fn apply_option(
@@ -265,8 +299,20 @@ fn apply_option(
     match option {
         "--config" => set_path(&mut invocation.config, option, value),
         "--index-path" => set_path(&mut invocation.index, option, value),
-        "--skill-root" => set_path(&mut invocation.skills_root, option, value),
+        "--skills-root" => set_path(&mut invocation.skills_root, option, value),
         "--description" => set_description(invocation, value),
+        "--root-only" => set_scope(invocation, SkillScope::RootOnly),
+        "--all" => set_scope(invocation, SkillScope::All),
+        "--verbose" => {
+            invocation.verbose = true;
+            Ok(())
+        }
+        "--regex" => set_regex(invocation, value),
+        "--agent" => set_agents(invocation, value),
+        "--exclude" | "--dry-run" | "--dry-run-json-report" | "--no-confirm" => {
+            set_migrate_flag(invocation, option);
+            Ok(())
+        }
         "--summary" => {
             invocation.summary = true;
             Ok(())
@@ -287,6 +333,71 @@ fn apply_option(
         }
         _ => unreachable!("expanded options are exhaustive"),
     }
+}
+
+fn set_migrate_flag(invocation: &mut Invocation, option: &str) {
+    match option {
+        "--exclude" => invocation.exclude = true,
+        "--no-confirm" => invocation.no_confirm = true,
+        "--dry-run" => invocation.dry_run = true,
+        _ => {
+            invocation.dry_run = true;
+            invocation.dry_run_json = true;
+        }
+    }
+}
+
+/// Read `--agent`: one name for search, list and stats, a comma list for migrate.
+fn set_agents(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
+    let raw = value.expect("value options are consumed");
+    if !invocation.agents.is_empty() {
+        return Err("The --agent option was given twice. Give it once; for migrate, separate names with commas, for example --agent claude,codex.".into());
+    }
+    let names: Vec<String> = raw.split(',').map(str::to_owned).collect();
+    if names.len() > 1 && invocation.operation != Operation::Migrate {
+        return Err(format!(
+            "The --agent option takes exactly one agent name here, not `{raw}`. Only migrate accepts a comma list."
+        ));
+    }
+    check_agent_names(&names)?;
+    invocation.agents = names;
+    Ok(())
+}
+
+fn check_agent_names(names: &[String]) -> Result<(), String> {
+    for (index, name) in names.iter().enumerate() {
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            return Err("The --agent option needs agent names without spaces or empty entries, such as claude or claude,codex.".into());
+        }
+        if names[..index].iter().any(|earlier| earlier == name) {
+            return Err(format!(
+                "The agent `{name}` is repeated in --agent. Name each agent once."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn set_regex(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
+    if invocation.regex.is_some() && invocation.regex != value {
+        return Err(
+            "Only one --regex expression is accepted. Remove the conflicting filter and retry."
+                .into(),
+        );
+    }
+    invocation.regex = value;
+    Ok(())
+}
+
+fn set_scope(invocation: &mut Invocation, scope: SkillScope) -> Result<(), String> {
+    if invocation.scope.is_some_and(|previous| previous != scope) {
+        return Err(
+            "The --root-only and --all options conflict. Keep one visibility option and retry."
+                .into(),
+        );
+    }
+    invocation.scope = Some(scope);
+    Ok(())
 }
 
 fn set_path(slot: &mut Option<PathBuf>, option: &str, value: Option<String>) -> Result<(), String> {
@@ -372,7 +483,8 @@ fn operation_name(operation: Operation) -> &'static str {
         Operation::Build => "build",
         Operation::Rebuild => "rebuild",
         Operation::Search => "search",
+        Operation::List => "list",
         Operation::Stats => "stats",
-        Operation::ListModel => "list-model",
+        Operation::Migrate => "migrate",
     }
 }

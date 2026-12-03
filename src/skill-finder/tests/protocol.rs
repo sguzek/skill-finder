@@ -37,6 +37,7 @@ fn parses_valid_json_request_and_keeps_raw_query() {
             5
         ),
         Ok(Request {
+            agent: None,
             query: "  Rust **Review**  ".into(),
             top_n: 7,
             debug: false,
@@ -52,6 +53,7 @@ fn parses_valid_json_request_without_optional_fields() {
     assert_eq!(
         parse_json(r#"{"query":"code review"}"#, 4),
         Ok(Request {
+            agent: None,
             query: "code review".into(),
             top_n: 4,
             debug: false,
@@ -104,6 +106,7 @@ fn parses_json_batch_of_strings_and_objects() {
         Ok(RequestBatch {
             requests: vec![
                 Request {
+                    agent: None,
                     query: "code review".into(),
                     top_n: 5,
                     debug: false,
@@ -111,6 +114,7 @@ fn parses_json_batch_of_strings_and_objects() {
                     external_embedding: None
                 },
                 Request {
+                    agent: None,
                     query: "write tests".into(),
                     top_n: 3,
                     debug: true,
@@ -240,6 +244,7 @@ fn parses_search_command_as_independent_queries_with_top_n() {
             requests: vec!["code", "review"]
                 .into_iter()
                 .map(|query| Request {
+                    agent: None,
                     query: query.into(),
                     top_n: 7,
                     debug: false,
@@ -285,6 +290,7 @@ fn parses_bare_quoted_query() {
     assert_eq!(
         parse_command(&args, 5),
         Ok(Request {
+            agent: None,
             query: "code review".into(),
             top_n: 5,
             debug: false,

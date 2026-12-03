@@ -12,6 +12,50 @@ struct Fixture {
     binary: PathBuf,
     root: PathBuf,
 }
+
+#[test]
+fn command_shortcuts_share_canonical_help() {
+    // Shortcuts select the same focused help without touching malformed config or redirected input.
+    let fixture = Fixture::new();
+    fixture.config("invalid TOML [");
+    for (shortcut, command) in [
+        ("b", "build"),
+        ("r", "rebuild"),
+        ("se", "search"),
+        ("list", "list"),
+        ("st", "stats"),
+        ("l", "list"),
+    ] {
+        let abbreviated = fixture.run_bytes(&[0xff], &[shortcut, "--help"]);
+        let canonical = fixture.run_bytes(&[0xff], &[command, "--help"]);
+        assert!(abbreviated.status.success(), "{shortcut}: {abbreviated:?}");
+        assert!(abbreviated.stderr.is_empty());
+        assert_eq!(abbreviated.stdout, canonical.stdout, "{shortcut}");
+        assert!(
+            String::from_utf8_lossy(&abbreviated.stdout)
+                .lines()
+                .all(|line| line.len() <= 70)
+        );
+    }
+    assert!(!fixture.model_cache().exists());
+}
+
+#[test]
+fn ambiguous_command_shortcuts_fail_before_startup() {
+    // Ambiguous commands cannot initialize providers, read bad stdin, or turn into maintenance work.
+    let fixture = Fixture::new();
+    fixture.config("invalid TOML [");
+    {
+        let shortcut = "s";
+        let output = fixture.run_bytes(&[0xff], &[shortcut, "--help", "--config", "missing.toml"]);
+        assert_eq!(output.status.code(), Some(2));
+        let message = String::from_utf8_lossy(&output.stdout);
+        assert!(message.contains("ambiguous"), "{message}");
+        assert!(!message.contains("configuration"), "{message}");
+        assert!(output.stderr.is_empty());
+    }
+    assert!(!fixture.model_cache().exists());
+}
 impl Fixture {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
@@ -73,7 +117,7 @@ impl Fixture {
 
 #[test]
 fn configured_index_and_cli_override() {
-    // Config paths resolve beside the executable, merge local overrides, and yield to --index.
+    // Config paths resolve beside the executable, merge local overrides, and yield to --index-path.
     let fixture = Fixture::new();
     let identity =
         |name: &str| serde_json::json!({"provider":"cli","model":name,"preprocessing_version":2});
@@ -100,8 +144,10 @@ fn configured_index_and_cli_override() {
         "configured"
     );
     assert_eq!(
-        json(&fixture.run_without_root(input, &["search", "--index", explicit.to_str().unwrap()]))
-            ["model"],
+        json(&fixture.run_without_root(
+            input,
+            &["search", "--index-path", explicit.to_str().unwrap()]
+        ))["model"],
         "explicit"
     );
     fixture.config("[index]\npath=''\n");
@@ -159,7 +205,7 @@ fn startup_config_and_skill_index_apply_to_stdin() {
         &[
             "search",
             "ignored query",
-            "--skill-index=explicit.json",
+            "--index-path=explicit.json",
             "--config=team.toml",
         ],
     );
@@ -183,7 +229,7 @@ fn app_execute_extracts_startup_options_from_command_input() {
         "query text".to_owned(),
         "--config".to_owned(),
         config.to_string_lossy().into_owned(),
-        "--skill-index".to_owned(),
+        "--index-path".to_owned(),
         selected.to_string_lossy().into_owned(),
     ];
     let outcome = skill_finder::app::execute(
@@ -209,8 +255,8 @@ fn conflicting_startup_index_options_are_argument_errors() {
         "not JSON",
         &[
             "search",
-            "--skill-index=first.sqlite",
-            "--index",
+            "--index-path=first.sqlite",
+            "--index-path",
             "second.sqlite",
         ],
     );
@@ -224,7 +270,7 @@ fn conflicting_startup_index_options_are_argument_errors() {
 fn startup_options_do_not_consume_request_values() {
     // Request option values remain literal while startup selectors are extracted around them.
     let parsed = skill_finder::app::startup_options(
-        ["--top-n", "--config", "--skill-index", "chosen.sqlite"]
+        ["--top-n", "--config", "--index-path", "chosen.sqlite"]
             .map(str::to_owned)
             .to_vec(),
     )
@@ -232,21 +278,22 @@ fn startup_options_do_not_consume_request_values() {
     assert_eq!(parsed.request_args, ["--top-n", "--config"]);
     assert!(parsed.config.is_none());
     assert_eq!(parsed.index.unwrap().file_name().unwrap(), "chosen.sqlite");
-    let legacy_alias =
-        skill_finder::app::startup_options(["--index=chosen.sqlite"].map(str::to_owned).to_vec())
-            .unwrap();
+    let legacy_alias = skill_finder::app::startup_options(
+        ["--index-path=chosen.sqlite"].map(str::to_owned).to_vec(),
+    )
+    .unwrap();
     assert_eq!(
         legacy_alias.index.unwrap().file_name().unwrap(),
         "chosen.sqlite"
     );
 
     let missing_value = skill_finder::app::startup_options(
-        ["--skill-index", "--config=team.toml"]
+        ["--index-path", "--config=team.toml"]
             .map(str::to_owned)
             .to_vec(),
     )
     .unwrap_err();
-    assert!(missing_value.contains("--skill-index"));
+    assert!(missing_value.contains("--index-path"));
 }
 
 #[test]
@@ -264,7 +311,7 @@ fn help_short_circuits_startup_and_invalid_stdin() {
         "--index-path PATH",
         "--summary",
         "--description TEXT",
-        "--skill-root PATH",
+        "--skills-root PATH",
         "--discovery-depth N",
         "--exclude-path GLOB",
         "--top-n N",
@@ -275,7 +322,7 @@ fn help_short_circuits_startup_and_invalid_stdin() {
             "global help omitted {option}: {help}"
         );
     }
-    for command in ["build", "rebuild", "search", "stats", "list-model"] {
+    for command in ["build", "rebuild", "search", "stats", "list"] {
         assert!(
             help.contains(command),
             "global help omitted {command}: {help}"
@@ -312,7 +359,7 @@ fn bare_short_help_shows_global_commands_without_startup() {
         "--index-path PATH",
         "--summary",
         "--description TEXT",
-        "--skill-root PATH",
+        "--skills-root PATH",
         "--discovery-depth N",
         "--exclude-path GLOB",
         "--top-n N",
@@ -324,7 +371,7 @@ fn bare_short_help_shows_global_commands_without_startup() {
         );
     }
     assert!(help.contains("PowerShell examples:"));
-    for command in ["build", "rebuild", "search", "stats", "list-model"] {
+    for command in ["build", "rebuild", "search", "stats", "list"] {
         assert!(
             help.contains(command),
             "global help omitted {command}: {help}"
@@ -404,7 +451,7 @@ fn removed_model_options_fail_before_startup() {
     // Removed chooser flags must fail before malformed config, invalid stdin, or filesystem mutation.
     let fixture = Fixture::new();
     fixture.config("this is not valid TOML [");
-    for command in ["build", "rebuild", "search", "stats", "list-model"] {
+    for command in ["build", "rebuild", "search", "stats", "list"] {
         for option in ["--model", "--mode", "--mod", "--mo", "--m"] {
             for selector in [vec![option, "small"], vec![&format!("{option}=small")]] {
                 let mut args = vec![command, "--config", "missing.toml"];
@@ -820,11 +867,11 @@ fn api_search_debug_wraps_exact_query_tokens_and_preserves_ranked_results() {
         serde_json::json!({"provider":"api","model":"fixture-model","endpoint":endpoint,"preprocessing_version":2}),
     );
 
-    let normal = fixture.run(r#"{"query":"code review"}"#, &[]);
+    let normal = fixture.run(r#"{"query":"code review"}"#, &["search", "--all"]);
     let debug_query = "  ## **CODE** Review  ";
     let debug = fixture.run(
         &serde_json::json!({"query":debug_query,"debug":true}).to_string(),
-        &[],
+        &["search", "--all"],
     );
     assert!(normal.status.success());
     assert!(debug.status.success());
@@ -923,7 +970,7 @@ fn selected_file_prepares_without_config_encoder() {
         &[
             "search",
             "ignored query",
-            "--index",
+            "--index-path",
             selected.to_str().unwrap(),
         ],
     );
@@ -1008,17 +1055,17 @@ fn explicit_files_select_records_and_identity() {
     ] {
         let prepared = json(&fixture.run(
             r#"{"tool":"skill_prepare_query","query":"Code Review"}"#,
-            &["search", "ignored", "--index", name],
+            &["search", "ignored", "--index-path", name],
         ));
         assert_eq!(prepared["embedding_parameters"], identity);
         assert_eq!(prepared["input"], prefix);
         let request = serde_json::json!({"query":"Code Review","embedding":vector,"embedding_parameters":identity});
-        let response = json(&fixture.run(&request.to_string(), &["search", "--index", name]));
+        let response = json(&fixture.run(&request.to_string(), &["search", "--index-path", name]));
         assert_eq!(response["results"][0]["name"], label, "{response}");
     }
     let wrong =
         serde_json::json!({"query":"Code Review","embedding":[1.0,0.0],"embedding_parameters":a});
-    let error = json(&fixture.run(&wrong.to_string(), &["search", "--index", "b.json"]));
+    let error = json(&fixture.run(&wrong.to_string(), &["search", "--index-path", "b.json"]));
     assert_eq!(
         error["error"],
         skill_finder::errors::identity(
@@ -1043,7 +1090,7 @@ fn explicit_missing_or_invalid_never_falls_back() {
         serde_json::json!({"provider":"cli","model":"default","preprocessing_version":2}),
     );
     let path = fixture.directory.path().join("selected.json");
-    let args = ["search", "--index", path.to_str().unwrap()];
+    let args = ["search", "--index-path", path.to_str().unwrap()];
     let output = fixture.run(
         r#"{"tool":"skill_prepare_query","query":"code review"}"#,
         &args,
@@ -1070,7 +1117,7 @@ fn actual_api_checks_only_automatic_credentials() {
     fixture.config("[embedding]\nprovider='local'\napi_key_env='FINDER_PROCESS_MISSING_KEY'\n");
     let identity = serde_json::json!({"provider":"api","model":"actual-api","endpoint":"http://127.0.0.1:1/embed","preprocessing_version":2});
     publish_file(&fixture, "selected.json", identity.clone(), "api");
-    let args = ["search", "--index", "selected.json"];
+    let args = ["search", "--index-path", "selected.json"];
     let response = json(&fixture.run(r#"{"query":"code review"}"#, &args));
     assert_eq!(
         response["error"],
@@ -1099,7 +1146,7 @@ fn automatic_cli_space_requires_host_function() {
     );
     let response = json(&fixture.run(
         r#"{"query":"code review"}"#,
-        &["search", "--index", "selected.json"],
+        &["search", "--index-path", "selected.json"],
     ));
     assert!(
         response["error"]
@@ -1128,7 +1175,7 @@ fn human_command_honors_startup_file_selector() {
     let args = vec![
         original.to_owned(),
         "--debug".into(),
-        "--index".into(),
+        "--index-path".into(),
         selected.to_string_lossy().into_owned(),
         "--top-n".into(),
         "1".into(),
@@ -1169,7 +1216,10 @@ fn stdin_batch_merges_results_and_scopes_debug_entries() {
         {"query":"batch-beta","top_n":1,"debug":true,"embedding":[1.0,0.0],"embedding_parameters":identity},
         {"query":"second query","top_n":2,"embedding":[0.0,1.0],"embedding_parameters":identity}
     ]);
-    let output = fixture.run(&request.to_string(), &["search", "--index", "batch.json"]);
+    let output = fixture.run(
+        &request.to_string(),
+        &["search", "--all", "--index-path", "batch.json"],
+    );
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
     assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 1);
@@ -1193,7 +1243,10 @@ fn stdin_batch_merges_results_and_scopes_debug_entries() {
         {"query":"batch-alpha","top_n":1,"embedding":[1.0,0.0],"embedding_parameters":identity},
         {"query":"batch-alpha","top_n":1,"embedding":[1.0,0.0],"embedding_parameters":identity}
     ]);
-    let output = fixture.run(&duplicate.to_string(), &["search", "--index", "batch.json"]);
+    let output = fixture.run(
+        &duplicate.to_string(),
+        &["search", "--all", "--index-path", "batch.json"],
+    );
     assert_eq!(json(&output)["results"].as_array().unwrap().len(), 1);
 }
 
@@ -1208,7 +1261,10 @@ fn stdin_batch_reports_first_invalid_entry_without_partial_results() {
         {"query":"valid","embedding":[1.0,0.0],"embedding_parameters":identity},
         {"query":"   !!!   ","embedding":[1.0,0.0],"embedding_parameters":identity}
     ]);
-    let output = fixture.run(&request.to_string(), &["search", "--index", "batch.json"]);
+    let output = fixture.run(
+        &request.to_string(),
+        &["search", "--index-path", "batch.json"],
+    );
     assert!(output.status.success());
     assert_eq!(
         json(&output)["error"],
@@ -1259,7 +1315,10 @@ fn stdin_batch_has_no_global_result_cap() {
         {"query":"first search","top_n":100,"embedding":[1.0,0.0],"embedding_parameters":identity},
         {"query":"second search","top_n":100,"embedding":[0.0,1.0],"embedding_parameters":identity}
     ]);
-    let output = fixture.run(&request.to_string(), &["search", "--index", "many.json"]);
+    let output = fixture.run(
+        &request.to_string(),
+        &["search", "--index-path", "many.json"],
+    );
     assert!(output.status.success());
     assert_eq!(json(&output)["results"].as_array().unwrap().len(), 200);
 }
@@ -1276,7 +1335,10 @@ fn batch_reuses_selected_automatic_encoder_with_supplied_vectors() {
         {"query":"semantic request","top_n":2},
         {"query":"mixed-alpha","top_n":2,"embedding":[0.0,1.0],"embedding_parameters":identity}
     ]);
-    let output = fixture.run(&request.to_string(), &["search", "--index", "mixed.json"]);
+    let output = fixture.run(
+        &request.to_string(),
+        &["search", "--all", "--index-path", "mixed.json"],
+    );
     assert!(output.status.success());
     let response = json(&output);
     assert_eq!(response["results"].as_array().unwrap().len(), 2);
@@ -1299,7 +1361,7 @@ fn empty_external_batch_keeps_debug_diagnostics() {
     envelope["file_md5"] = serde_json::json!({});
     fs::write(&selected, envelope.to_string()).unwrap();
     let request = r#"[{"query":"Empty Query","debug":true}]"#;
-    let output = fixture.run(request, &["search", "--index", "empty.json"]);
+    let output = fixture.run(request, &["search", "--index-path", "empty.json"]);
     assert!(output.status.success());
     let response = json(&output);
     assert_eq!(response["results"], serde_json::json!([]));
@@ -1339,8 +1401,9 @@ fn command_input_runs_each_query_with_its_own_limit() {
     ));
     let identity = serde_json::json!({"provider":"api","model":"batch-api","endpoint":endpoint,"dimensions":2,"preprocessing_version":2});
     let selected = publish_file(&fixture, "command.json", identity, "batch");
-    let config =
+    let mut config =
         skill_finder::config::Config::load(&fixture.binary, fixture.root.to_str()).unwrap();
+    config.root_only = false;
     let args = ["search", "batch-alpha", "batch-beta", "--top-n", "1"].map(str::to_owned);
     let outcome = skill_finder::app::execute_at(
         &config,
@@ -1380,7 +1443,7 @@ fn batch_checks_later_identity_before_automatic_embedding() {
     ]);
     let response = json(&fixture.run(
         &request.to_string(),
-        &["search", "--index", "preflight.json"],
+        &["search", "--index-path", "preflight.json"],
     ));
     let error = response["error"].as_str().unwrap();
     assert!(error.starts_with("Batch entry 2:"), "{response}");
@@ -1400,8 +1463,10 @@ fn batch_attributes_missing_vectors_to_one_based_entries() {
         (serde_json::json!([{"query":"missing"}, supplied]), 1),
         (serde_json::json!([supplied, {"query":"missing"}]), 2),
     ] {
-        let response =
-            json(&fixture.run(&requests.to_string(), &["search", "--index", "host.json"]));
+        let response = json(&fixture.run(
+            &requests.to_string(),
+            &["search", "--index-path", "host.json"],
+        ));
         let error = response["error"].as_str().unwrap();
         assert!(
             error.starts_with(&format!("Batch entry {position}:")),
@@ -1426,7 +1491,7 @@ fn empty_batch_snapshot_still_checks_supplied_dimensions() {
     let request = serde_json::json!([{"query":"search","embedding":[1.0,0.0,0.0],"embedding_parameters":identity}]);
     let response = json(&fixture.run(
         &request.to_string(),
-        &["search", "--index", "empty-dimensions.json"],
+        &["search", "--index-path", "empty-dimensions.json"],
     ));
     let error = response["error"].as_str().unwrap();
     assert!(error.starts_with("Batch entry 1:"), "{response}");
@@ -1434,4 +1499,37 @@ fn empty_batch_snapshot_still_checks_supplied_dimensions() {
         error.contains("3 dimensions") && error.contains("requires 2"),
         "{response}"
     );
+}
+
+#[test]
+fn retired_commands_and_selectors_fail_before_configuration_or_input() {
+    // Removed grammar fails early even with malformed configuration and unreadable search input.
+    let fixture = Fixture::new();
+    fixture.config("invalid TOML [");
+    for command in ["build", "rebuild", "search", "list", "stats"] {
+        for option in [
+            "--skill-root",
+            "--skill-index",
+            "--index",
+            "--output",
+            "--out",
+        ] {
+            for args in [
+                vec![command.to_owned(), option.to_owned(), "value".into()],
+                vec![command.to_owned(), format!("{option}=value")],
+            ] {
+                let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
+                let output = fixture.run_bytes(&[0xff], &refs);
+                assert_eq!(output.status.code(), Some(2), "{refs:?}: {output:?}");
+                assert!(String::from_utf8_lossy(&output.stdout).contains("not supported"));
+                assert!(output.stderr.is_empty());
+            }
+        }
+    }
+    for word in ["list-", "list-m", "list-model", "list-models"] {
+        let output = fixture.run_bytes(&[0xff], &[word, "--help"]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("not supported"));
+    }
+    assert!(!fixture.model_cache().exists());
 }

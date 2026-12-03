@@ -63,12 +63,19 @@ where
     let prepared = prepare(&snapshot, &request.query);
     let vector = embed(&prepared)?;
     validate_vector(&vector, prepared.dimensions)?;
-    search::rank_query(&request.query, &vector, &snapshot.records, request.top_n)
+    search::rank_query_selected(
+        &request.query,
+        &vector,
+        &snapshot.records,
+        request.top_n,
+        false,
+        None,
+    )
 }
 
 /// Execute a JSON preparation or externally embedded search request.
 pub fn execute(
-    _config: &Config,
+    config: &Config,
     request: protocol::Request,
     snapshot: snapshot::Snapshot,
 ) -> Result<String, String> {
@@ -95,11 +102,13 @@ pub fn execute(
     let supplied = supplied.ok_or_else(|| {
         "This session search requires an embedding. Call skill_prepare_query, encode its input with the declared encoder, then call skill_search with embedding and embedding_parameters.".to_owned()
     })?;
-    let results = search::rank_query(
+    let results = search::rank_query_selected(
         &request.query,
         &supplied.vector,
         &snapshot.records,
         request.top_n,
+        config.root_only,
+        crate::app::effective_agent(config, &request),
     )?;
     serialize_results(results, request, &snapshot, &prepared.input)
 }
