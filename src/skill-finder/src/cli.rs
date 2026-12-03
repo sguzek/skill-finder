@@ -69,6 +69,9 @@ pub struct Invocation {
     pub dry_run_json: bool,
     /// `migrate --no-confirm`: skip the final confirmation question.
     pub no_confirm: bool,
+    /// `migrate --persist-plan [PATH]`: `None` when not requested, `Some(None)` for the default
+    /// location, `Some(Some(path))` for the path exactly as typed.
+    pub persist_plan: Option<Option<PathBuf>>,
 }
 
 impl Default for Invocation {
@@ -93,6 +96,7 @@ impl Default for Invocation {
             dry_run: false,
             dry_run_json: false,
             no_confirm: false,
+            persist_plan: None,
         }
     }
 }
@@ -191,6 +195,12 @@ fn parse_options(
             ));
         }
         let option = expand_option(invocation.operation, name)?;
+        if option == "--persist-plan" {
+            let value = optional_value(&option, attached, args, &mut position)?;
+            set_persist_plan(invocation, value)?;
+            position += 1;
+            continue;
+        }
         let consumes = option_value(&option);
         let value = if consumes {
             let value = match attached {
@@ -216,6 +226,36 @@ fn parse_options(
         apply_option(invocation, &option, value, redirected)?;
         position += 1;
     }
+    Ok(())
+}
+
+/// Read the value of an option whose value is optional: the attached value, or the next word
+/// unless it is another option. `migrate` has no positional arguments, so this is unambiguous.
+fn optional_value(
+    option: &str,
+    attached: Option<&str>,
+    args: &[String],
+    position: &mut usize,
+) -> Result<Option<String>, String> {
+    match attached {
+        Some("") => Err(missing_value(option)),
+        Some(value) => Ok(Some(value.to_owned())),
+        None => match args.get(*position + 1) {
+            Some(next) if !next.starts_with('-') => {
+                *position += 1;
+                Ok(Some(next.clone()))
+            }
+            _ => Ok(None),
+        },
+    }
+}
+
+fn set_persist_plan(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
+    let requested = Some(value.map(PathBuf::from));
+    if invocation.persist_plan.is_some() && invocation.persist_plan != requested {
+        return Err("The `--persist-plan` option was given twice with different locations. Keep one location and run the command again.".into());
+    }
+    invocation.persist_plan = requested;
     Ok(())
 }
 

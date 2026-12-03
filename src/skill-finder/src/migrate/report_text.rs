@@ -458,7 +458,14 @@ fn summary(out: &mut Out, plan: &MigratePlan) {
 /// The seven-stage dry-run report.
 pub fn render_text(plan: &MigratePlan) -> String {
     let mut out = Out::new();
-    out.line(0, "DRY RUN - nothing will be changed.");
+    out.line(
+        0,
+        if plan.dry_run {
+            "DRY RUN - nothing will be changed."
+        } else {
+            "PLAN - nothing has been changed yet."
+        },
+    );
     out.line(0, &format!("Command: {}", plan.command));
     out.line(0, &format!("Skills root: {}", plan.skills_root));
     out.line(0, &format!("Index: {}", plan.index_path));

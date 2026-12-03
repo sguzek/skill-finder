@@ -13,6 +13,7 @@ A skill that is the same in every agent, or that only one agent holds, is stored
 ```text
 skill-finder migrate --agent NAME[,NAME...] [--regex PATTERN [--exclude]]
                      [--dry-run | --dry-run-json-report] [--no-confirm]
+                     [--persist-plan [PATH]]
                      [--skills-root PATH] [--index-path PATH]
                      [--config PATH]
 ```
@@ -24,6 +25,7 @@ skill-finder migrate --agent NAME[,NAME...] [--regex PATTERN [--exclude]]
 | `--exclude` | Reverse `--regex`: select every skill whose name does not match. Valid only with `--regex`. |
 | `--dry-run` | Print the complete plan as readable text and change nothing. No prompt appears and every skill is considered, or every `--regex` selection. See [Dry-run report](#dry-run-report). |
 | `--dry-run-json-report` | A dry run that prints the same plan as one JSON document instead of text, for external tools. It implies `--dry-run` and needs no other flag. Giving both is accepted and means the same. Never the default. |
+| `--persist-plan [PATH]` | Save the plan to a file instead of printing it, and carry on. With `--dry-run` the command then stops, as a dry run does. Without `--dry-run` the run continues as usual after the plan is saved. PATH is optional; see [Saving the plan](#saving-the-plan). |
 | `--no-confirm` | Skip the final confirmation question. Does not skip the checklist. |
 | `--skills-root PATH` | Destination skills root for this invocation. Allowed by `migrate` in addition to `build` and `rebuild`. |
 | `--index-path PATH`, `--config PATH` | Common selectors, with the usual meaning. |
@@ -123,7 +125,7 @@ Without `--dry-run` it prints a short summary of the same plan (the counts of th
 
 **What it states.** Every filesystem action (create folder, copy, verify, rename, remove, bootstrap install, backup, configuration seed), the disposition of every candidate with its reason, every index action, every warning, and the exact real command.
 
-**What it never does.** It creates, moves, copies or deletes nothing, writes no configuration seed, no log, no lock and no temporary folder, starts no build and loads no model. Reading is allowed. It reads agent folders, the skills root and the current index. The index preview compares source digests with the stored digests and uses no embedding.
+**What it never does.** It creates, moves, copies or deletes nothing, writes no configuration seed, no log, no lock and no temporary folder, starts no build and loads no model. The one exception is the plan file that `--persist-plan` names. Reading is allowed. It reads agent folders, the skills root and the current index. The index preview compares source digests with the stored digests and uses no embedding.
 
 ### Text report (default)
 
@@ -227,6 +229,27 @@ The option runs a dry run by itself and selects the JSON form. The `command` fie
 
 Every entry of `fs_actions` corresponds to an entry of `skills` or to one of the stage 6 changes. A tool can replay `fs_actions` in `seq` order to verify a real run.
 
+## Saving the plan
+
+By default the plan exists only in memory: `migrate` builds it, prints it (dry run) or executes it (real run), and nothing is stored. `--persist-plan` adds one step: the same plan is written to a file. It prints one line, `Plan saved to <full path>`, instead of the plan itself.
+
+**Where.** PATH may be absolute or relative; a relative PATH is resolved against the current folder, and `/` and `\` both work on Windows. Messages always show the full resolved path. The rules apply in this order:
+
+1. No PATH: the file `skill-finder.plan.json` in the current folder.
+2. PATH is an existing folder, or ends with `/` or `\`: the file `skill-finder.plan.json` inside it. With `--persist-plan plan`, a folder named `plan` in the current folder gives `plan/skill-finder.plan.json`.
+3. PATH has no extension and is not an existing folder: the file `PATH.json`. With `--persist-plan plan` and no `plan` folder, the file is `plan.json`.
+4. Any other PATH (it has an extension): that file, as given.
+
+If the folder that should hold the file does not exist, the command exits with code 2 and says `Output folder <full path> does not exist. Create it or choose another --persist-plan location.` It creates no folder.
+
+**Format.** The file extension decides, case-insensitively. `.txt`, `.text` and `.md` give the text report of the [dry-run report](#text-report-default). Every other name gives the [JSON report](#json-report---dry-run-json-report), indented for reading.
+
+**When.** The location is checked right after the command line is parsed, before settings, the checklist or planning. The plan is written after the checklist and before the confirmation question, so a cancelled or failed run still leaves its plan. The write is atomic: a temporary file in the same folder, then a rename. An existing file is replaced. With `--dry-run` the command stops after the write, with exit code 0. Without it the run continues exactly as it does without the option.
+
+**When it cannot be written.** If the location cannot be written (a read-only folder, a read-only file, access denied), the command exits with code 1 before it changes anything and says `Output location <full path of the plan file> is not writeable. Choose another location with --persist-plan PATH.` The early check creates and removes a small temporary file in that folder and never touches an existing plan file. The final write is checked again: a failure there also stops a real run before any change.
+
+Only `migrate` accepts the option.
+
 ## Moving a skill
 
 The move is copy, verify, then remove. For each planned copy:
@@ -282,6 +305,9 @@ Output is plain text on standard output. A real run groups its lines like the [d
 - The dry-run text report has the seven stages in order, prints each source folder once per group and no path per skill line, and no line is longer than 78 columns.
 - `--dry-run-json-report` alone behaves as a dry run: it prints one JSON line that has every field of the schema above and no text report, and changes nothing. With `--dry-run` added, the result is the same.
 - After a real run, the folders and index changes match `fs_actions` and `index` of the JSON report produced by a dry run with the same arguments and the same starting state, and nothing else changed.
+- `--persist-plan` alone, with no PATH, writes `skill-finder.plan.json` in the current folder; `--persist-plan plan` writes `plan/skill-finder.plan.json` when the folder `plan` exists and `plan.json` when it does not; `--persist-plan out.txt` writes the text report. With `--dry-run` it prints one `Plan saved to ...` line, stops with exit code 0, and leaves every other file, folder, configuration file and index byte-identical.
+- With `--persist-plan` and no `--dry-run`, the plan file exists before the confirmation question, and the run then moves the skills as it does without the option.
+- A missing output folder exits with code 2 and names the full path. A read-only location exits with code 1, names `Output location <path> is not writeable`, and changes nothing.
 - The plan lists a link or junction and a plugin-managed skill under "Not moved" with the owner or target, and tells the user what to do outside `migrate`. `migrate` never edits an agent's native registration or a plugin package.
 - `--regex '^(rust|python)-'` moves only matching names; the same pattern with `--exclude` moves every other skill.
 - A destination of the same name with different content causes a reported skip and no overwrite.

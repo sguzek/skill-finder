@@ -17,7 +17,7 @@ const ALL: &[&str] = &["build", "rebuild", "search", "list", "stats", "migrate"]
 const BUILD: &[&str] = &["build", "rebuild"];
 const AGENT_COMMANDS: &[&str] = &["search", "list", "stats", "migrate"];
 
-const OPTIONS: [OptionSpec; 19] = [
+const OPTIONS: [OptionSpec; 20] = [
     OptionSpec {
         name: "--config",
         usage: "--config PATH",
@@ -129,6 +129,13 @@ const OPTIONS: [OptionSpec; 19] = [
         value: false,
         commands: &["migrate"],
         text: "(migrate) A dry run that prints the plan as one JSON line for external tools. It implies --dry-run.",
+    },
+    OptionSpec {
+        name: "--persist-plan",
+        usage: "--persist-plan [PATH]",
+        value: false,
+        commands: &["migrate"],
+        text: "(migrate) Save the plan to a file and carry on; with --dry-run, stop after saving. No PATH: skill-finder.plan.json here. A folder gets that name inside it; a name without an extension gets .json; .txt, .text or .md save the text report, anything else JSON.",
     },
     OptionSpec {
         name: "--no-confirm",

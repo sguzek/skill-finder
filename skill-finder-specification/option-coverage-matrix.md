@@ -38,6 +38,7 @@ For every cell marked `no`, a **rejection** test shows exit code 2, an actionabl
 | `--agent NAME` | no | no | yes (one) | yes (one) | yes (one) | yes (list) | name or comma list |
 | `--dry-run` | no | no | no | no | no | yes | none |
 | `--dry-run-json-report` | no | no | no | no | no | yes (implies `--dry-run`) | none |
+| `--persist-plan [PATH]` | no | no | no | no | no | yes | optional path |
 | `--no-confirm` | no | no | no | no | no | yes | none |
 
 Positional input: `search` takes query words; `list` takes an optional wildcard pattern. No other command takes positional input.
@@ -53,7 +54,7 @@ Positional input: `search` takes query words; `list` takes an optional wildcard 
 | JSON search input | Single request and batch; stdin JSON overrides positional queries and search flags; selectors still apply. |
 | `SKILL_ROOT` | Selects the root as the config contract says; `migrate` counts it as an established root. |
 | `--opt=value` | Accepted for every value option. |
-| Option prefixes | Unique prefixes expand within each command's vocabulary; `--exclude` is exact in `migrate` and a prefix of `--exclude-path` in `build`/`rebuild`; `--dry-run` is exact and beats `--dry-run-json-report`; `--dry` is ambiguous. |
+| Option prefixes | Unique prefixes expand within each command's vocabulary; `--exclude` is exact in `migrate` and a prefix of `--exclude-path` in `build`/`rebuild`; `--dry-run` is exact and beats `--dry-run-json-report`; `--dry` is ambiguous; `--persist-plan` takes an optional value (the next word, unless it starts with `-`), also as `--persist-plan=PATH`, and `--per` is a unique prefix. |
 | Retired and unsupported names | `status`, `validate`, `list-models` and old spellings fail with the specified message. |
 
 ## Required migrate scenarios

@@ -44,6 +44,7 @@ fn matrix() -> Vec<Row> {
         row("--dry-run", None, [F, F, F, F, F, T]),
         row("--dry-run-json-report", None, [F, F, F, F, F, T]),
         row("--no-confirm", None, [F, F, F, F, F, T]),
+        row("--persist-plan", None, [F, F, F, F, F, T]),
     ]
 }
 

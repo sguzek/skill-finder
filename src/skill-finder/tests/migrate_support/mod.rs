@@ -200,3 +200,55 @@ pub fn children(path: &Path) -> Vec<String> {
     names.sort();
     names
 }
+
+/// A folder made unwritable for the current user. The guard restores it when dropped.
+pub struct Unwritable {
+    dir: PathBuf,
+}
+
+impl Drop for Unwritable {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("icacls")
+                .arg(&self.dir)
+                .args(["/remove:d", "*S-1-1-0"])
+                .output();
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o755));
+        }
+    }
+}
+
+/// Make `dir` refuse new files. Returns `None` when this platform or account cannot do it
+/// (for example a Unix superuser), so the caller can skip the test with a printed reason.
+pub fn make_unwritable(dir: &Path) -> Option<Unwritable> {
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("icacls")
+            .arg(dir)
+            .args(["/deny", "*S-1-1-0:(OI)(CI)(WD,AD)"])
+            .output()
+            .ok()?;
+        if !status.status.success() {
+            return None;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).ok()?;
+    }
+    let guard = Unwritable {
+        dir: dir.to_path_buf(),
+    };
+    let probe = dir.join("probe-writable.tmp");
+    if fs::write(&probe, b"x").is_ok() {
+        let _ = fs::remove_file(&probe);
+        return None;
+    }
+    Some(guard)
+}

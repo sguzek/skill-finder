@@ -479,7 +479,12 @@ fn exclude_is_a_prefix_of_exclude_path_for_build_and_rebuild() {
 #[test]
 fn migrate_only_options_are_rejected_elsewhere() {
     for command in ["build", "rebuild", "search", "list", "stats"] {
-        for option in ["--dry-run", "--dry-run-json-report", "--no-confirm"] {
+        for option in [
+            "--dry-run",
+            "--dry-run-json-report",
+            "--no-confirm",
+            "--persist-plan",
+        ] {
             let error = parse(&[command, option], true).unwrap_err();
             assert!(
                 error.contains(option) && error.contains("migrate"),
@@ -502,4 +507,44 @@ fn migrate_only_options_are_rejected_elsewhere() {
 fn options_without_a_command_name_migrate_too() {
     let error = parse(&["--dry-run"], true).unwrap_err();
     assert!(error.contains("migrate"), "{error}");
+}
+
+#[test]
+fn persist_plan_is_off_by_default_and_without_a_value_asks_for_the_default_location() {
+    assert_eq!(migrate(&[]).unwrap().persist_plan, None);
+    assert_eq!(
+        migrate(&["--persist-plan"]).unwrap().persist_plan,
+        Some(None)
+    );
+}
+
+#[test]
+fn persist_plan_takes_the_next_word_or_an_attached_value_as_its_location() {
+    let spaced = migrate(&["--persist-plan", "plan"]).unwrap();
+    assert_eq!(spaced.persist_plan, Some(Some("plan".into())));
+    let attached = migrate(&["--persist-plan=out.txt"]).unwrap();
+    assert_eq!(attached.persist_plan, Some(Some("out.txt".into())));
+    let absolute = migrate(&["--persist-plan", "D:/plans/x.json", "--no-confirm"]).unwrap();
+    assert_eq!(absolute.persist_plan, Some(Some("D:/plans/x.json".into())));
+    assert!(absolute.no_confirm);
+}
+
+#[test]
+fn persist_plan_does_not_take_a_following_option_as_its_location() {
+    let invocation = migrate(&["--persist-plan", "--dry-run"]).unwrap();
+    assert_eq!(invocation.persist_plan, Some(None));
+    assert!(invocation.dry_run);
+}
+
+#[test]
+fn persist_plan_accepts_a_unique_prefix_and_composes_with_dry_run() {
+    let invocation = migrate(&["--per", "--dry-run-json-report"]).unwrap();
+    assert_eq!(invocation.persist_plan, Some(None));
+    assert!(invocation.dry_run && invocation.dry_run_json);
+}
+
+#[test]
+fn persist_plan_with_an_empty_attached_value_is_an_argument_error() {
+    let error = migrate(&["--persist-plan="]).unwrap_err();
+    assert!(error.contains("--persist-plan"), "{error}");
 }

@@ -264,3 +264,21 @@ fn agent_scoped_commands_document_the_agent_option() {
     }
     assert!(!help::render(Some("build")).contains("--agent"));
 }
+
+#[test]
+fn only_migrate_help_lists_persist_plan_with_an_optional_location() {
+    let migrate = help::render(Some("migrate"));
+    assert!(normalized(&migrate).contains("--persist-plan [PATH]"));
+    for command in ["build", "rebuild", "search", "list", "stats"] {
+        assert!(
+            !help::render(Some(command)).contains("--persist-plan"),
+            "{command}"
+        );
+    }
+    assert!(help::render(None).contains("--persist-plan"));
+    let literal = ["m", "--persist-plan", "--help"].map(str::to_owned);
+    assert!(
+        help::requested(&literal),
+        "a help flag is never a plan location"
+    );
+}

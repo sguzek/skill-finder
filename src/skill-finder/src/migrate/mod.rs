@@ -10,6 +10,7 @@ pub mod checklist;
 pub mod classify;
 pub mod execute;
 pub mod paths;
+pub mod persist;
 pub mod plan;
 pub mod plan_build;
 pub mod registry;

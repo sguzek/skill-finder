@@ -7,11 +7,11 @@ use skill_finder::{
     cli::{self, Invocation, Operation, SkillScope},
     config::Config,
     help, listing, maintenance,
-    migrate::{self, MigrateEnv, MigrateError, MigrateRequest},
+    migrate::{self, MigrateEnv, MigrateError, MigratePlan, MigrateRequest, persist},
     settings,
 };
 use std::io::{self, IsTerminal, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn main() {
     std::panic::set_hook(Box::new(|_| {}));
@@ -52,6 +52,10 @@ fn run() -> i32 {
     if let Some(error) = terminal_requirement(&invocation) {
         return fail(error, 2, false);
     }
+    let plan_file = match plan_file(&invocation) {
+        Ok(file) => file,
+        Err(error) => return fail(&error.message, error.exit_code, false),
+    };
     let binary = match std::env::current_exe() {
         Ok(binary) => binary,
         Err(_) => {
@@ -72,15 +76,35 @@ fn run() -> i32 {
         Ok(resolved) => resolved,
         Err(error) => return fail(&error, 1, search_output),
     };
-    execute(&invocation, &resolved, redirected)
+    execute(&invocation, &resolved, redirected, plan_file.as_deref())
 }
 
-fn execute(invocation: &Invocation, resolved: &settings::Resolved, redirected: bool) -> i32 {
+/// Where `--persist-plan` will save the plan. Checked before anything else is read, so a
+/// location that cannot be written fails at once.
+fn plan_file(invocation: &Invocation) -> Result<Option<PathBuf>, persist::PersistError> {
+    let Some(requested) = invocation.persist_plan.as_ref() else {
+        return Ok(None);
+    };
+    let cwd = std::env::current_dir().map_err(|_| persist::PersistError {
+        exit_code: 1,
+        message: "The current folder cannot be read. Run the command from an accessible folder, or give a full --persist-plan path.".into(),
+    })?;
+    let file = persist::resolve(requested.as_deref(), &cwd)?;
+    persist::check_writable(&file)?;
+    Ok(Some(file))
+}
+
+fn execute(
+    invocation: &Invocation,
+    resolved: &settings::Resolved,
+    redirected: bool,
+    plan_file: Option<&Path>,
+) -> i32 {
     if invocation.operation == Operation::Search {
         return execute_search(invocation, resolved, redirected);
     }
     if invocation.operation == Operation::Migrate {
-        return execute_migrate(invocation, resolved);
+        return execute_migrate(invocation, resolved, plan_file);
     }
     match execute_maintenance(invocation, resolved) {
         Ok(code) => code,
@@ -152,13 +176,17 @@ fn interactive() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 
-fn execute_migrate(invocation: &Invocation, resolved: &settings::Resolved) -> i32 {
+fn execute_migrate(
+    invocation: &Invocation,
+    resolved: &settings::Resolved,
+    plan_file: Option<&Path>,
+) -> i32 {
     let env = ProcessEnv::new();
     let mut request = migrate_request(invocation);
     let outcome = if request.dry_run {
-        dry_run(invocation, &request, resolved, &env)
+        dry_run(invocation, &request, resolved, &env, plan_file)
     } else {
-        real_run(&mut request, resolved, &env)
+        real_run(&mut request, resolved, &env, plan_file)
     };
     match outcome {
         Ok(code) => code,
@@ -188,8 +216,13 @@ fn dry_run(
     request: &MigrateRequest,
     resolved: &settings::Resolved,
     env: &ProcessEnv,
+    plan_file: Option<&Path>,
 ) -> Result<i32, MigrateError> {
     let plan = migrate::plan(request, resolved, env)?;
+    if let Some(file) = plan_file {
+        save_plan(&plan, file)?;
+        return Ok(0);
+    }
     if invocation.dry_run_json {
         println!("{}", migrate::render_json(&plan));
     } else {
@@ -202,12 +235,16 @@ fn real_run(
     request: &mut MigrateRequest,
     resolved: &settings::Resolved,
     env: &ProcessEnv,
+    plan_file: Option<&Path>,
 ) -> Result<i32, MigrateError> {
     if request.regex.is_none() && !choose_skills(request, resolved, env)? {
         println!("Cancelled. Nothing was changed.");
         return Ok(0);
     }
     let plan = migrate::plan(request, resolved, env)?;
+    if let Some(file) = plan_file {
+        save_plan(&plan, file)?;
+    }
     let moves = plan.totals.move_global + plan.totals.move_scope;
     let folders = moves + plan.totals.remove_duplicate;
     if !request.no_confirm && !confirm(moves, folders)? {
@@ -217,6 +254,13 @@ fn real_run(
     let report = migrate::execute(&plan, resolved, env)?;
     print!("{}", migrate::render_report(&plan, &report));
     Ok(report.exit_code)
+}
+
+/// Save the plan for `--persist-plan` and say where it went.
+fn save_plan(plan: &MigratePlan, file: &Path) -> Result<(), MigrateError> {
+    persist::write(plan, file)?;
+    println!("Plan saved to {}", migrate::paths::display(file));
+    Ok(())
 }
 
 /// Run the interactive checklist; `false` means the user cancelled.
