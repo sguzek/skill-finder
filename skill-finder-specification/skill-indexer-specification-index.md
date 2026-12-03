@@ -2,22 +2,31 @@
 
 ## Purpose
 
-Two independent Rust command-line utilities help an agent find relevant skills without loading every skill description into its context. `skill-indexer` prepares a searchable index of a skill repository; `skill-finder` returns focused results to agents, scripts, and people. They share configuration and published data, with no shared runtime library.
+One Rust command-line utility, `skill-finder`, prepares and searches a skill index so an agent can find relevant skills without loading every description into context. Indexing and search operations use one application configuration resolver, one installation and one model cache under the [unified utility contract](unified-utility-contract.md).
 
 ## Scope and assumptions
 
-The skills repository contains folders with `SKILL.md` files. Indexing runs separately from querying. The finder uses an existing index and does not change it. The utilities expose invalid input and unavailable dependencies clearly, while retaining a usable prior index after an unsuccessful rebuild.
+The skills repository contains folders with `SKILL.md` files. Indexing and querying run as separate operations of the same utility. Search uses an existing index and does not change it. The application exposes invalid input and unavailable dependencies clearly, while retaining a usable prior index after an unsuccessful rebuild.
 
 ## Read next
 
+- [Unified utility contract](unified-utility-contract.md) defines the single executable, configuration/cache boundary and operation isolation.
+- [Combined commands and option plan](combined-command-options-proposal.md) defines build, rebuild, search, list, stats, with source and index selection.
+
+- [Installation and storage](installation-and-storage.md) defines first-time setup, read-only libraries, installation layout, and agent/manual installation.
+- [SQLite storage contract](sqlite-storage-contract.md) defines one database per index, ordinary tables, FTS5, pinned sqlite-vec, read-only finder access, and database publication.
 - [Index selection and encoder contract](index-selection-contract.md) defines the self-contained index, destination selection, finder encoder selection, and legacy transition.
 - [Shared configuration contract](config-contract.md) defines settings, request parameters, defaults, ranges, and precedence.
-- [Shared index data contract](data-contract.md) defines the records exchanged by the utilities and publication guarantees.
+- [Shared index data contract](data-contract.md) defines the published records used by indexing and search operations and publication guarantees.
 - [Indexer specification](skill-indexer-specification.md) routes to discovery, validation, embedding, rebuild, and command behavior.
 - [Finder specification](skill-finder-specification.md) routes to search and command behavior.
-- [Common coding standards](common-coding-standards.md) applies to both utilities.
+- [Agent registry contract](agent-registry-contract.md) defines the `[agents.home]` and `[agents.redirect]` configuration sections, the default seed of known agents and its initialisation, home-folder redirect variables, and automatic discovery of other agents in the user profile.
+- [Migrate command contract](migrate-contract.md) defines moving agent skills into the skills root, duplicate detection across agents, agent-specific skills, the bootstrap installation and the dry-run text and JSON reports.
+- [Option coverage matrix](option-coverage-matrix.md) lists every command, option and input mode with the tests each requires.
+- [Common coding standards](common-coding-standards.md) applies to the combined utility.
 - [Embedding provider and session contract](embedding-provider-contract.md) defines HTTP, batch CLI, and host-managed query embedding.
 
 ## Informational material
 
+- [Multiple catalogue proposal](catalogue-search-proposal.md) describes advanced configuration, named and semantic area selection, and decisions required before implementation.
 - [Encoder benchmark results and measurement guide](encoder-benchmark-information.md) records experimental results and plain-language measurement explanations. This appendix is informational and does not define required behavior.
