@@ -80,15 +80,15 @@ root = 'D:/path/to/skills-library'
 path = 'index/skill-finder.index.sqlite'
 ```
 
-The relative `index.path` is resolved from the configuration file's directory. This layout puts the database at `<application root>/index/skill-finder.index.sqlite` and model files at `<executable directory>/models`; the model acquisition lock is stored in that model directory. With no explicit index path, the default is `<skills root>/skill-finder.index.sqlite`.
+The relative `index.path` is resolved from the configuration file's directory. This layout puts the database at `<application root>/index/skill-finder.index.sqlite` and model files at `<executable directory>/models`. With no explicit index path, the default is `<skills root>/skill-finder.index.sqlite`.
 
-To select a library for one session instead, set `SKILL_ROOT` to its absolute path. Root selection uses an explicit `--config` root, `SKILL_ROOT`, adjacent main/local settings, then the executable directory. Index selection uses CLI `--index-path` first; without it, the first applicable explicit-config index/root, `SKILL_ROOT` default, adjacent index/root, or executable-directory default wins. A higher-priority root supplies its default index before a lower-priority index setting. `--config PATH` selects one required explicit file and does not load a local overlay beside it. Use `--index-path PATH` for an exact writable database file, especially when the library is read-only. The old `--skill-index`, `--index`, `--output`, and `--out` option names remain aliases.
+To select a library for one session instead, set `SKILL_ROOT` to its absolute path. Root selection uses an explicit `--config` root, `SKILL_ROOT`, adjacent main/local settings, then the executable directory. Index selection uses CLI `--index-path` first; without it, the first applicable explicit-config index/root, `SKILL_ROOT` default, adjacent index/root, or executable-directory default wins. A higher-priority root supplies its default index before a lower-priority index setting. `--config PATH` selects one required explicit file and does not load a local overlay beside it. Use `--index-path PATH` for an exact writable database file, especially when the library is read-only. Use only `--index-path` for this selector.
 
 Do not put API credentials in TOML or command arguments. Configure the name of the credential environment variable, then put the key in that environment variable. See the [provider contract](skill-finder-specification/embedding-provider-contract.md).
 
 ## Build the first index and verify search
 
-Local indexing uses the application-owned BGE-small-en-v1.5 encoder with its quantized `Qdrant/bge-small-en-v1.5-onnx-Q` export and 384 dimensions. The first build acquires its model artifacts in `<executable directory>/models`; later builds reuse them offline. Only normalized frontmatter descriptions are embedded, with an empty document prefix. Query preparation uses `Represent this sentence for searching relevant passages: `, including the trailing space. No model selection is needed.
+The first build downloads the files needed for local search into the installation's `models` folder. Later builds reuse them offline. Keep that folder beside the executable.
 
 Run one full initial build with a summary, then inspect the same index using the same executable. A new index receives the default description `Global repository of all skills installed at <actual indexed source root>`; pass `--description TEXT` during `build` or `rebuild` to supply a label suited to your library:
 
@@ -104,11 +104,7 @@ if ($result.error) { throw $result.error }
 $result.results | Format-Table name, file, score
 ```
 
-Read the returned `file` paths to load the best-fitting skills. Search uses the skill file paths recorded in the index; it does not rediscover skills or download models. `stats` reports the selected database, count, build time/age, encoder, index description, warnings and diagnostic location. Omitting `--description` preserves an existing description, including on full rebuild; supplying an empty value clears it. A description-only update does not re-embed skills. `list-model` inspects completed local model artifacts without a network request:
-
-```powershell
-& $finder list-model
-```
+Read the returned `file` paths to load the best-fitting skills. Search uses the skill file paths recorded in the index; it does not rediscover skills or download models. `stats` reports the selected database, count, build time/age, index description, warnings and diagnostic location. Omitting `--description` preserves an existing description, including on full rebuild; supplying an empty value clears it. A description-only update does not re-embed skills.
 
 Search options and startup selectors require the explicit `search` command. For JSON input with selectors, use `skill-finder search --index-path PATH`; the JSON request or array supplies its own search fields. With no command and no options, the program defaults to search and reads JSON from redirected stdin.
 
@@ -118,4 +114,4 @@ Read the error output and follow its reported path, configuration, runtime, perm
 
 After correcting the cause, run `build --summary` to incrementally update a compatible index or `rebuild --summary` to recompute it completely. There is no `--force` or `--rebuild` action flag. A supplied `--description` replaces the index description; an empty value clears it, and omission preserves the current value. A description-only change does not re-embed skills. A failed publication preserves the prior usable database; do not delete it as a retry step. A legacy JSON index has a different format and preprocessing contract: retain it and choose a separate SQLite destination for migration.
 
-If the library is read-only, choose a writable `--index-path` or configure `[index].path`. Local builds reject incompatible model, dimension, prefix or nonempty role-parameter overrides before model lookup or publication; remove the setting named in the error to use the application defaults. Explicit default values remain accepted. Search retains the selected index's stored encoder and query preparation, including older non-default indexes; it needs the matching artifacts or configured provider. Existing API, Ollama, CLI and host-session interfaces remain supported. Relative command-line paths resolve from the invocation directory, while relative configuration paths resolve from the supplying TOML file. The [configuration contract](skill-finder-specification/config-contract.md) describes detailed precedence and setting behavior.
+If the library is read-only, choose a writable `--index-path` or configure `[index].path`. Relative command-line paths resolve from the current working directory; relative configuration paths resolve from the supplying TOML file. Follow the setting or path named in an error before retrying. The [configuration contract](skill-finder-specification/config-contract.md) describes advanced settings and precedence.

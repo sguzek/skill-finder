@@ -73,15 +73,15 @@ pub(crate) fn create_with_sleeper(
         "local" => LocalEmbedder::new(root, &config.model).map(|mut provider| { provider.dimension = config.options.dimensions; Box::new(provider) as _ }),
         "ollama" => {
             let model = config.ollama_model.as_deref().filter(|v| !v.is_empty())
-                .ok_or_else(|| "The Ollama model is missing. Set embedding.ollama_model in skill-indexer.toml.".to_owned())?;
+                .ok_or_else(|| "The Ollama model is missing. Set embedding.ollama_model in skill-finder.toml.".to_owned())?;
             RemoteEmbedder::new("ollama", &config.ollama_url, model, None, RemoteKind::Ollama, sleeper)
                 .map(|mut provider| { provider.dimension = config.options.dimensions; provider.options = config.options.clone(); Box::new(provider) as _ })
         }
         "api" => {
             let endpoint = config.api_url.as_deref().filter(|v| !v.is_empty())
-                .ok_or_else(|| "The API endpoint is missing. Set embedding.api_url in skill-indexer.toml.".to_owned())?;
+                .ok_or_else(|| "The API endpoint is missing. Set embedding.api_url in skill-finder.toml.".to_owned())?;
             let env_name = config.api_key_env.as_deref().filter(|v| !v.is_empty())
-                .ok_or_else(|| "The API key environment variable is missing. Set embedding.api_key_env in skill-indexer.toml.".to_owned())?;
+                .ok_or_else(|| "The API key environment variable is missing. Set embedding.api_key_env in skill-finder.toml.".to_owned())?;
             let key = std::env::var(env_name)
                 .map_err(|_| format!("The API credential in environment variable {env_name} is unavailable. Set that environment variable and retry."))?;
             if key.trim().is_empty() {

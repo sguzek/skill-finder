@@ -2,20 +2,22 @@
 
 ## Project Structure & Module Organization
 
-This repository currently contains specifications and plans, not implemented Rust crates. Start at `skill-finder-specification/skill-indexer-specification-index.md`, then read the relevant utility and module spokes and shared contracts before adding code. The dated plans provide historical implementation context; the new specifications define required behavior. The two planned binaries are independent Cargo projects: the indexer builds the index, and the finder queries it. They communicate through `skills.json`, `graph.json`, and `manifest.json`; do not introduce a shared Rust crate without revising the architecture.
+Start at `skill-finder-specification/skill-indexer-specification-index.md`, then read the relevant utility and module spokes and shared contracts before changing code. Current specifications define required behavior; dated plans provide historical context. The application is one `skill-finder` executable in `src/skill-finder`. Its indexing responsibilities live in `src/skill-finder/src/indexing`; search and shared functionality live alongside them. The former `src/skill-indexer` source and artifacts remain as legacy reference during consolidation, not as build, runtime, or deployment dependencies. Read `src/skill-finder/IMPLEMENTATION.md` for implementation evidence.
+
+The utility has the commands `build`, `rebuild`, `search`, `list`, `stats`, `migrate`. `migrate` (implemented as `skill-finder-specification/migrate-contract.md` specifies; every option is listed in `option-coverage-matrix.md`) moves agent skills into the skills root, and `--dry-run` (text) or `--dry-run-json-report` (JSON) reports every planned file movement and index action first; skills in agent scope folders (`.claude`, `.codex`, ...) of the root carry an `agent` field (schema version 5), and `--agent NAME` on `search`, `list` and `stats` selects global plus that agent's skills. Read `skill-finder-specification/unified-utility-contract.md`, `combined-command-options-proposal.md`, and the relevant module specifications before changing behavior. `--skills-root PATH` selects source discovery only for `build` and `rebuild`. `--index-path PATH` selects the exact database file; no index-file aliases are supported. `--description TEXT` sets index metadata during `build` or `rebuild`; omission preserves an existing value, and an empty value clears it without requiring re-embedding.
 
 ## Build, Test & Development Commands
 
-Run commands from each Cargo project's directory once it exists:
+Run commands from `src/skill-finder` (use `./build.ps1` when the project-local Windows toolchain/runtime is needed):
 
 ```powershell
-cargo build --release       # build an optimized binary
-cargo test                # run that project's tests
-cargo test config::        # run one module's tests
-cargo clippy -- -D warnings # reject lint warnings
+cargo build --release
+cargo test
+cargo test config::
+cargo clippy -- -D warnings
 ```
 
-The planned indexer commands are `rebuild`, `rebuild --all`, `rebuild --rebuild`, `status`, and `validate`. The finder accepts JSON requests on stdin and emits JSON on stdout. These commands cannot run in the current documentation-only checkout.
+`build` incrementally updates the selected index; `rebuild` performs a complete replacement. Do not use `--force` or `--rebuild` action flags. `search` accepts query arguments or JSON on stdin. `list` prints all indexed names by default; `--root-only` filters roots, `--verbose` adds description/type/file, and a wildcard or `--regex` filters names. Search defaults to root-only; `--all` includes nested records. `stats` inspects the selected index.
 
 ## Coding Style & Naming Conventions
 
@@ -23,12 +25,14 @@ Use standard Rust formatting with `cargo fmt` and follow Clippy. Name modules by
 
 ## Testing Guidelines
 
-Use Rust's built-in test framework and write behavior-focused tests before implementation. Give tests readable names and a one-line comment explaining the assertion. Run `cargo test` and Clippy in each affected crate. The plans list component test cases; no coverage percentage is specified.
+Use Rust's built-in test framework and write behavior-focused tests before implementation. Give tests readable names and a one-line comment explaining the assertion. Run `cargo test` and Clippy in the affected crate. The plans list component test cases; no coverage percentage is specified.
 
 ## Configuration & Data Contracts
 
-Both programs read `skill-indexer.toml`; machine-specific overrides belong in the ignored `skill-indexer.local.toml` or `SKILLS_ROOT`. Keep API keys in environment variables. If index JSON fields change, update the data contract and increment `schema_version` in both programs. Write index files atomically so the finder never sees a partial index.
+All operations use one configuration resolver, one installation and one model cache. Executable-adjacent `skill-finder.toml` and optional `skill-finder.local.toml` are merged by setting, with local values winning. `--config` selects one explicit file and does not load an adjacent local overlay. Root and index precedence follow `skill-finder-specification/config-contract.md`; `SKILL_ROOT` selects a source root and its default index, ahead of adjacent configuration, `--skills-root` affects source discovery for `build` and `rebuild`, while search uses file paths stored in the index. The default index is `<skills root>/skill-finder.index.sqlite`; the model cache is `<executable directory>/models`.
+
+Keep API keys in environment variables. Published database interpretation changes require a data-contract update and application schema-version increment. Publish atomically so search never sees a partial index. Search opens the selected database read-only.
 
 ## Commits & Pull Requests
 
-This directory has no Git metadata, so no commit convention can be inferred. Use a short, imperative subject that names the affected component. In pull requests, describe the behavior changed, link the relevant plan or issue, and include the test and Clippy results. Include sample JSON input and output when changing the finder protocol.
+Preserve unrelated worktree changes. Use a short, imperative subject that names the affected component. In pull requests, describe the behavior changed, link the relevant plan or issue, and include the test and Clippy results. Include sample JSON input and output when changing the finder protocol.

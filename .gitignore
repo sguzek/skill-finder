@@ -2,6 +2,7 @@
 /src/*/target/
 /src/*/native/
 /src/**/skill-indexer.local.toml
+/src/**/skill-finder.local.toml
 /.index/
 /app/target/
 /app/shots/

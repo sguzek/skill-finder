@@ -2,18 +2,20 @@
 
 ## Responsibility
 
-Convert a skill document into stable, normalised prose for semantic comparison. The finder applies the same rules to a query string.
+Convert a skill's frontmatter description into stable, normalised prose for semantic comparison. The finder applies the same normalization rules to a query string.
 
 ## Contract version
 
-These rules are `preprocessing_version` **1**. This integer is recorded in the selected index's `embedding_parameters`. Increase it whenever a step is added, removed, or changed so that any input produces different output. The finder accepts only supported preprocessing versions under the [index selection contract](index-selection-contract.md#finder-encoder-settings).
+These rules are `preprocessing_version` **2**. This integer is recorded in the selected index's `embedding_parameters`. Increase it whenever input selection or normalization changes so that any input produces different output. Version-1 document vectors are incompatible with this description-only contract and require a complete rebuild; they must not be reused or relabelled as version 2. The finder accepts only supported preprocessing versions under the [index selection contract](index-selection-contract.md#finder-encoder-settings).
 
 ## Interface
 
 `normalize(input: &str) -> String` applies the twelve steps below to raw text and returns normalised text. Assembly of the embedding text is the caller's job:
 
-- Skill embedding text: take `normalize(name)`, `normalize(description)`, and `normalize(raw SKILL.md content)`, drop any empty part, and join the rest with `". "`. An empty body therefore leaves `"{name}. {description}"` with no trailing separator.
+- Skill embedding text: use only `normalize(description)`, where `description` is the parsed YAML frontmatter value. The configured document prefix is applied afterward under the [provider contract](embedding-provider-contract.md#prepared-input-and-identity). Do not append the skill name, body, headings, examples, paths, other metadata, or synthetic separators. Do not substitute other skill content when the normalized description is empty.
 - Query: the finder passes the raw query to `normalize`. Callers do not pre-process input.
+
+The published `name` remains available for literal-name matching as a separate metadata field. It contributes to semantic input only if its text already occurs within the description itself. Reading the source file for discovery, validation, or digest calculation does not make its other content eligible for semantic encoding.
 
 ## Required behavior
 
@@ -36,4 +38,6 @@ Processing the same input twice must give the same result.
 
 ## Acceptance conditions
 
-Tests distinguish headings from decoration, fence delimiters from enclosed content, URLs from adjacent words, and Markdown link text from its URL. A horizontal rule `---` in the middle of a document is not treated as frontmatter. Repeated processing is stable. An empty body still leaves the skill name and description available for embedding, with no trailing period. Uppercase and mixed-case input produces the same output as the equivalent lowercase input.
+Normalization tests distinguish headings from decoration, fence delimiters from enclosed content, URLs from adjacent words, and Markdown link text from its URL. A horizontal rule `---` in a text value is not treated as frontmatter. Repeated processing is stable. Uppercase and mixed-case input produces the same output as the equivalent lowercase input.
+
+Given the description `Review Rust code` and an empty document prefix, the exact document embedding input is `review rust code`. Changing only the skill name or body while retaining that description produces identical embedding input; changing the description can change it. Empty and nonempty bodies produce the same input for identical descriptions. A nonempty configured prefix is prepended exactly once. Source-file digest changes may still trigger re-embedding under the lifecycle rules, but the semantic input remains description-only. Version-1 vectors are never reused in a version-2 build, even for unchanged source digests.

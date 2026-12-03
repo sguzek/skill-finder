@@ -82,6 +82,6 @@ pub fn missing_model(model: &str, path: &Path) -> String {
 /// Formats a missing API credential without exposing its value.
 pub fn api_key(name: &str) -> String {
     format!(
-        "embedding.provider is \"api\", but the environment variable \"{name}\" is not set. Set it to your API key, or change embedding.provider in skill-indexer.toml."
+        "embedding.provider is \"api\", but the environment variable \"{name}\" is not set. Set it to your API key, or change embedding.provider in skill-finder.toml."
     )
 }

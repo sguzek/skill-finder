@@ -1,112 +1,216 @@
 # skill-finder
 
-`skill-finder` is one Rust utility for building and searching a local skills index. Indexing modules live under `src/skill-finder/src/indexing`; the former `src/skill-indexer` source and artifacts remain as legacy reference during consolidation, not as build, runtime, or deployment dependencies.
+Find the skills an AI agent needs for its current task without loading the whole skills library into its context.
 
-## Build and quick start
+`skill-finder` is a local command-line utility written in Rust. It indexes skill descriptions, searches them by task or name, and returns the paths to the relevant `SKILL.md` files. The consuming agent reads the selected instructions when needed.
 
-Build the single executable on the operating system and CPU where it will run. The active source is `src/skill-finder`; its `Cargo.lock` pins dependency versions. Windows PowerShell:
+## TL;DR
+
+- **Problem:** a growing skills library creates a choice between loading too much guidance into the agent's context and manually maintaining a different skill selection for every project.
+- **Approach:** keep a shared library, search a compact index for the current task, inspect a small shortlist, and load only the instructions that fit. Keep mandatory project rules in the project's own router.
+- **Implemented:** incremental indexing, full rebuilds, semantic search, literal-name priority, filtered skill listing, and index statistics through one executable. Local search works offline after the initial model download and index build.
+- **Asymmetric encoding:** the request asks for a capability; the skill description explains a capability. The same embedding model processes these two roles differently: a retrieval instruction is added to the query, while the description is encoded without that instruction. This helps bridge wording such as “check this Rust change for thread safety” and a skill describing “concurrency and code review.” It is retrieval preparation, not encryption or two separate reasoning models.
+- **Why this choice:** finding a useful procedure is a request-to-description retrieval problem, rather than finding two sentences that say the same thing. Descriptions can be encoded once; each task needs only a query encoding and comparison against the index. The small local encoder offers a practical quality/resource tradeoff.
+- **Limit:** relevance is neither trust nor permission. Retrieval can miss a skill, return a distractor, or surface malicious instructions. It reduces unnecessary context exposure; it does not make loaded content safe or guarantee better agent decisions.
+
+## The problem: context poisoning and manual skill management
+
+A skill is reusable guidance: a workflow, a procedure, or instructions for using tools. As a library grows, making all of that guidance visible at once can work against the current task. Unrelated procedures compete with project rules, overlapping skills offer conflicting approaches, and repeated instructions consume context that could hold the actual requirements or evidence.
+
+Here, **context poisoning** includes accidental contamination by irrelevant, stale, or conflicting guidance. Deliberately malicious instructions are a separate, more serious case. A larger context window does not remove the need to choose useful context. Anthropic's [context engineering discussion](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents) describes the same pressure to retrieve relevant information when needed and keep the working context focused.
+
+Manually selecting skills per project limits this exposure, but creates ongoing work:
+
+- Copy, link, register, or remove skills when starting or changing a project.
+- Remember which capabilities exist and which names expose them.
+- Keep selections current as skills are added, renamed, or improved.
+- Avoid divergent copies and selections that outlive the task that justified them.
+- Anticipate every skill a project may need, even when its next task changes subject.
+
+A project can move from implementation to debugging, documentation, or release work in one session. A fixed selection either omits useful capabilities or accumulates skills “just in case.”
+
+## Proposed solution: retrieve guidance when it is needed
+
+Keep reusable skills in a shared library. Give the agent a small discovery workflow and let it search for the current task before reading a suitable skill's full instructions.
+
+```mermaid
+flowchart LR
+    A[Current task] --> B[Search skill descriptions]
+    B --> C[Inspect a small shortlist]
+    C --> D[Read selected SKILL.md]
+    D --> E[Apply within project rules and permissions]
+```
+
+This moves optional skill selection from project setup to the point of use. Project instructions still define mandatory workflows, constraints, and permissions. A known, explicitly requested skill can be loaded directly; search fills the discovery gap when the right workflow is unclear.
+
+The executable supplies candidates. The agent remains responsible for judging fit, reading the selected file, resolving applicable instructions, and carrying out the task. The supplied [bootstrap skill](skills/skill-finder/SKILL.md) explains that workflow.
+
+Installing the finder does not remove skill catalogs that a host already injects into its prompts. To reduce that initial context, the host's registration or routing setup must also use selective discovery. A project-specific allowlist remains useful where policy requires a restricted skill set.
+
+## What is implemented
+
+One executable provides six commands:
+
+| Command | Behavior |
+| --- | --- |
+| `build` | Create or incrementally refresh an index; reuse unchanged compatible records, process changed skills, and remove deleted or excluded records. |
+| `rebuild` | Recompute the complete index. A failed rebuild preserves the previous usable index. |
+| `search` | Return relevant indexed names, descriptions, file paths, and similarity scores as JSON. |
+| `list` | Print indexed skill names, optionally filtered by scope, wildcard, or regular expression. |
+| `stats` | Show index description, skill count, build time, warnings, and diagnostic location. |
+| `migrate` | Move an agent's own skills (for example from `~/.claude/skills`) into the skills root and install the bootstrap skill in their place. Identical copies in several agents are stored once; copies that differ are kept per agent in `.claude`, `.codex` and similar folders of the root. Shown as a checklist, or selected with `--regex`; `--dry-run` previews every file movement and index action as staged text, and `--dry-run-json-report` gives the same plan as JSON for tools. Defined in the [migrate contract](skill-finder-specification/migrate-contract.md). |
+
+Indexing discovers and validates `SKILL.md` files. Only the normalized frontmatter **description** is used for semantic encoding; the name is stored separately for literal matching, and the full instruction body is read later by the agent. A complete skill name in a query gets priority over semantic matches. Other candidates are ranked by cosine similarity, with stable name/path ordering for ties.
+
+Search reads an existing index without rebuilding it or changing its contents. It defaults to root-level skills; `--all` includes nested skills. Listing defaults to all indexed names; `--verbose` adds description, root/nested type, and file columns. Both operations use stored records, so source changes become searchable only after indexing.
+
+The default local workflow uses a fixed BGE-small English embedding model. The agent's reasoning model can be different: it receives ordinary text and paths, not vectors it must interpret.
+
+The current implementation searches **one selected index per invocation**. Multiple catalogues and automatic catalogue selection are described in a [separate proposal](skill-finder-specification/catalogue-search-proposal.md); they are not implemented capabilities. Automatic installation of returned skills, trust verification, and permission enforcement are outside the finder.
+
+## Why asymmetric encoding?
+
+A request and a skill description have different jobs. A request expresses what needs to happen; a description explains when a procedure is useful. They can be relevant to each other without sharing a name or wording.
+
+For example:
+
+| Role | Example text |
+| --- | --- |
+| Request | “Review this Rust change for concurrency bugs.” |
+| Skill description | “Review code for thread safety, synchronization errors, and unsafe shared state.” |
+
+A name lookup can miss this relationship. Semantic retrieval compares representations of meaning, while asymmetric preparation tells the encoder which text is the search request and which text is the candidate passage.
+
+For the implemented local model, the preparation is:
+
+```text
+Query input:
+Represent this sentence for searching relevant passages: <task text>
+
+Document input:
+<normalized skill description>
+```
+
+Both inputs go through the **same model** into a compatible vector space. The asymmetry is in their roles and input preparation. The query instruction follows the model authors' [guidance for query-to-passage retrieval](https://huggingface.co/BAAI/bge-small-en-v1.5). Skill descriptions are encoded during indexing; a new task is encoded at search time and compared with those saved vectors.
+
+This approach was chosen to support task-oriented discovery without requiring users to remember skill names or reproduce a description's exact vocabulary. Keeping semantic input to descriptions also avoids embedding entire procedural documents full of examples and incidental text. The tradeoff is that a capability absent from the description may be invisible to search.
+
+The [project benchmark](skill-finder-specification/encoder-benchmark-information.md) provides a limited basis for the small model choice. BGE-small placed a labelled useful skill first for 22 of 24 development requests, compared with 21 for the MiniLM baseline. Larger models sometimes ranked better but took more processing time in that experiment. These results came from 153 frozen skill records and assistant-authored relevance labels; they are not an independent evaluation, an end-to-end CLI latency claim, or evidence that the query instruction itself caused the improvement. No controlled comparison here establishes that asymmetric encoding prevents context poisoning.
+
+## Quick start
+
+See [INSTALL.md](INSTALL.md) for prerequisites, runtime libraries, placement scripts, and manual installation. Build the executable for the operating system and CPU where it will run.
+
+Windows PowerShell:
 
 ```powershell
-Push-Location .\src\skill-finder
-./build.ps1 build --release
-Pop-Location
+./src/skill-finder/build.ps1 build --release --locked
 
 $finder = '.\src\skill-finder\target\release\skill-finder.exe'
 $env:SKILL_ROOT = 'D:\path\to\skills-library'
-& $finder rebuild --summary
-& $finder search 'code review' --top-n 5
+& $finder build --discovery-depth 0 --summary
+& $finder search 'review Rust code for concurrency bugs' --top-n 3
+& $finder list '[AB]*' --root-only
 & $finder stats
 ```
 
-Linux and macOS (with Rust and native C/C++ build tools installed):
+Linux or macOS:
 
 ```sh
 sh src/skill-finder/build.sh build --release --locked
-# Equivalent: cd src/skill-finder && cargo build --release --locked
-src/skill-finder/target/release/skill-finder --help
-sh install.sh --install-root "$HOME/.local/opt/skill-finder" --skills-root "$HOME/skills"
+
+finder='./src/skill-finder/target/release/skill-finder'
+export SKILL_ROOT='/path/to/skills-library'
+"$finder" build --discovery-depth 0 --summary
+"$finder" search 'review Rust code for concurrency bugs' --top-n 3
+"$finder" list '[AB]*' --root-only
+"$finder" stats
 ```
 
-The output is `skill-finder.exe` on Windows and `skill-finder` on Linux/macOS. The checked-in binary at `dist/windows-x86_64/skill-finder.exe` is the Windows x64 GNU build; Linux/macOS users generate their own native binary. The locked ONNX dependency supplies Linux GNU x64/ARM64 and Apple Silicon archives; Intel macOS requires a compatible locally supplied ONNX Runtime because that dependency has no Intel macOS download. See [installation and runtime instructions](INSTALL.md) for prerequisites, Windows DLLs, installer options and platform verification limits.
+The first local build downloads the model files. Keep the installation's `models` folder beside the executable. The Windows distribution executable needs the runtime DLLs described in the installation guide. Native Linux/macOS builds have not yet been verified in this project's Windows validation environment; the installation guide records the current platform limitations.
 
-Windows installation uses `./install.ps1 -InstallRoot PATH -SkillsRoot PATH`. Both installers preserve existing configuration unless explicitly replaced, back up replaced files, and leave indexes/model caches intact. The bootstrap defaults to `<installation>/skills/skill-finder`; register that directory with the consuming agent. Initial indexing remains an explicit `build --summary` step.
+Register the [bootstrap skill](skills/skill-finder/SKILL.md) with the consuming agent and ensure it can run the executable and read the returned file paths. Review the shortlist before loading instructions; loading every result would recreate the context problem.
 
-`build` incrementally creates or refreshes the index, reusing unchanged compatible vectors. `rebuild` recomputes all valid skills and atomically replaces the selected index. A failed rebuild preserves the previous usable index. `search` reads the existing index and never downloads a model or rebuilds it. `stats` reports index counts, build time, encoder, description and diagnostics. `list-model` lists completed models in the one installation cache without network access or inference.
+## Everyday use
 
-The default database is `<skills root>/skill-finder.index.sqlite`; the default skills root is the executable directory unless configuration or `SKILL_ROOT` selects one. An implicit read may use the previous `<skills root>/skill-index.sqlite` if the new default is absent; an explicit `--index-path` never falls back. A read-only skills library needs a separately writable database, selected with `--index-path PATH` or `index.path`:
+```sh
+# Find a skill by task, including nested skills.
+skill-finder search 'write branching interactive fiction' --all
 
-```powershell
-& $finder rebuild --index-path 'D:\path\to\writable-index\skill-finder.index.sqlite' --summary
-& $finder search --index-path 'D:\path\to\writable-index\skill-finder.index.sqlite' 'code review'
+# Inspect all indexed names and their locations.
+skill-finder list --all --verbose
+
+# Exclude names starting with the prefix al; matching ignores case.
+skill-finder list --root-only --regex '^(?!al).*'
+
+# Recompute the index after a change that requires a full refresh.
+skill-finder rebuild --summary
+
+# Inspect command help, formatted for a 70-column terminal.
+skill-finder search --help
 ```
 
-## Commands and input
+Quote multiword queries and patterns. A positional wildcard matches whole skill names; `--regex` supports lookahead, lookbehind, and backreferences. Without `--verbose`, list output contains names only. Wildcards and regular expressions filter names, not descriptions or file contents.
 
-The supported commands are `build`, `rebuild`, `search`, `stats`, and `list-model`. Commands require their full names. `rebuild` is already the full rebuild operation; there are no `--force` or `--rebuild` action flags.
+Search accepts JSON input for agents:
 
-When no command and no option are supplied, the utility selects search: `skill-finder "python code review"` searches one quoted phrase, while bare words are separate queries. With redirected stdin and no arguments, it reads one JSON request object or nonempty array. Options require an explicit command, so use `skill-finder search --top-n 5 "python code review"` or `skill-finder search --index-path PATH` when using selectors with JSON stdin. Search emits one JSON line with `results` or an `error` field. The `file` field is the absolute path to a `SKILL.md`.
-
-Examples:
-
-```powershell
-# One positional query; each argument in a batch is a separate query.
-& $finder search 'Rust testing' 'review Rust code' --top-n 3
-
-# JSON stdin supports per-query settings and is emitted as one JSON response.
-'[{"query":"rust-testing","top_n":1},{"query":"review Rust code","top_n":3}]' | & $finder search
-
-# Help is local and exits without loading configuration, reading stdin, or initializing a provider.
-& $finder -h
-& $finder search -h
+```sh
+printf '%s\n' '{"query":"review Rust code","top_n":3}' | skill-finder search
 ```
 
-`--top-n N` accepts 1–100 results per query; the default is `[output].max_results_default`, normally 5. `--debug` adds query-token and match diagnostics without changing ranking, including the selected index's top-level `index-description`. `--summary` applies to `build` and `rebuild`. Build and rebuild also accept `--description TEXT`, `--discovery-depth N`, and repeatable `--exclude-path GLOB`. `--discovery-depth 0` means unlimited. `--skill-root PATH` (alias `--skills-root`) overrides source discovery for `build` and `rebuild` only; use configuration or `SKILL_ROOT` to choose the global source root.
+Successful responses contain `results`, whose entries include `name`, `description`, `file`, and `score`. Handled request failures contain `error`; callers should check that field even when the process exits successfully. Read the returned `file` to obtain the actual skill instructions.
 
-The default description for a new index is `Global repository of all skills installed at <actual indexed source root>`. Supply `--description TEXT` to set or replace it; `--description ''` clears it. When omitted for an existing index, its current description is preserved, including on `rebuild`. A description-only change does not re-embed skills. `stats` reports the index description.
+`--top-n` accepts 1–100 results per query; the default is 5 unless configured otherwise. `--debug` adds query and match diagnostics. Each quoted positional query is searched separately; a JSON array can supply per-query settings. Batch results are merged by file, so the combined result count can exceed one query's limit.
 
-`--index-path PATH` selects one exact SQLite database file for build, rebuild, search and stats. It also accepts `--skill-index`, `--index`, `--output`, and `--out` aliases and equals forms such as `--index-path=PATH`. A selected missing or invalid database fails without falling back. Relative command-line paths resolve from the current directory.
+Without a command or options, query text selects search. With options, use an explicit command. Commands and long options accept unique prefixes: `b`, `r`, `se`, `l`, `st`, and `m` select the six commands; `s` is ambiguous. Use full names in scripts.
 
-## Configuration and storage
+## Configuration and project scope
 
-All commands use one resolver and one installation. By default, the executable directory supplies `skill-finder.toml` and optional `skill-finder.local.toml`; the local file overrides matching settings in the main file. `--config PATH` selects one explicit configuration file and does not load a local overlay beside that path. Keep secrets in environment variables, not TOML or command arguments.
+By default, the executable reads adjacent `skill-finder.toml` and optional `skill-finder.local.toml`; local values override matching main-file settings. `--config PATH` selects an explicit file without loading a local overlay beside that path. Keep credentials in environment variables.
 
-For example, an adjacent configuration can select a library and a writable index location:
+A project can point at a shared library and its own index:
 
 ```toml
 [skills]
-root = 'D:/path/to/skills-library'
+root = '/path/to/shared-skills'
+discovery_depth = 0
 
 [index]
-path = '../index/skill-finder.index.sqlite'
+path = './project-skills.sqlite'
 ```
 
-Relative `index.path` values resolve from the file that supplies them. Root selection follows explicit `--config` settings, `SKILL_ROOT`, adjacent main/local configuration, then the executable directory. Index selection uses CLI `--index-path` first; otherwise it uses the first applicable explicit-config index/root, `SKILL_ROOT` default, adjacent index/root, or executable-directory default. A higher-priority root supplies its default index before a lower-priority explicit index. `--index-path` selects a database file without changing the source root. `SKILL_ROOT` selects the skills root and its default database, but does not move the model cache. The model cache and its `.lock` acquisition lock are shared by every command at `<executable directory>/models`.
+Use configured exclusions or build-time `--exclude-path GLOB` to narrow an index's source selection. An index is a retrieval collection, not an authorization boundary.
 
-New indexes use one self-contained SQLite database with descriptions, vectors, metadata and full-text search data. The finder opens it read-only. Per-index diagnostics and locks live in a sibling `<index-file>.state/` directory. A version-1 JSON index uses a different preprocessing contract: keep it intact and build SQLite to a distinct destination during migration.
+- `--index-path PATH` selects the exact index for any command. Reads fail if that explicit selection is missing or invalid.
+- `--skills-root PATH` changes source discovery for `build` and `rebuild` only; it does not move the selected index.
+- `SKILL_ROOT` selects a library and its default `<skills root>/skill-finder.index.sqlite`. More precise configuration and CLI selections follow the [configuration contract](skill-finder-specification/config-contract.md).
+- Relative command-line paths use the current working directory; relative `index.path` settings use the configuration file's directory.
+- `--description TEXT` sets the index's scope note. Omission preserves an existing note; `--description=` clears it.
 
-## Search and embedding providers
+A read-only library can use a separate writable index. Search returns the absolute skill paths recorded at indexing time; moving a library requires refreshing those records.
 
-Search ranks dense embeddings by cosine similarity, with complete skill-name matches taking priority. Describe the intended task with useful context; use a phrase or a sentence or two as appropriate. Only normalized frontmatter descriptions are embedded, rather than skill bodies.
+## Potential weaknesses
 
-Local builds use the application-owned BGE-small-en-v1.5 encoder (`BAAI/bge-small-en-v1.5`), with the quantized `Qdrant/bge-small-en-v1.5-onnx-Q` export and 384-element vectors. Documents have no prefix; queries use `Represent this sentence for searching relevant passages: `, including the trailing space. The model is acquired on first indexing and reused offline from the shared installation cache. Use `list-model` to inspect completed cached models without downloading or initializing them:
+| Weakness | Consequence and practical response |
+| --- | --- |
+| Retrieval is not a trust check | A relevant skill can contain malicious or inappropriate instructions. Review sources, preserve the host's instruction hierarchy, and enforce tool permissions outside the finder. Descriptions can also be manipulated to attract retrieval. |
+| Description quality limits recall | Missing, vague, outdated, or truncated descriptions can hide useful capabilities. Write clear descriptions and check known tasks against the index; use `list` or literal names when appropriate. Full skill bodies are not searched semantically. |
+| Similarity is not suitability | Related wording can surface the wrong domain, and the finder can return nearest candidates even when none is useful. Scores are not confidence probabilities or approval signals. Inspect descriptions and instructions and accept that no candidate may fit. |
+| English and domain bias | The default encoder is English-focused. Other languages, specialist terminology, and ambiguous requests can rank poorly. Supply task context and evaluate representative requests from the actual library. |
+| Small evaluation set | Development results can overstate general quality. Maintain independently reviewed examples, including distractors and tasks for which no skill should be chosen. The benchmark does not measure agent outcomes or poisoning resistance. |
+| Fixed result and scope choices | A low result limit can omit the useful skill; a large one can reintroduce context clutter. Root-only search hides nested skills unless `--all` is used. Load selected instructions rather than every match. |
+| Stale or inaccessible records | Added skills need indexing; moved files can leave unusable paths. Refresh the index after library changes and ensure the host can read the returned paths. |
+| Host integration is still required | The finder cannot unload catalogs or instructions already injected by an agent host, nor force the agent to use discovery. Configure the host's routing deliberately. |
+| Local runtime and packaging costs | Model download, storage, startup, and native runtime libraries add installation work. Each target platform needs a working native distribution; an offline search depends on already available model files. |
 
-```powershell
-& $finder list-model
-& $finder build --description 'Team approved skills for Rust development'
-```
+Asymmetric encoding addresses the relevance gap between a task and a capability description. Selective loading addresses unnecessary context exposure. Trust, project policy, and permission checks remain responsibilities of the surrounding agent workflow.
 
-Local builds reject incompatible configured models, dimensions, query/document prefixes or nonempty role parameters before model lookup or publication. Remove the reported override to use the application defaults; explicit values equal to those defaults remain accepted. Search uses the exact encoder identity and query preparation stored in the selected index, including older non-default indexes.
+## Further reading
 
-Existing Ollama, OpenAI-compatible API and batch CLI provider configurations remain supported compatibility interfaces. Configure endpoints and the *name* of an API-key environment variable in `skill-finder.toml`; store the key itself in that environment variable. API mode sends skill text to the configured endpoint. See [the provider contract](skill-finder-specification/embedding-provider-contract.md) and [the example configuration](src/skill-finder/skill-finder.example.toml).
-
-For a host that supplies query embeddings, configure finder provider `external` and use the JSON protocol: send `{"tool":"skill_prepare_query","query":"code review"}`, encode the returned input using the returned model and parameters, then send `skill_search` with the original query, vector, and unchanged `embedding_parameters` identity. Re-prepare when the selected index changes. The host owns its embedding function, API client and credentials; the finder does not ask a reasoning LLM to create vectors. Function definitions are in [interfaces/skill-functions.json](interfaces/skill-functions.json).
-
-An in-process Rust host can use `skill_finder::session::search_with_embedding`; see the [session API](src/skill-finder/src/session.rs).
-
-## Manual installation
-
-Build natively, then use the matching installation script above or copy the executable and required runtime files directly into the application directory. Put `skill-finder.toml` there when configuration is needed. The cache and its `.lock` acquisition lock remain under `<executable directory>/models`. A skills library can be read-only when the index is directed to a writable location. Follow [INSTALL.md](INSTALL.md) for complete platform instructions, manual steps and first-index verification. The placement scripts are noninteractive; no hosted release download is provided.
-
-## Benchmarking
-
-The standalone [encoder benchmark](benchmarks/README.md) compares retrieval encoders against a frozen skill set. It reports ranking quality, repeated query timings, encoding time and effective truncation. It does not change production search.
+- [Installation and platform support](INSTALL.md)
+- [Agent bootstrap instructions](skills/skill-finder/SKILL.md)
+- [Configuration contract](skill-finder-specification/config-contract.md)
+- [Search behavior](skill-finder-specification/skill-finder-search.md)
+- [Encoder benchmark and its limitations](skill-finder-specification/encoder-benchmark-information.md)
+- [Benchmark tooling](benchmarks/README.md)
+- [Advanced provider integrations](skill-finder-specification/embedding-provider-contract.md)

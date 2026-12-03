@@ -132,8 +132,8 @@ impl Config {
         overrides: &Overrides,
     ) -> Result<Self, String> {
         let binary_dir = binary.parent().ok_or_else(|| "Cannot determine the configuration folder from the binary path. Check the executable path and run the indexer again.".to_string())?;
-        let main_path = binary_dir.join("skill-indexer.toml");
-        let local_path = binary_dir.join("skill-indexer.local.toml");
+        let main_path = binary_dir.join("skill-finder.toml");
+        let local_path = binary_dir.join("skill-finder.local.toml");
         let mut merged = toml::Value::Table(toml::map::Map::new());
         for path in [&main_path, &local_path] {
             if path.exists() {
@@ -151,7 +151,7 @@ impl Config {
             }
         }
         validate_file_value(&merged)?;
-        let mut file: FileConfig = merged.try_into().map_err(|_| "The configuration contains an invalid setting or value. Check the skills and embedding settings in skill-indexer.toml and skill-indexer.local.toml.".to_string())?;
+        let mut file: FileConfig = merged.try_into().map_err(|_| "The configuration contains an invalid setting or value. Check the skills and embedding settings in skill-finder.toml and skill-finder.local.toml.".to_string())?;
         let mut inferred_root = false;
         if let Some(root) = env_root.filter(|root| !root.is_empty()) {
             file.skills.root = root.to_string();
@@ -160,7 +160,7 @@ impl Config {
             file.skills.root = root.to_string_lossy().into_owned();
         }
         if file.skills.root.is_empty() {
-            let inferred = binary_dir.parent().ok_or_else(|| "Cannot infer the skills folder from the binary location. Set skills.root in skill-indexer.toml or set SKILLS_ROOT.".to_string())?;
+            let inferred = binary_dir.parent().ok_or_else(|| "Cannot infer the skills folder from the binary location. Set skills.root in skill-finder.toml or set SKILLS_ROOT.".to_string())?;
             file.skills.root = inferred.to_string_lossy().into_owned();
             inferred_root = true;
         }
@@ -264,7 +264,7 @@ fn validate_root(root: &Path, inferred: bool) -> Result<(), String> {
     }
     if !root.is_dir() {
         let action = if inferred {
-            "Set skills.root in skill-indexer.toml or set the SKILLS_ROOT environment variable."
+            "Set skills.root in skill-finder.toml or set the SKILLS_ROOT environment variable."
         } else {
             "Check the configured path and ensure it is an accessible folder."
         };
@@ -313,7 +313,7 @@ fn validate_provider(config: &FileEmbedding) -> Result<(), String> {
         "ollama" if config.ollama_model.as_deref().is_some_and(|model| !model.trim().is_empty()) => Ok(()),
         "ollama" => Err("embedding.ollama_model is required for provider ollama. Set it to an available Ollama model name.".into()),
         "cli" if config.options.cli_program.as_deref().is_some_and(|value| !value.trim().is_empty()) => Ok(()),
-        "cli" => Err("embedding.cli_program is required for provider cli. Set it to an embedding adapter executable in skill-indexer.toml.".into()),
+        "cli" => Err("embedding.cli_program is required for provider cli. Set it to an embedding adapter executable in skill-finder.toml.".into()),
         "api" if config.api_url.as_deref().is_none_or(|url| url.trim().is_empty()) => Err("embedding.api_url is required for provider api. Set it to the embedding endpoint URL.".into()),
         "api" if config.api_key_env.as_deref().is_none_or(|name| name.trim().is_empty()) => Err("embedding.api_key_env is required for provider api. Set it to the environment variable name containing the API key.".into()),
         "api" => Ok(()),
@@ -334,7 +334,7 @@ fn normalize_model(value: &str) -> String {
 
 fn validate_file_value(value: &toml::Value) -> Result<(), String> {
     let Some(table) = value.as_table() else {
-        return Err("The configuration root must be a TOML table. Correct skill-indexer.toml or skill-indexer.local.toml.".into());
+        return Err("The configuration root must be a TOML table. Correct skill-finder.toml or skill-finder.local.toml.".into());
     };
     for (section_name, string_fields, list_fields) in [
         (
@@ -360,14 +360,14 @@ fn validate_file_value(value: &toml::Value) -> Result<(), String> {
         };
         let Some(section) = section.as_table() else {
             return Err(format!(
-                "{} must be a table. Correct that section in skill-indexer.toml or skill-indexer.local.toml.",
+                "{} must be a table. Correct that section in skill-finder.toml or skill-finder.local.toml.",
                 section_name
             ));
         };
         for name in string_fields {
             if section.get(*name).is_some_and(|field| !field.is_str()) {
                 return Err(format!(
-                    "{}.{} must be a string. Correct that setting in skill-indexer.toml or skill-indexer.local.toml.",
+                    "{}.{} must be a string. Correct that setting in skill-finder.toml or skill-finder.local.toml.",
                     section_name, name
                 ));
             }
@@ -379,7 +379,7 @@ fn validate_file_value(value: &toml::Value) -> Result<(), String> {
                     .is_some_and(|items| items.iter().all(toml::Value::is_str))
             }) {
                 return Err(format!(
-                    "{}.{} must be an array of strings. Correct that setting in skill-indexer.toml or skill-indexer.local.toml.",
+                    "{}.{} must be an array of strings. Correct that setting in skill-finder.toml or skill-finder.local.toml.",
                     section_name, name
                 ));
             }
@@ -493,7 +493,7 @@ impl EmbeddingOptions {
             || !(1..=256).contains(&self.batch_size)
             || self.cli_timeout_seconds == 0
         {
-            return Err("Embedding dimensions, batch_size, or cli_timeout_seconds are invalid. Use positive dimensions, batch_size from 1 to 256, and a positive timeout in skill-indexer.toml.".into());
+            return Err("Embedding dimensions, batch_size, or cli_timeout_seconds are invalid. Use positive dimensions, batch_size from 1 to 256, and a positive timeout in skill-finder.toml.".into());
         }
         for parameters in [&self.document_parameters, &self.query_parameters] {
             if parameters.keys().any(|key| {

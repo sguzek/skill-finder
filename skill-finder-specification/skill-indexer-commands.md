@@ -1,72 +1,34 @@
-# Indexer command module
+# Indexing and inspection commands
+
+The [combined command contract](combined-command-options-proposal.md) defines command and option syntax for the single `skill-finder` utility.
 
 ## Responsibility
 
-Expose indexing and inspection to a person or scheduler through noninteractive commands.
+Expose indexing and inspection through noninteractive commands. The separate `migrate` command, which can prompt on a terminal, is defined by the [migrate contract](migrate-contract.md).
 
 ## Required behavior
 
-`rebuild`, `status`, and `validate` accept `--output PATH` under the [index selection contract](index-selection-contract.md#selecting-paths). Selection applies to publication, existing-index inspection, locking, and diagnostic paths without changing discovery or model-cache roots.
+`build`, `rebuild` and `stats` accept the common configuration and index selectors under the [selection contract](index-selection-contract.md#selecting-paths). Source discovery overrides apply only to `build` and `rebuild`; publication selection and the model cache remain independent of that override.
 
-- `rebuild` refreshes the discovery scope specified by the [shared configuration contract](config-contract.md), applying its scan and recomputation flags. Its first console line is `using: {model}`, even without `--summary`. It identifies the requested model name or file path when `--model` is supplied, otherwise the configured effective model. Resolution messages subsequently identify the actual canonical model when different. This line precedes inferred-root, model-resolution, discovery, and embedding messages. Argument/configuration errors before a model can be selected, help, and model listing are exempt. All output goes to standard output as plain text. After any model-resolution progress, phase lines are `Discovery: {n} skills found`, then `Embedding: {n}/{total} skills`, then after publication `Done: {indexed} indexed, {broken} broken, {nested} nested, {duplicate} duplicate`. On failure it prints `Failed: ` followed by an error message that follows the "Error messages" rule in the [common coding standards](common-coding-standards.md). A completed build with nonfatal skill warnings exits successfully; a failure preventing a complete publication exits unsuccessfully.
-- `validate` discovers candidates and reports without changing published index files. It prints one line per finding: `VALID {path}`, `BROKEN {path}: {codes}`, `NESTED {path}`, or `DUPLICATE {path} (shadows {canonical_path})`, followed by a summary line. It exits 0 when no skill is broken and 1 when at least one skill is broken or a fatal operational error occurs. It accepts the contract's scan flags and records the same timestamped warnings as an indexing run.
-- `status` prints one `key: value` pair per line: `skills:`, `built:` (RFC3339 UTC), `age:` (for example `3 hours ago`), `provider:`, `model:`, `warnings:`, and `log:` (absolute path). When no index exists it prints `status: no index found at {path}. Build one by running: skill-indexer rebuild`. When the schema is incompatible it prints `status: the index at {path} uses schema version {N}, but this indexer writes version {expected}. Run: skill-indexer rebuild`.
-- Never prompt for input. Record diagnostic failures with paths where available, without exposing secrets.
+Print `index file: {filename}` and `index location: {absolute parent-directory path}` for the selected index. Indexing prints these after its initial `using: {model}` line and before discovery; no summary/debug flag is needed. Help, `list` omit these lines.
 
-## Model selection and listing
+- `build` incrementally refreshes changed/new skills, reuses compatible unchanged vectors and removes deleted/excluded records. `rebuild` recomputes all valid discovered skills without another force flag. Both start with `using: {model}`, identifying the effective encoder. This line precedes inferred-root, resolution, discovery and embedding output; configuration/argument errors, help and listing are exempt. After any resolution progress, phase lines are `Discovery: {n} skills found`, `Embedding: {n}/{total} skills`, and `Done: {indexed} indexed, {broken} broken, {nested} nested, {duplicate} duplicate`, followed by `Scopes: global {n}, {agent} {n}, ...` when any agent-scope skill was indexed. Failures print `Failed: ` and an actionable message. All output is plain text on stdout. Nonfatal skill warnings do not make a completed publication fail.
+- Source validation, broken-skill reporting and timestamped warnings follow the discovery and lifecycle contracts. There is no separate public `validate` command.
+- `stats` reports `skills:` (total), then one `scope {global|name}:` count line per scope that holds records, `description:`, `built:` (RFC3339 UTC), `age:`, `provider:`, `model:`, `warnings:` and `log:` (absolute path), one key/value pair per line. Use `(not set)` when an older index has no saved description; an explicit empty description remains empty. Escape CR/LF characters within the displayed description as `\r`/`\n` so its value remains one line. A missing index reports its selected path and a `skill-finder build` remedy. Corrupt/incompatible indexes return the applicable actionable error and are never repaired implicitly.
+- `build`, `rebuild` and `stats` never prompt. Preserve secrets and the prior usable index on failure. `stats` does not initialize an encoder or acquire a model.
+- `--description` persistence, defaults, replacement and clearing follow the [index description contract](combined-command-options-proposal.md#index-description). Description changes are published atomically with the database and do not affect vector identity.
 
-`rebuild --model SELECTOR` follows the [explicit model selection contract](skill-indexer-embedding.md#explicit-model-selection). It applies only to that invocation and does not rewrite configuration files. Each resolution step and its outcome is written to the console without requiring `--summary` or debug mode: path/cache lookup, found/missing result, Hugging Face lookup when needed, download start/progress/completion, artifact validation, compatibility decision, and model activation. A cache hit explicitly reports that downloading is skipped. Errors identify the failed step and its remedy; no unsuccessful selection silently falls back to another model or provider.
+## Model acquisition
 
-`skill-indexer --model '?'` is a read-only listing operation and does not require a subcommand. `skill-indexer rebuild --model '?'` remains an equivalent supported form. Unique prefixes such as `--mod '?'` work in either form, and `--skills-root PATH` may precede or follow the model option in standalone form. Other standalone model selectors produce an argument error directing the caller to `rebuild --model SELECTOR`; they must not implicitly trigger indexing or acquisition. Explicit `status` and `validate` commands continue to reject `--model`.
+Local builds follow the [application-owned encoder contract](skill-indexer-embedding.md#application-owned-local-encoder). Missing default artifacts are acquired during indexing; completed artifacts are reused. There is no public model-listing or model-selection command.
 
-Listing reports completed downloaded/imported models in deterministic name/path order. Its first line is `model location: {absolute models-directory path}`. Print that shared location once; omit repetitive per-model paths. Each model appears as its canonical name followed by a colon, with the six fields below indented underneath it. Incomplete `.partial` entries are excluded. An absent or empty models directory prints the location line followed by `No downloaded models` and exits successfully.
+Build summaries and stats use a managed bundle's readable model name when available, falling back to its stored identity. Existing completed cache layouts remain readable offline by their published identities.
 
-For a Hugging Face download, the displayed model name is its original `owner/model` repository identifier rather than an internal `hf-...-revision` key. Use that readable name in listing blocks, selection/activation progress, summary `Mode`, and status output. Internal immutable identities remain available for compatibility checks and accepted as legacy selectors. If cached revisions/exports share a readable name, add a revision or export discriminator only where needed to distinguish them and ensure the displayed selector can identify the intended cache entry. If no trustworthy readable name is available, retain the stored identity rather than inventing one.
-
-| Field | Required meaning |
-| --- | --- |
-| `size` | Primary ONNX artifact plus declared external weight/initializer files, counted once each. Exclude tokenizer/configuration files, cache metadata, and duplicate blob/snapshot copies. Use decimal MB (1 MB = 1,000,000 bytes), two decimal places and an `MB` suffix. |
-| `number of parameters` | Sum of scalar elements in distinct stored dense ONNX initializer tensors, computed from tensor shapes without materializing tensor values. Label the number `(stored ONNX initializer values)` because it may include constants and quantization data and is not a guaranteed original trainable-parameter count. |
-| `precision` | Stored tensor element types obtained from ONNX initializers, identifying mixed types when present. Do not infer the quantized export's precision solely from an original model's `torch_dtype` setting. |
-| `output dimensions` | Embedding-vector dimension from trusted registry metadata or an unambiguous relevant static ONNX output shape. |
-| `maximum tokens` | Positive token limit available in model/tokenizer metadata, labelled `(metadata)`. Ignore unbounded/sentinel values; this field does not claim a measured runtime capacity. |
-| `pooling` | Configured registry or managed-bundle pooling method, such as `cls` or `mean`. |
-
-Print all six fields for every model. Use `unknown` when a value cannot be established reliably; do not invent estimates. Unsupported sparse parameter representations, malformed metadata, or count overflow must not produce a misleading parameter count. A model whose optional inspection metadata is unavailable can still be listed if its existing completed-cache checks pass.
-
-An illustrative block is:
-
-```text
-model location: D:/skills/.index/models
-example/encoder:
-  size: 2.50 MB
-  number of parameters: 600000 (stored ONNX initializer values)
-  precision: mixed (float32, int8)
-  output dimensions: 384
-  maximum tokens: 512 (metadata)
-  pooling: cls
-```
-
-Listing reads local cached artifacts and metadata without initializing an encoder, executing inference, contacting a provider, acquiring the rebuild lock, or changing model/index files. It does not require `--rebuild` or API credentials. `--summary` does not turn listing into a rebuild.
-
-For example, `skill-indexer rebuild --model BAAI/bge-small-en-v1.5 --rebuild` explicitly selects a named local model, and `skill-indexer rebuild --model './model.onnx' --rebuild` selects a local file. Unique option prefixes also apply to `--model`; selector values remain literal, including `?`.
-
-### Model selection acceptance conditions
-
-- A normal rebuild without `--summary` starts with `using: {model}` before any inferred-root or model-resolution message.
-- Selecting a different model without `--rebuild` fails before importing/downloading model artifacts or replacing the index and directs the caller to add `--rebuild`. A missing index cannot establish a model match and also requires `--rebuild` for explicit selection.
-- Selecting the same resolved model as the existing index without `--rebuild` is accepted; ordinary incremental reuse remains available. Supplying `--rebuild` always recomputes all valid skills.
-- A named completed cached model is loaded without network access. A missing named model is checked on Hugging Face, downloaded locally if found and compatible, validated, activated, and used to rebuild; console output shows every step.
-- A missing explicit file path fails with that path and a remedy, without treating the path as a Hugging Face search. A readable but unsupported or incomplete model bundle fails validation without replacing the previous index.
-- Standalone `--model '?'`, abbreviated `--mod '?'`, and `rebuild --model '?'` produce equivalent listings without changing files or making network calls. An empty cache returns success with an explicit empty-list message. Standalone named/file selectors fail before acquisition or index changes and explain the required `rebuild` syntax.
-- A model with a 2,000,000-byte ONNX file and a 500,000-byte external weight file has `size: 2.50 MB`, regardless of tokenizer/configuration sizes or duplicate cache copies. Managed imports and legacy registry caches both use the six-field block format.
-- A listing with several models prints the common location exactly once. Known initializer shapes/types produce the expected stored-value count and precision; missing or unsupported metadata prints `unknown` for the affected fields without losing the model entry.
-- A legacy cached identity such as `hf-BAAI_bge-base-en-v1.5-{revision}` with a recorded repository alias displays `BAAI/bge-base-en-v1.5` without changing its artifacts or published embedding identity. A new download finalizes under its clean source-name folder unless a collision requires a suffix. Both folder layouts remain loadable by the finder.
-- An unknown or malformed identifier reports its failure reason, accepted selector formats, a complete command example, and the cache-listing command. Ambiguous, inaccessible, or unreachable repositories are not reported simply as nonexistent.
+Acceptance: indexing with an empty cache acquires the default model; an unchanged incremental build reuses compatible vectors without inference. Unsupported chooser options fail before configuration, acquisition or mutation; supported option values remain literal.
 
 ## Detailed rebuild summary
 
-When `rebuild --summary` is requested, append a plain-text `Summary:` section after the normal completion or failure output once configuration has loaded and the rebuild has been invoked. Without the flag, retain the existing phase output. `validate` and `status` reject the flag as an argument error.
+When `build --summary` or `rebuild --summary` is requested, append a plain-text `Summary:` section after the normal completion or failure output once configuration has loaded and the rebuild has been invoked. Without the flag, retain the existing phase output. `search`, `list` and `stats` reject the flag as an argument error.
 
 The summary reports:
 
@@ -85,7 +47,7 @@ Failure and retry counters describe the current run and do not change the config
 
 ## Summary and option acceptance conditions
 
-- A full option and any of its unique prefixes produce the same command behavior. `--sum` enables the summary; `--s` fails with code 2 and lists both matching option names without accessing the index.
+- A full option and any of its unique prefixes produce the same command behavior. `--sum` enables the summary; `--s` fails with code 2 and lists every matching option name, including `--skills-root`, without accessing the index.
 - A two-skill API batch that succeeds after one retry reports two attempted skills, zero reused skills, zero finally failed skills, two retried skills, and one retry request.
 - If that batch exhausts three retries, the summary reports two finally failed skills, two retried skills, and three retry requests; the previous publication remains unchanged.
 - An unchanged rebuild reports zero attempted skills, the reused-skill count, the stored vector length, unavailable timing measurements, and zero API retry/failure counts without initializing a provider.
@@ -93,4 +55,4 @@ Failure and retry counters describe the current run and do not change the config
 
 ## Other command acceptance conditions
 
-Running `validate` before and after a built index leaves the published files unchanged. `status` reflects the last completed build. A failed rebuild reports failure and leaves the prior status readable.
+`stats` reflects the last completed build and leaves the selected index unchanged. A failed rebuild reports failure and leaves the prior status readable.

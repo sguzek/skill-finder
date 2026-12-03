@@ -2,11 +2,13 @@
 
 ## Business outcome
 
-`skill-indexer` prepares a current, searchable view of a skills repository so agents can locate relevant skills later without scanning every `SKILL.md`. It runs on demand or on a schedule and reports discovered problems without leaving a partially published index.
+The indexing operation of `skill-finder` prepares a current, searchable view of a skills repository so agents can locate relevant skills later without scanning every `SKILL.md`. It runs on demand or on a schedule and reports discovered problems without leaving a partially published index.
+
+The indexer must preserve each validated frontmatter `name` as a separate published field alongside the description and semantic vector defined in the [data contract](data-contract.md#skill-record-fields). Names must retain their literal spelling and punctuation rather than being replaced by normalized embedding text. This supports the finder's [literal-name matching alongside semantic search](skill-finder-search.md#literal-name-matching), including skills unavailable as slash commands or `@` mentions in the calling host.
 
 ## Commands and configuration
 
-`rebuild` refreshes changed skills and removes deleted skills. Every rebuild publishes all valid skills it discovers, including nested and duplicate records. Broken skills are logged but never indexed. `status` reports skill count, last build time, model, warnings, and log location. `validate` reports discovery and validation problems without publishing an index. The utility never prompts. The [shared configuration contract](config-contract.md) defines `[skills]` and `[embedding]` settings and the command parameters that control scan scope and recomputation.
+`build` incrementally refreshes changed skills and removes deleted/excluded records; `rebuild` recomputes all valid discovered skills. Both publish complete snapshots including nested/duplicate records and log broken skills without indexing them. `stats` reports count, saved collection description, build time, model, warnings and log location. Indexing and `stats` never prompt; source validation is part of indexing rather than a separate command. Skills in agent scope folders (`.claude`, `.codex`, ...) are indexed with their agent; the [migrate contract](migrate-contract.md) defines the separate command that moves agent skills into the skills root. The [shared configuration contract](config-contract.md) and [combined command contract](combined-command-options-proposal.md) define command parameters and location behavior.
 
 ## Functional modules
 
@@ -14,7 +16,7 @@ Each module has one authoritative behavior specification:
 
 - [Configuration](skill-indexer-config.md): resolve and validate settings.
 - [Discovery](skill-indexer-discovery.md): find skills and validate metadata.
-- [Preprocessing](skill-indexer-preprocess.md): prepare consistent, normalised prose for embedding.
+- [Preprocessing](skill-indexer-preprocess.md): select only the frontmatter description and normalize it for semantic embedding.
 - [Embedding](skill-indexer-embedding.md): obtain skill vectors and surface provider failures.
 - [Index lifecycle](skill-indexer-index.md): publish complete snapshots and refresh changes.
 - [Commands](skill-indexer-commands.md): expose operations, outcomes, and diagnostics.

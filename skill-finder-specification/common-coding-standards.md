@@ -2,7 +2,7 @@
 
 ## Separation of concerns
 
-Keep the indexer and finder as independent Rust binaries. Their only shared runtime contract is the published index and common configuration. Each module owns one coherent behavior; command entry points coordinate modules without duplicating their rules. Isolate external systems so discovery, ranking, and validation can be verified independently.
+Implement indexing and search within one `skill-finder` utility under the [application boundary](unified-utility-contract.md#application-boundary). Share configuration and location resolution across operations. Each module owns one coherent behavior; command dispatch coordinates modules without duplicating their rules. Isolate external systems so discovery, ranking, and validation can be verified independently.
 
 ## Error messages
 
@@ -10,7 +10,7 @@ Every error message shown to a person or returned to an agent has three parts, w
 
 ## Minimal, explicit code
 
-Write the smallest code that satisfies the specified behavior. Avoid speculative abstractions, unused options, pass-through wrappers, redundant state, and boilerplate. Reuse a clear function when it reduces duplication within a binary; do not add a shared crate merely to remove small duplication between binaries. Favor explicit data and direct control flow over hidden defaults.
+Write the smallest code that satisfies the specified behavior. Avoid speculative abstractions, unused options, pass-through wrappers, redundant state, and boilerplate. Reuse a clear function when it reduces duplication within a binary; keep shared behavior inside the application rather than duplicating it across operation-specific paths. Favor explicit data and direct control flow over hidden defaults.
 
 ## Failure behavior
 
@@ -26,4 +26,4 @@ Use judgment to keep test names concise and descriptive. Name the behavior or sc
 
 ## Test discipline
 
-Write a failing behavior test before each implementation change, then make it pass and simplify. Give tests readable, behavior-oriented names and a one-line explanation of the assertion and why it matters. Test boundaries, invalid inputs, dependency failures, recovery, and the two-binary data contract. Keep fixtures small and representative; avoid tests that merely mirror an implementation branch.
+Write a failing behavior test before each implementation change, then make it pass and simplify. Give tests readable, behavior-oriented names and a one-line explanation of the assertion and why it matters. Test boundaries, invalid inputs, dependency failures, recovery, and the publication-to-search data contract. Keep fixtures small and representative; avoid tests that merely mirror an implementation branch.

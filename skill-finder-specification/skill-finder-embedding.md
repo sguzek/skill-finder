@@ -6,7 +6,7 @@ Represent a search query in the same semantic space as the selected index's skil
 
 ## Required behavior
 
-Models imported or downloaded through the indexer's [explicit model selection](skill-indexer-embedding.md#explicit-model-selection) must be discoverable from the managed cache under their published identity. Load their validated local embedding metadata and artifacts without depending on the original import path or contacting Hugging Face. Existing missing/incompatible-model errors apply when a required bundle cannot be loaded.
+Previously imported or downloaded models must remain discoverable from the managed cache under their published identity, following the [cache identity contract](skill-indexer-embedding.md#model-file-location-and-acquisition). Load their validated local embedding metadata and artifacts without depending on the original import path or contacting Hugging Face. Existing missing/incompatible-model errors apply when a required bundle cannot be loaded.
 
 The [embedding provider contract](embedding-provider-contract.md) defines exact query preparation, query-role parameters, and external session functions. In `external` mode the host owns embedding; the finder initializes no encoder or provider. An in-process host can use `session::search_with_embedding` to provide a callback receiving the prepared input and encoder settings.
 
