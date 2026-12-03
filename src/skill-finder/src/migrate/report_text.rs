@@ -110,23 +110,28 @@ fn stage_selection(out: &mut Out, plan: &MigratePlan) {
         &format!("Selection ({})", selection_text(&plan.selection)),
     );
     for agent in &plan.agents {
-        let note = if agent.found {
-            String::new()
-        } else {
-            skipped_note(agent)
-        };
-        let counts = format!(
-            "{} candidates, {} selected, {} skipped",
-            agent.candidates, agent.selected, agent.skipped
-        );
-        out.line(2, &format!("{}  {}{}", agent.name, counts, note));
-        out.line(10, &format!("skills {}", agent.skill_folder));
-        if let Some(variable) = &agent.redirect_variable {
-            out.line(10, &format!("home redirected by {variable}"));
-        }
+        agent_selection_lines(out, agent);
     }
     if plan.agents.is_empty() {
         out.line(2, "none");
+    }
+}
+
+/// The count line of one agent, its skills folder, and its redirect when one is set.
+fn agent_selection_lines(out: &mut Out, agent: &AgentPlan) {
+    let note = if agent.found {
+        String::new()
+    } else {
+        skipped_note(agent)
+    };
+    let counts = format!(
+        "{} candidates, {} selected, {} skipped",
+        agent.candidates, agent.selected, agent.skipped
+    );
+    out.line(2, &format!("{}  {}{}", agent.name, counts, note));
+    out.line(10, &format!("skills {}", agent.skill_folder));
+    if let Some(variable) = &agent.redirect_variable {
+        out.line(10, &format!("home redirected by {variable}"));
     }
 }
 
@@ -159,16 +164,7 @@ fn stage_move_global(out: &mut Out, plan: &MigratePlan) {
 }
 
 fn stage_move_scope(out: &mut Out, plan: &MigratePlan) {
-    let mut names: Vec<&str> = Vec::new();
-    for skill in plan
-        .skills
-        .iter()
-        .filter(|s| s.disposition == Disposition::MoveScope)
-    {
-        if !names.contains(&skill.name.as_str()) {
-            names.push(&skill.name);
-        }
-    }
+    let names = scope_skill_names(plan);
     stage_title(
         out,
         3,
@@ -181,31 +177,51 @@ fn stage_move_scope(out: &mut Out, plan: &MigratePlan) {
         return out.line(2, "none");
     }
     for name in names {
-        let copies: Vec<&SkillPlan> = plan
-            .skills
-            .iter()
-            .filter(|s| s.name == name && s.disposition == Disposition::MoveScope)
-            .collect();
-        let agents: Vec<&str> = copies.iter().map(|s| s.agent.as_str()).collect();
-        let files = copies[0]
-            .reason
-            .clone()
-            .unwrap_or_default()
-            .replace("differs: ", "");
-        out.line(
-            2,
-            &format!("{name}: differs between {} ({files})", agents.join(" and ")),
-        );
-        for copy in copies {
-            out.line(
-                4,
-                &format!(
-                    "{} -> {}",
-                    copy.agent,
-                    copy.destination.clone().unwrap_or_default()
-                ),
-            );
+        scope_group_lines(out, plan, name);
+    }
+}
+
+/// Distinct names of the skills that move to agent scopes, in order of first appearance.
+fn scope_skill_names(plan: &MigratePlan) -> Vec<&str> {
+    let mut names: Vec<&str> = Vec::new();
+    for skill in plan
+        .skills
+        .iter()
+        .filter(|s| s.disposition == Disposition::MoveScope)
+    {
+        if !names.contains(&skill.name.as_str()) {
+            names.push(&skill.name);
         }
+    }
+    names
+}
+
+/// The heading for one skill that differs between agents, then one line per agent copy.
+fn scope_group_lines(out: &mut Out, plan: &MigratePlan, name: &str) {
+    let copies: Vec<&SkillPlan> = plan
+        .skills
+        .iter()
+        .filter(|s| s.name == name && s.disposition == Disposition::MoveScope)
+        .collect();
+    let agents: Vec<&str> = copies.iter().map(|s| s.agent.as_str()).collect();
+    let files = copies[0]
+        .reason
+        .clone()
+        .unwrap_or_default()
+        .replace("differs: ", "");
+    out.line(
+        2,
+        &format!("{name}: differs between {} ({files})", agents.join(" and ")),
+    );
+    for copy in copies {
+        out.line(
+            4,
+            &format!(
+                "{} -> {}",
+                copy.agent,
+                copy.destination.clone().unwrap_or_default()
+            ),
+        );
     }
 }
 
@@ -256,24 +272,34 @@ fn not_moved_groups() -> [(&'static str, &'static str, Disposition); 6] {
 fn not_moved_line(skill: &SkillPlan) -> String {
     let reason = skill.reason.clone().unwrap_or_default();
     match skill.disposition {
-        Disposition::SkipLink => match &skill.owner {
-            Some(owner) => format!("{} -> {owner} ({reason})", skill.name),
-            None => format!("{} ({reason})", skill.name),
-        },
-        Disposition::SkipPlugin => match &skill.owner {
-            Some(owner) => format!(
-                "{}  (plugin: {owner}; keep it registered in {})",
-                skill.name, skill.agent
-            ),
-            None => format!(
-                "{}  (plugin package; keep it registered in {})",
-                skill.name, skill.agent
-            ),
-        },
+        Disposition::SkipLink => link_line(skill, &reason),
+        Disposition::SkipPlugin => plugin_line(skill),
         Disposition::SkipInvalid | Disposition::SkipUnselected => {
             format!("{}  ({reason})", skill.name)
         }
         _ => skill.name.clone(),
+    }
+}
+
+/// A link line: the owner the link points at, when it is known.
+fn link_line(skill: &SkillPlan, reason: &str) -> String {
+    match &skill.owner {
+        Some(owner) => format!("{} -> {owner} ({reason})", skill.name),
+        None => format!("{} ({reason})", skill.name),
+    }
+}
+
+/// A plugin line: the plugin name when known, and the agent that keeps it registered.
+fn plugin_line(skill: &SkillPlan) -> String {
+    match &skill.owner {
+        Some(owner) => format!(
+            "{}  (plugin: {owner}; keep it registered in {})",
+            skill.name, skill.agent
+        ),
+        None => format!(
+            "{}  (plugin package; keep it registered in {})",
+            skill.name, skill.agent
+        ),
     }
 }
 
@@ -318,16 +344,29 @@ fn other_text(plan: &MigratePlan, action: &FsAction) -> Option<String> {
     let dest = action.destination.clone().unwrap_or_default();
     let source = action.source.clone().unwrap_or_default();
     match action.op {
-        FsOp::CreateDir if plan.agents.iter().any(|a| a.scope_folder == dest) => {
-            Some(format!("Create scope folder {dest}"))
-        }
-        FsOp::CreateDir => Some(format!("Create skills root {dest}")),
+        FsOp::CreateDir => Some(create_dir_text(plan, &dest)),
         FsOp::SeedConfig => Some(format!("Write the default agent list to {dest}")),
         FsOp::InstallBootstrap => Some(install_text(plan, &dest)),
-        FsOp::Remove if action.digest.is_none() && source.contains(".migrating-") => {
-            Some(format!("Remove leftover temporary folder {source}"))
-        }
+        FsOp::Remove => leftover_text(action, &source),
         _ => None,
+    }
+}
+
+/// A created folder is a scope folder when an agent names it; otherwise it is the skills root.
+fn create_dir_text(plan: &MigratePlan, dest: &str) -> String {
+    if plan.agents.iter().any(|a| a.scope_folder == dest) {
+        format!("Create scope folder {dest}")
+    } else {
+        format!("Create skills root {dest}")
+    }
+}
+
+/// A removal without a digest of a `.migrating-` folder is a leftover from an earlier run.
+fn leftover_text(action: &FsAction, source: &str) -> Option<String> {
+    if action.digest.is_none() && source.contains(".migrating-") {
+        Some(format!("Remove leftover temporary folder {source}"))
+    } else {
+        None
     }
 }
 
@@ -364,16 +403,30 @@ fn scope_counts(entries: &[IndexEntry]) -> String {
 
 fn stage_index(out: &mut Out, plan: &MigratePlan) {
     let index = &plan.index;
-    let mode = if index.action == IndexAction::IncrementalBuild {
-        "incremental; no model download"
-    } else {
-        "no build; nothing moves"
-    };
-    stage_title(out, 7, &format!("Index ({mode})"));
+    stage_title(out, 7, &format!("Index ({})", index_mode(index)));
     if index.action == IndexAction::None {
         out.line(2, "none");
         return out.line(2, &format!("Index path: {}", plan.index_path));
     }
+    out.line(2, &index_counts_line(index));
+    out.line(2, &format!("Full rebuild needed: {}", rebuild_text(index)));
+    out.line(2, &format!("Index path: {}", plan.index_path));
+    let model = index.model.clone().unwrap_or_else(|| "unknown".to_owned());
+    out.line(2, &format!("Model: {model}"));
+    index_entry_lines(out, index);
+}
+
+/// The mode shown in the stage heading.
+fn index_mode(index: &IndexPlan) -> &'static str {
+    if index.action == IndexAction::IncrementalBuild {
+        "incremental; no model download"
+    } else {
+        "no build; nothing moves"
+    }
+}
+
+/// The add, update and remove counts, each with its split by agent scope.
+fn index_counts_line(index: &IndexPlan) -> String {
     let add = format!("Add {}{}", index.add.len(), scope_counts(&index.add));
     let update = format!(
         "Update {}{}",
@@ -385,44 +438,36 @@ fn stage_index(out: &mut Out, plan: &MigratePlan) {
         index.remove.len(),
         scope_counts(&index.remove)
     );
-    out.line(2, &format!("{add}   {update}   {remove}"));
-    let rebuild = if index.full_rebuild_needed {
-        format!(
-            "yes ({})",
-            index
-                .reason
-                .clone()
-                .unwrap_or_else(|| "index missing or older than schema 5".to_owned())
-        )
+    format!("{add}   {update}   {remove}")
+}
+
+/// Whether a full rebuild is needed, with the reason when one is given.
+fn rebuild_text(index: &IndexPlan) -> String {
+    if index.full_rebuild_needed {
+        let reason = index
+            .reason
+            .clone()
+            .unwrap_or_else(|| "index missing or older than schema 5".to_owned());
+        format!("yes ({reason})")
     } else {
         "no (schema 5)".to_owned()
-    };
-    out.line(2, &format!("Full rebuild needed: {rebuild}"));
-    out.line(2, &format!("Index path: {}", plan.index_path));
-    out.line(
-        2,
-        &format!(
-            "Model: {}",
-            index.model.clone().unwrap_or_else(|| "unknown".to_owned())
-        ),
-    );
+    }
+}
+
+/// One indented line per planned index entry, labelled Add, Update or Remove.
+fn index_entry_lines(out: &mut Out, index: &IndexPlan) {
     for (label, entries) in [
         ("Add", &index.add),
         ("Update", &index.update),
         ("Remove", &index.remove),
     ] {
         entries.iter().for_each(|e| {
-            out.line(
-                4,
-                &format!(
-                    "{label} {}{}",
-                    e.name,
-                    e.agent
-                        .as_ref()
-                        .map(|a| format!(" (.{a})"))
-                        .unwrap_or_default()
-                ),
-            )
+            let agent = e
+                .agent
+                .as_ref()
+                .map(|a| format!(" (.{a})"))
+                .unwrap_or_default();
+            out.line(4, &format!("{label} {}{agent}", e.name));
         });
     }
 }
@@ -556,5 +601,510 @@ fn persistence_hints(out: &mut Out, plan: &MigratePlan) {
         .filter(|w| w.code == "agent_discovered")
     {
         out.line(0, &warning.message);
+    }
+}
+
+#[cfg(test)]
+mod refactor_tests {
+    use super::*;
+
+    fn text_of(write: impl FnOnce(&mut Out)) -> String {
+        let mut out = Out::new();
+        write(&mut out);
+        out.text
+    }
+
+    fn skill(name: &str, agent: &str, disposition: Disposition) -> SkillPlan {
+        SkillPlan {
+            name: name.to_owned(),
+            agent: agent.to_owned(),
+            disposition,
+            ..Default::default()
+        }
+    }
+
+    fn action(
+        op: FsOp,
+        source: Option<&str>,
+        destination: Option<&str>,
+        digest: Option<&str>,
+    ) -> FsAction {
+        FsAction {
+            op,
+            source: source.map(str::to_owned),
+            destination: destination.map(str::to_owned),
+            digest: digest.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    fn entry(name: &str, agent: Option<&str>) -> IndexEntry {
+        IndexEntry {
+            name: name.to_owned(),
+            agent: agent.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_created_folder_named_by_an_agent_scope_is_a_scope_folder() {
+        let agents = vec![AgentPlan {
+            scope_folder: "/s/.claude".to_owned(),
+            ..Default::default()
+        }];
+        let plan = MigratePlan {
+            agents,
+            ..Default::default()
+        };
+        let got = other_text(
+            &plan,
+            &action(FsOp::CreateDir, None, Some("/s/.claude"), None),
+        );
+        assert_eq!(got.as_deref(), Some("Create scope folder /s/.claude"));
+    }
+
+    #[test]
+    fn any_other_created_folder_is_the_skills_root() {
+        let got = other_text(
+            &MigratePlan::default(),
+            &action(FsOp::CreateDir, None, Some("/root"), None),
+        );
+        assert_eq!(got.as_deref(), Some("Create skills root /root"));
+    }
+
+    #[test]
+    fn seeding_the_config_names_the_written_file() {
+        let got = other_text(
+            &MigratePlan::default(),
+            &action(FsOp::SeedConfig, None, Some("/cfg.toml"), None),
+        );
+        assert_eq!(
+            got.as_deref(),
+            Some("Write the default agent list to /cfg.toml")
+        );
+    }
+
+    #[test]
+    fn a_bootstrap_install_without_a_backup_is_new() {
+        let got = other_text(
+            &MigratePlan::default(),
+            &action(
+                FsOp::InstallBootstrap,
+                None,
+                Some("/root/skill-finder"),
+                None,
+            ),
+        );
+        assert_eq!(
+            got.as_deref(),
+            Some("Install bootstrap in /root/skill-finder (new)")
+        );
+    }
+
+    #[test]
+    fn a_bootstrap_install_over_another_copy_names_the_backup() {
+        let plan = MigratePlan {
+            fs_actions: vec![action(
+                FsOp::Backup,
+                Some("/root/skill-finder"),
+                Some("/bak"),
+                None,
+            )],
+            ..Default::default()
+        };
+        let got = other_text(
+            &plan,
+            &action(
+                FsOp::InstallBootstrap,
+                None,
+                Some("/root/skill-finder"),
+                None,
+            ),
+        );
+        assert_eq!(
+            got.as_deref(),
+            Some(
+                "Install bootstrap in /root/skill-finder (replaces a different copy; backup in /bak)"
+            )
+        );
+    }
+
+    #[test]
+    fn a_leftover_migrating_folder_without_a_digest_is_listed() {
+        let got = other_text(
+            &MigratePlan::default(),
+            &action(FsOp::Remove, Some("/r/.migrating-1"), None, None),
+        );
+        assert_eq!(
+            got.as_deref(),
+            Some("Remove leftover temporary folder /r/.migrating-1")
+        );
+    }
+
+    #[test]
+    fn a_removal_with_a_digest_or_another_folder_is_not_listed() {
+        let plan = MigratePlan::default();
+        let with_digest = action(FsOp::Remove, Some("/r/.migrating-1"), None, Some("abc"));
+        let other_folder = action(FsOp::Remove, Some("/r/x"), None, None);
+        assert_eq!(other_text(&plan, &with_digest), None);
+        assert_eq!(other_text(&plan, &other_folder), None);
+    }
+
+    #[test]
+    fn other_operations_are_not_listed() {
+        let plan = MigratePlan::default();
+        assert_eq!(
+            other_text(&plan, &action(FsOp::Copy, None, None, None)),
+            None
+        );
+        assert_eq!(
+            other_text(&plan, &action(FsOp::Verify, None, None, None)),
+            None
+        );
+    }
+
+    #[test]
+    fn an_index_with_no_action_says_nothing_is_built_and_shows_the_path() {
+        let plan = MigratePlan {
+            index_path: "/idx.sqlite".to_owned(),
+            ..Default::default()
+        };
+        let got = text_of(|out| stage_index(out, &plan));
+        assert_eq!(
+            got,
+            "\nStage 7 of 7 - Index (no build; nothing moves)\n  none\n  Index path: /idx.sqlite\n"
+        );
+    }
+
+    #[test]
+    fn an_incremental_index_lists_counts_entries_and_the_defaults() {
+        let index = IndexPlan {
+            action: IndexAction::IncrementalBuild,
+            full_rebuild_needed: true,
+            add: vec![entry("skill-a", Some("claude")), entry("skill-c", None)],
+            update: vec![entry("skill-b", None)],
+            ..Default::default()
+        };
+        let plan = MigratePlan {
+            index_path: "/idx.sqlite".to_owned(),
+            index,
+            ..Default::default()
+        };
+        let got = text_of(|out| stage_index(out, &plan));
+        assert_eq!(
+            got,
+            "\nStage 7 of 7 - Index (incremental; no model download)\n  Add 2 (.claude 1, global 1)   Update 1 (global 1)   Remove 0\n  Full rebuild needed: yes (index missing or older than schema 5)\n  Index path: /idx.sqlite\n  Model: unknown\n    Add skill-a (.claude)\n    Add skill-c\n    Update skill-b\n"
+        );
+    }
+
+    #[test]
+    fn a_given_rebuild_reason_and_model_are_shown() {
+        let index = IndexPlan {
+            action: IndexAction::IncrementalBuild,
+            full_rebuild_needed: true,
+            reason: Some("index is corrupt".to_owned()),
+            model: Some("bge-small".to_owned()),
+            ..Default::default()
+        };
+        let plan = MigratePlan {
+            index,
+            ..Default::default()
+        };
+        let got = text_of(|out| stage_index(out, &plan));
+        assert!(
+            got.contains("  Full rebuild needed: yes (index is corrupt)\n"),
+            "{got}"
+        );
+        assert!(got.contains("  Model: bge-small\n"), "{got}");
+    }
+
+    #[test]
+    fn no_full_rebuild_is_reported_as_schema_five() {
+        let index = IndexPlan {
+            action: IndexAction::IncrementalBuild,
+            ..Default::default()
+        };
+        let plan = MigratePlan {
+            index,
+            ..Default::default()
+        };
+        let got = text_of(|out| stage_index(out, &plan));
+        assert!(
+            got.contains("  Full rebuild needed: no (schema 5)\n"),
+            "{got}"
+        );
+    }
+
+    #[test]
+    fn copies_of_one_skill_in_several_agents_share_one_heading() {
+        let mut copy_a = skill("x", "claude", Disposition::MoveScope);
+        copy_a.reason = Some("differs: SKILL.md".to_owned());
+        copy_a.destination = Some("/a".to_owned());
+        let mut copy_b = skill("x", "codex", Disposition::MoveScope);
+        copy_b.reason = Some("differs: SKILL.md".to_owned());
+        copy_b.destination = Some("/b".to_owned());
+        let plan = MigratePlan {
+            skills: vec![
+                copy_a,
+                copy_b,
+                skill("x", "zed", Disposition::MoveGlobal),
+                skill("y", "zed", Disposition::MoveGlobal),
+            ],
+            ..Default::default()
+        };
+        let got = text_of(|out| stage_move_scope(out, &plan));
+        assert_eq!(
+            got,
+            "\nStage 3 of 7 - Move to agent scopes (1 skill)\n  x: differs between claude and codex (SKILL.md)\n    claude -> /a\n    codex -> /b\n"
+        );
+    }
+
+    #[test]
+    fn with_no_scope_moves_stage_three_says_none() {
+        let got = text_of(|out| stage_move_scope(out, &MigratePlan::default()));
+        assert_eq!(
+            got,
+            "\nStage 3 of 7 - Move to agent scopes (0 skills)\n  none\n"
+        );
+    }
+
+    #[test]
+    fn each_agent_shows_its_counts_folder_and_redirect() {
+        let claude = AgentPlan {
+            name: "claude".to_owned(),
+            found: true,
+            candidates: 3,
+            selected: 2,
+            skipped: 1,
+            skill_folder: ".claude/skills".to_owned(),
+            ..Default::default()
+        };
+        let codex = AgentPlan {
+            name: "codex".to_owned(),
+            skill_folder: "/x/skills".to_owned(),
+            redirect_variable: Some("CODEX_HOME".to_owned()),
+            ..Default::default()
+        };
+        let plan = MigratePlan {
+            selection: Selection {
+                mode: SelectionMode::All,
+                ..Default::default()
+            },
+            agents: vec![claude, codex],
+            ..Default::default()
+        };
+        // The skipped note follows the counts with no space; this is the current output.
+        let got = text_of(|out| stage_selection(out, &plan));
+        assert_eq!(
+            got,
+            "\nStage 1 of 7 - Selection (all skills; no --regex)\n  claude  3 candidates, 2 selected, 1 skipped\n          skills .claude/skills\n  codex  0 candidates, 0 selected, 0 skippedhome folder redirected by\n      CODEX_HOME and missing; skipped\n          skills /x/skills\n          home redirected by CODEX_HOME\n"
+        );
+    }
+
+    #[test]
+    fn an_agent_without_a_redirect_and_not_found_gets_the_folder_not_usable_note() {
+        let agent = AgentPlan {
+            name: "zed".to_owned(),
+            skill_folder: "/z".to_owned(),
+            ..Default::default()
+        };
+        let plan = MigratePlan {
+            agents: vec![agent],
+            ..Default::default()
+        };
+        let got = text_of(|out| stage_selection(out, &plan));
+        assert!(
+            got.contains(
+                "  zed  0 candidates, 0 selected, 0 skippedfolder not usable; skipped (see\n      warnings)\n"
+            ),
+            "{got}"
+        );
+    }
+
+    #[test]
+    fn with_no_agents_stage_one_says_none() {
+        let got = text_of(|out| stage_selection(out, &MigratePlan::default()));
+        assert_eq!(
+            got,
+            "\nStage 1 of 7 - Selection (all skills; no --regex)\n  none\n"
+        );
+    }
+
+    #[test]
+    fn a_link_shows_the_owner_it_points_at() {
+        let mut link = skill("x", "claude", Disposition::SkipLink);
+        link.owner = Some("/o".to_owned());
+        link.reason = Some("owned elsewhere".to_owned());
+        assert_eq!(not_moved_line(&link), "x -> /o (owned elsewhere)");
+    }
+
+    #[test]
+    fn a_link_without_a_known_owner_shows_only_the_reason() {
+        let mut link = skill("x", "claude", Disposition::SkipLink);
+        link.reason = Some("already in the root".to_owned());
+        assert_eq!(not_moved_line(&link), "x (already in the root)");
+    }
+
+    #[test]
+    fn a_plugin_shows_its_name_and_the_agent_that_keeps_it() {
+        let mut plugin = skill("x", "claude", Disposition::SkipPlugin);
+        plugin.owner = Some("p".to_owned());
+        assert_eq!(
+            not_moved_line(&plugin),
+            "x  (plugin: p; keep it registered in claude)"
+        );
+    }
+
+    #[test]
+    fn a_plugin_without_a_known_name_is_a_plugin_package() {
+        let plugin = skill("x", "claude", Disposition::SkipPlugin);
+        assert_eq!(
+            not_moved_line(&plugin),
+            "x  (plugin package; keep it registered in claude)"
+        );
+    }
+
+    #[test]
+    fn invalid_and_unselected_skills_show_their_reason() {
+        let mut invalid = skill("x", "claude", Disposition::SkipInvalid);
+        invalid.reason = Some("bad".to_owned());
+        let mut unselected = skill("x", "claude", Disposition::SkipUnselected);
+        unselected.reason = Some("not chosen".to_owned());
+        assert_eq!(not_moved_line(&invalid), "x  (bad)");
+        assert_eq!(not_moved_line(&unselected), "x  (not chosen)");
+    }
+
+    #[test]
+    fn another_disposition_shows_only_the_name() {
+        let plain = skill("x", "claude", Disposition::MoveGlobal);
+        assert_eq!(not_moved_line(&plain), "x");
+    }
+
+    #[test]
+    fn create_dir_text_names_a_scope_folder_or_the_skills_root() {
+        let agents = vec![AgentPlan {
+            scope_folder: "/s".to_owned(),
+            ..Default::default()
+        }];
+        let plan = MigratePlan {
+            agents,
+            ..Default::default()
+        };
+        assert_eq!(create_dir_text(&plan, "/s"), "Create scope folder /s");
+        assert_eq!(create_dir_text(&plan, "/t"), "Create skills root /t");
+    }
+
+    #[test]
+    fn leftover_text_needs_no_digest_and_a_migrating_source() {
+        let plain = action(FsOp::Remove, Some("/r/.migrating-1"), None, None);
+        assert_eq!(
+            leftover_text(&plain, "/r/.migrating-1"),
+            Some("Remove leftover temporary folder /r/.migrating-1".to_owned())
+        );
+        assert_eq!(leftover_text(&plain, "/r/x"), None);
+    }
+
+    #[test]
+    fn index_mode_is_incremental_only_for_an_incremental_build() {
+        let build = IndexPlan {
+            action: IndexAction::IncrementalBuild,
+            ..Default::default()
+        };
+        assert_eq!(index_mode(&build), "incremental; no model download");
+        assert_eq!(index_mode(&IndexPlan::default()), "no build; nothing moves");
+    }
+
+    #[test]
+    fn index_counts_line_joins_add_update_and_remove() {
+        let index = IndexPlan {
+            add: vec![entry("a", None)],
+            ..Default::default()
+        };
+        assert_eq!(
+            index_counts_line(&index),
+            "Add 1 (global 1)   Update 0   Remove 0"
+        );
+    }
+
+    #[test]
+    fn rebuild_text_gives_the_reason_or_the_default() {
+        let needed = IndexPlan {
+            full_rebuild_needed: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            rebuild_text(&needed),
+            "yes (index missing or older than schema 5)"
+        );
+        assert_eq!(rebuild_text(&IndexPlan::default()), "no (schema 5)");
+    }
+
+    #[test]
+    fn index_entry_lines_write_each_entry_with_its_label() {
+        let index = IndexPlan {
+            update: vec![entry("b", Some("codex"))],
+            ..Default::default()
+        };
+        assert_eq!(
+            text_of(|out| index_entry_lines(out, &index)),
+            "    Update b (.codex)\n"
+        );
+    }
+
+    #[test]
+    fn scope_skill_names_are_distinct_and_in_order() {
+        let plan = MigratePlan {
+            skills: vec![
+                skill("x", "a", Disposition::MoveScope),
+                skill("y", "a", Disposition::MoveScope),
+                skill("x", "b", Disposition::MoveScope),
+                skill("z", "a", Disposition::MoveGlobal),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(scope_skill_names(&plan), vec!["x", "y"]);
+    }
+
+    #[test]
+    fn scope_group_lines_write_the_heading_and_each_copy() {
+        let mut copy = skill("x", "claude", Disposition::MoveScope);
+        copy.reason = Some("differs: SKILL.md".to_owned());
+        copy.destination = Some("/a".to_owned());
+        let plan = MigratePlan {
+            skills: vec![copy],
+            ..Default::default()
+        };
+        assert_eq!(
+            text_of(|out| scope_group_lines(out, &plan, "x")),
+            "  x: differs between claude (SKILL.md)\n    claude -> /a\n"
+        );
+    }
+
+    #[test]
+    fn agent_selection_lines_write_counts_and_folder() {
+        let agent = AgentPlan {
+            name: "c".to_owned(),
+            found: true,
+            candidates: 1,
+            selected: 1,
+            skill_folder: "f".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(
+            text_of(|out| agent_selection_lines(out, &agent)),
+            "  c  1 candidates, 1 selected, 0 skipped\n          skills f\n"
+        );
+    }
+
+    #[test]
+    fn link_line_and_plugin_line_follow_the_owner_and_agent() {
+        let mut link = skill("x", "claude", Disposition::SkipLink);
+        link.owner = Some("/o".to_owned());
+        assert_eq!(link_line(&link, "why"), "x -> /o (why)");
+        let plugin = skill("x", "claude", Disposition::SkipPlugin);
+        assert_eq!(
+            plugin_line(&plugin),
+            "x  (plugin package; keep it registered in claude)"
+        );
     }
 }

@@ -112,12 +112,8 @@ pub fn parse(args: Vec<String>, redirected: bool) -> Result<Invocation, String> 
         explicit_command,
         ..Invocation::default()
     };
-    if !explicit_command && rest.iter().any(|arg| arg.starts_with('-')) {
-        return Err("Options need an explicit command. Run `skill-finder search` for search options, or choose build, rebuild, list, stats, migrate.".into());
-    }
     if !explicit_command {
-        invocation.search_args = rest;
-        return Ok(invocation);
+        return parse_implicit_search(invocation, rest);
     }
     parse_options(&mut invocation, &mut rest, redirected)?;
     crate::listing::validate_filter(invocation.pattern.as_deref(), invocation.regex.as_deref())?;
@@ -125,6 +121,18 @@ pub fn parse(args: Vec<String>, redirected: bool) -> Result<Invocation, String> 
     if invocation.operation == Operation::Search && redirected {
         invocation.search_args.clear();
     }
+    Ok(invocation)
+}
+
+/// A command-less invocation is a search; options are not allowed in it.
+fn parse_implicit_search(
+    mut invocation: Invocation,
+    rest: Vec<String>,
+) -> Result<Invocation, String> {
+    if rest.iter().any(|arg| arg.starts_with('-')) {
+        return Err("Options need an explicit command. Run `skill-finder search` for search options, or choose build, rebuild, list, stats, migrate.".into());
+    }
+    invocation.search_args = rest;
     Ok(invocation)
 }
 
@@ -141,28 +149,45 @@ fn validate_migrate(invocation: &Invocation) -> Result<(), String> {
     Ok(())
 }
 
+/// The command names and the operation each one selects.
+const COMMANDS: [(&str, Operation); 6] = [
+    ("build", Operation::Build),
+    ("rebuild", Operation::Rebuild),
+    ("search", Operation::Search),
+    ("list", Operation::List),
+    ("stats", Operation::Stats),
+    ("migrate", Operation::Migrate),
+];
+
 fn select_operation(args: Vec<String>) -> Result<(Operation, bool, Vec<String>), String> {
     let Some(first) = args.first() else {
         return Ok((Operation::Search, false, Vec::new()));
     };
     let command = crate::help::resolve_command(first)?.unwrap_or(first);
-    let operation = match command {
-        "build" => Operation::Build,
-        "rebuild" => Operation::Rebuild,
-        "search" => Operation::Search,
-        "list" => Operation::List,
-        "stats" => Operation::Stats,
-        "migrate" => Operation::Migrate,
-        "status" | "validate" | "list-models"
-            if args.iter().skip(1).any(|arg| arg.starts_with('-')) =>
-        {
-            return Err(format!(
-                "The `{first}` command is not supported. Run `skill-finder --help` and use one of build, rebuild, search, list, stats, migrate."
-            ));
-        }
-        _ => return Ok((Operation::Search, false, args)),
+    reject_retired_command(first, command, &args)?;
+    let Some(operation) = named_operation(command) else {
+        return Ok((Operation::Search, false, args));
     };
     Ok((operation, true, args[1..].to_vec()))
+}
+
+/// Find the operation for a command name.
+fn named_operation(command: &str) -> Option<Operation> {
+    COMMANDS
+        .iter()
+        .find(|(name, _)| *name == command)
+        .map(|(_, operation)| *operation)
+}
+
+/// Refuse a removed command (status, validate, list-models) that is given options.
+fn reject_retired_command(first: &str, command: &str, args: &[String]) -> Result<(), String> {
+    let retired = matches!(command, "status" | "validate" | "list-models");
+    if retired && args.iter().skip(1).any(|arg| arg.starts_with('-')) {
+        return Err(format!(
+            "The `{first}` command is not supported. Run `skill-finder --help` and use one of build, rebuild, search, list, stats, migrate."
+        ));
+    }
+    Ok(())
 }
 
 fn parse_options(
@@ -172,61 +197,116 @@ fn parse_options(
 ) -> Result<(), String> {
     let mut position = 0;
     while position < args.len() {
-        let (name, attached) = option_parts(&args[position]);
-        if !name.starts_with('-') {
-            if invocation.operation == Operation::Search {
-                if !redirected {
-                    invocation.search_args.push(args[position].clone());
-                }
-                position += 1;
-                continue;
-            }
-            if invocation.operation == Operation::List {
-                if invocation.pattern.replace(args[position].clone()).is_some() {
-                    return Err("List accepts one wildcard pattern. Quote a multiword pattern and remove extra arguments.".into());
-                }
-                position += 1;
-                continue;
-            }
-            return Err(format!(
-                "The `{}` command does not accept positional arguments here. Run `skill-finder {} --help` for its options.",
-                operation_name(invocation.operation),
-                operation_name(invocation.operation)
-            ));
-        }
-        let option = expand_option(invocation.operation, name)?;
-        if option == "--persist-plan" {
-            let value = optional_value(&option, attached, args, &mut position)?;
-            set_persist_plan(invocation, value)?;
-            position += 1;
-            continue;
-        }
-        let consumes = option_value(&option);
-        let value = if consumes {
-            let value = match attached {
-                Some(value) if !value.is_empty() || option == "--description" => value.to_owned(),
-                Some(_) => return Err(missing_value(&option)),
-                None => {
-                    position += 1;
-                    match args.get(position) {
-                        Some(value) => value.clone(),
-                        None => return Err(missing_value(&option)),
-                    }
-                }
-            };
-            Some(value)
-        } else {
-            if attached.is_some() {
-                return Err(format!(
-                    "The `{option}` option does not take a value. Remove the value and run the command again."
-                ));
-            }
-            None
-        };
-        apply_option(invocation, &option, value, redirected)?;
-        position += 1;
+        position = parse_argument(invocation, args, position, redirected)?;
     }
     Ok(())
+}
+
+/// Parse the argument at `position` and return the position of the next argument.
+fn parse_argument(
+    invocation: &mut Invocation,
+    args: &[String],
+    position: usize,
+    redirected: bool,
+) -> Result<usize, String> {
+    let (name, attached) = option_parts(&args[position]);
+    if !name.starts_with('-') {
+        return parse_positional(invocation, &args[position], position, redirected);
+    }
+    let option = expand_option(invocation.operation, name)?;
+    let mut next = position;
+    if option == "--persist-plan" {
+        let value = optional_value(&option, attached, args, &mut next)?;
+        set_persist_plan(invocation, value)?;
+    } else {
+        let value = read_option_value(&option, attached, args, &mut next)?;
+        apply_option(invocation, &option, value, redirected)?;
+    }
+    Ok(next + 1)
+}
+
+/// Handle an argument that is not an option. Search keeps it as a query and list keeps one pattern.
+fn parse_positional(
+    invocation: &mut Invocation,
+    arg: &str,
+    position: usize,
+    redirected: bool,
+) -> Result<usize, String> {
+    match invocation.operation {
+        Operation::Search => push_search_query(invocation, arg, redirected),
+        Operation::List => set_list_pattern(invocation, arg)?,
+        _ => return Err(positional_error(invocation.operation)),
+    }
+    Ok(position + 1)
+}
+
+/// Keep a search query, unless the JSON request on stdin owns the query.
+fn push_search_query(invocation: &mut Invocation, query: &str, redirected: bool) {
+    if !redirected {
+        invocation.search_args.push(query.to_owned());
+    }
+}
+
+/// Store the one wildcard pattern that list accepts; a second one is an error.
+fn set_list_pattern(invocation: &mut Invocation, pattern: &str) -> Result<(), String> {
+    if invocation.pattern.replace(pattern.to_owned()).is_some() {
+        return Err("List accepts one wildcard pattern. Quote a multiword pattern and remove extra arguments.".into());
+    }
+    Ok(())
+}
+
+/// Explain a positional argument that the command does not accept.
+fn positional_error(operation: Operation) -> String {
+    format!(
+        "The `{}` command does not accept positional arguments here. Run `skill-finder {} --help` for its options.",
+        operation_name(operation),
+        operation_name(operation)
+    )
+}
+
+/// Read the value of an option. An option that takes no value must not have one attached.
+fn read_option_value(
+    option: &str,
+    attached: Option<&str>,
+    args: &[String],
+    position: &mut usize,
+) -> Result<Option<String>, String> {
+    if option_value(option) {
+        return read_required_value(option, attached, args, position).map(Some);
+    }
+    if attached.is_some() {
+        return Err(format!(
+            "The `{option}` option does not take a value. Remove the value and run the command again."
+        ));
+    }
+    Ok(None)
+}
+
+/// Read a required value: the attached value, or else the next word (which may start with a dash).
+fn read_required_value(
+    option: &str,
+    attached: Option<&str>,
+    args: &[String],
+    position: &mut usize,
+) -> Result<String, String> {
+    match attached {
+        Some(value) if may_be_empty_value(option, value) => Ok(value.to_owned()),
+        Some(_) => Err(missing_value(option)),
+        None => read_next_word(option, args, position),
+    }
+}
+
+/// An attached value must not be empty, except for `--description`, which may be empty.
+fn may_be_empty_value(option: &str, value: &str) -> bool {
+    !value.is_empty() || option == "--description"
+}
+
+/// Read the word after the option, at the position the caller advances to.
+fn read_next_word(option: &str, args: &[String], position: &mut usize) -> Result<String, String> {
+    *position += 1;
+    args.get(*position)
+        .cloned()
+        .ok_or_else(|| missing_value(option))
 }
 
 /// Read the value of an option whose value is optional: the attached value, or the next word
@@ -267,30 +347,63 @@ fn option_parts(arg: &str) -> (&str, Option<&str>) {
 }
 
 fn expand_option(operation: Operation, option: &str) -> Result<String, String> {
+    reject_retired_option(option)?;
+    let accepted = accepted_options(operation);
+    if let Some(exact) = exact_option(&accepted, option) {
+        return Ok(exact.to_owned());
+    }
+    let matches = prefix_matches(&accepted, option);
+    let normalized = unique_canonical(&matches);
+    choose_option(operation, option, &normalized)
+}
+
+/// Refuse an option that was removed from the command line.
+fn reject_retired_option(option: &str) -> Result<(), String> {
     if crate::help::retired_option(option) {
         return Err(format!(
             "The option `{option}` is not supported. Use --index-path for an index file or --skills-root for build/rebuild sources."
         ));
     }
-    let accepted = accepted_options(operation);
-    if let Some(exact) = accepted.iter().find(|candidate| **candidate == option) {
-        return Ok((*exact).to_owned());
-    }
-    let matches: Vec<&str> = accepted
+    Ok(())
+}
+
+/// Find the accepted option whose full name equals the given name.
+fn exact_option(accepted: &[&'static str], option: &str) -> Option<&'static str> {
+    accepted
         .iter()
-        .filter(|candidate| candidate.starts_with(option) && option.len() > 1)
         .copied()
-        .collect();
-    let normalized: Vec<&str> = matches
+        .find(|candidate| *candidate == option)
+}
+
+/// List the accepted options that the given name is a prefix of (a lone dash matches nothing).
+fn prefix_matches<'a>(accepted: &[&'a str], option: &str) -> Vec<&'a str> {
+    accepted
         .iter()
-        .map(|candidate| canonical_option(candidate))
+        .copied()
+        .filter(|candidate| candidate.starts_with(option) && option.len() > 1)
+        .collect()
+}
+
+/// Reduce matched option names to their canonical names, keeping the first of each.
+fn unique_canonical<'a>(matches: &[&'a str]) -> Vec<&'a str> {
+    matches
+        .iter()
+        .map(|&candidate| canonical_option(candidate))
         .fold(Vec::new(), |mut values, candidate| {
             if !values.contains(&candidate) {
                 values.push(candidate);
             }
             values
-        });
-    match normalized.as_slice() {
+        })
+}
+
+/// Pick the single option a prefix names, or explain why there is none or too many.
+fn choose_option(
+    operation: Operation,
+    option: &str,
+    normalized: &[&str],
+) -> Result<String, String> {
+    match normalized {
         [one] => Ok((*one).to_owned()),
         [] => Err(unsupported_option(operation, option)),
         _ => Err(format!(
@@ -330,17 +443,68 @@ fn option_value(option: &str) -> bool {
     crate::help::option_takes_value(option)
 }
 
+/// The groups of options that the applier functions handle.
+#[derive(Clone, Copy)]
+enum OptionGroup {
+    Location,
+    Listing,
+    Migrate,
+    Build,
+    Search,
+}
+
+/// Apply one expanded option by sending it to the applier for its group.
 fn apply_option(
     invocation: &mut Invocation,
     option: &str,
     value: Option<String>,
     redirected: bool,
 ) -> Result<(), String> {
+    match option_group(option) {
+        OptionGroup::Location => apply_location_option(invocation, option, value),
+        OptionGroup::Listing => apply_listing_option(invocation, option, value),
+        OptionGroup::Migrate => apply_migrate_option(invocation, option, value),
+        OptionGroup::Build => apply_build_option(invocation, option, value),
+        OptionGroup::Search => apply_search_option(invocation, option, value, redirected),
+    }
+}
+
+/// Name the group that owns an expanded option. Unknown names belong to the search group.
+fn option_group(option: &str) -> OptionGroup {
+    match option {
+        "--config" | "--index-path" | "--skills-root" => OptionGroup::Location,
+        "--root-only" | "--all" | "--verbose" | "--regex" => OptionGroup::Listing,
+        "--agent" | "--exclude" | "--dry-run" | "--dry-run-json-report" | "--no-confirm" => {
+            OptionGroup::Migrate
+        }
+        "--description" | "--summary" | "--discovery-depth" | "--exclude-path" => {
+            OptionGroup::Build
+        }
+        _ => OptionGroup::Search,
+    }
+}
+
+/// Apply a file selector option: the config file, the index file or the skills root.
+fn apply_location_option(
+    invocation: &mut Invocation,
+    option: &str,
+    value: Option<String>,
+) -> Result<(), String> {
     match option {
         "--config" => set_path(&mut invocation.config, option, value),
         "--index-path" => set_path(&mut invocation.index, option, value),
         "--skills-root" => set_path(&mut invocation.skills_root, option, value),
-        "--description" => set_description(invocation, value),
+        _ => unreachable!("expanded options are exhaustive"),
+    }
+}
+
+/// Apply a listing option: visibility, verbose output and the regular expression filter.
+fn apply_listing_option(
+    invocation: &mut Invocation,
+    option: &str,
+    value: Option<String>,
+) -> Result<(), String> {
+    match option {
         "--root-only" => set_scope(invocation, SkillScope::RootOnly),
         "--all" => set_scope(invocation, SkillScope::All),
         "--verbose" => {
@@ -348,11 +512,34 @@ fn apply_option(
             Ok(())
         }
         "--regex" => set_regex(invocation, value),
+        _ => unreachable!("expanded options are exhaustive"),
+    }
+}
+
+/// Apply a migrate option: the agent list and the migrate flags.
+fn apply_migrate_option(
+    invocation: &mut Invocation,
+    option: &str,
+    value: Option<String>,
+) -> Result<(), String> {
+    match option {
         "--agent" => set_agents(invocation, value),
         "--exclude" | "--dry-run" | "--dry-run-json-report" | "--no-confirm" => {
             set_migrate_flag(invocation, option);
             Ok(())
         }
+        _ => unreachable!("expanded options are exhaustive"),
+    }
+}
+
+/// Apply a build option: description, summary, discovery depth and excluded paths.
+fn apply_build_option(
+    invocation: &mut Invocation,
+    option: &str,
+    value: Option<String>,
+) -> Result<(), String> {
+    match option {
+        "--description" => set_description(invocation, value),
         "--summary" => {
             invocation.summary = true;
             Ok(())
@@ -364,6 +551,18 @@ fn apply_option(
                 .push(value.expect("value options are consumed"));
             Ok(())
         }
+        _ => unreachable!("expanded options are exhaustive"),
+    }
+}
+
+/// Apply a search option: the result count and the debug flag.
+fn apply_search_option(
+    invocation: &mut Invocation,
+    option: &str,
+    value: Option<String>,
+    redirected: bool,
+) -> Result<(), String> {
+    match option {
         "--top-n" => set_top_n(invocation, value, redirected),
         "--debug" => {
             if !redirected {
@@ -491,25 +690,41 @@ fn set_top_n(
     Ok(())
 }
 
+/// Resolve a path against the invocation directory and remove `.` and `..` segments.
 fn absolute_path(path: &Path) -> Result<PathBuf, String> {
-    let absolute = if path.is_absolute() {
-        path.to_owned()
-    } else {
-        std::env::current_dir()
-            .map_err(|_| "The invocation directory cannot be resolved. Run the command from an accessible directory.".to_owned())?
-            .join(path)
-    };
+    let absolute = anchored_path(path)?;
+    Ok(remove_dot_segments(&absolute))
+}
+
+/// Return the path itself when absolute, otherwise the path joined to the invocation directory.
+fn anchored_path(path: &Path) -> Result<PathBuf, String> {
+    if path.is_absolute() {
+        return Ok(path.to_owned());
+    }
+    let current = std::env::current_dir().map_err(|_| {
+        "The invocation directory cannot be resolved. Run the command from an accessible directory.".to_owned()
+    })?;
+    Ok(current.join(path))
+}
+
+/// Rebuild a path without `.` segments, and with each `..` removing the segment before it.
+fn remove_dot_segments(absolute: &Path) -> PathBuf {
     let mut clean = PathBuf::new();
     for part in absolute.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                clean.pop();
-            }
-            other => clean.push(other.as_os_str()),
-        }
+        push_component(&mut clean, part);
     }
-    Ok(clean)
+    clean
+}
+
+/// Add one path component to a cleaned path, applying the `.` and `..` rules.
+fn push_component(clean: &mut PathBuf, part: Component<'_>) {
+    match part {
+        Component::CurDir => {}
+        Component::ParentDir => {
+            clean.pop();
+        }
+        other => clean.push(other.as_os_str()),
+    }
 }
 
 fn missing_value(option: &str) -> String {
@@ -519,6 +734,7 @@ fn missing_value(option: &str) -> String {
 }
 
 fn operation_name(operation: Operation) -> &'static str {
+    // Flat dispatch: one arm per command, each arm only its name. It reads as one table, so it is not split.
     match operation {
         Operation::Build => "build",
         Operation::Rebuild => "rebuild",

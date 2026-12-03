@@ -78,27 +78,40 @@ pub struct Prepared {
     pub selector: Selector,
 }
 
-/// Establish the root and index without writing configuration.
-fn establish(
-    request: &MigrateRequest,
-    resolved: &Resolved,
-) -> Result<(PathBuf, PathBuf), MigrateError> {
+/// Fail when no root was given and none can be inferred from an existing index.
+fn check_established(request: &MigrateRequest, resolved: &Resolved) -> Result<(), MigrateError> {
     let established =
         request.skills_root.is_some() || !resolved.inferred_root || resolved.index_path.exists();
     if !established {
         return Err(MigrateError::new(2, NO_ROOT));
     }
-    let root = paths::native(request.skills_root.as_ref().unwrap_or(&resolved.root));
+    Ok(())
+}
+
+/// True when only the root was given, so the index belongs inside that root.
+fn index_in_root(request: &MigrateRequest, resolved: &Resolved) -> bool {
+    request.skills_root.is_some() && resolved.inferred_root && !resolved.explicit_index
+}
+
+/// The index path: the one given, else the one inside the root, else the resolved one.
+fn choose_index(request: &MigrateRequest, resolved: &Resolved, root: &Path) -> PathBuf {
     if let Some(index) = &request.index_path {
-        return Ok((root, paths::native(index)));
+        return paths::native(index);
     }
-    let only_source =
-        request.skills_root.is_some() && resolved.inferred_root && !resolved.explicit_index;
-    let index = if only_source {
-        root.join("skill-finder.index.sqlite")
-    } else {
-        paths::native(&resolved.index_path)
-    };
+    if index_in_root(request, resolved) {
+        return root.join("skill-finder.index.sqlite");
+    }
+    paths::native(&resolved.index_path)
+}
+
+/// Establish the root and index without writing configuration.
+fn establish(
+    request: &MigrateRequest,
+    resolved: &Resolved,
+) -> Result<(PathBuf, PathBuf), MigrateError> {
+    check_established(request, resolved)?;
+    let root = paths::native(request.skills_root.as_ref().unwrap_or(&resolved.root));
+    let index = choose_index(request, resolved, &root);
     Ok((root, index))
 }
 
@@ -289,34 +302,58 @@ fn mark_unselected(plans: &mut [SkillPlan], member: usize, reason: &str) {
     plans[member].reason = Some(reason.to_owned());
 }
 
-fn decide_group(ctx: &Ctx<'_>, group: &Group, plans: &mut [SkillPlan]) -> Result<(), MigrateError> {
-    let class = class_of(plans, &group.members);
-    let files = if class == SkillClass::Differing {
+/// Files that differ between the copies of a group. Empty unless the group differs.
+fn group_files(ctx: &Ctx<'_>, class: SkillClass, group: &Group) -> Vec<String> {
+    if class == SkillClass::Differing {
         differing_files(ctx.prepared, &group.members)
     } else {
         Vec::new()
-    };
+    }
+}
+
+/// Set the class of one copy and, for differing copies, the reason that lists the files.
+fn set_class(plan: &mut SkillPlan, class: SkillClass, files: &[String]) {
+    plan.class = class;
+    if !files.is_empty() {
+        plan.reason = Some(format!("differs: {}", files.join(", ")));
+    }
+}
+
+/// Mark one copy as not selected when the name or its box says so. True when it stays ticked.
+fn tick_member(ctx: &Ctx<'_>, member: usize, selected: bool, plans: &mut [SkillPlan]) -> bool {
+    let pair = (plans[member].name.clone(), plans[member].agent.clone());
+    if !selected {
+        mark_unselected(plans, member, "name not selected by --regex");
+        false
+    } else if ctx.request.unselected.contains(&pair) {
+        mark_unselected(plans, member, "not ticked");
+        false
+    } else {
+        true
+    }
+}
+
+/// Decide the ticked copies: per agent scope when several differ, else one root move.
+fn decide_ticked(ctx: &Ctx<'_>, class: SkillClass, ticked: &[usize], plans: &mut [SkillPlan]) {
+    if class == SkillClass::Differing && ticked.len() >= 2 {
+        decide_scopes(ctx, ticked, plans);
+    } else if !ticked.is_empty() {
+        decide_global(ctx, ticked, plans);
+    }
+}
+
+fn decide_group(ctx: &Ctx<'_>, group: &Group, plans: &mut [SkillPlan]) -> Result<(), MigrateError> {
+    let class = class_of(plans, &group.members);
+    let files = group_files(ctx, class, group);
     let selected = ctx.prepared.selector.selects(&group.name)?;
     let mut ticked = Vec::new();
     for member in &group.members {
-        plans[*member].class = class;
-        if !files.is_empty() {
-            plans[*member].reason = Some(format!("differs: {}", files.join(", ")));
-        }
-        let pair = (plans[*member].name.clone(), plans[*member].agent.clone());
-        if !selected {
-            mark_unselected(plans, *member, "name not selected by --regex");
-        } else if ctx.request.unselected.contains(&pair) {
-            mark_unselected(plans, *member, "not ticked");
-        } else {
+        set_class(&mut plans[*member], class, &files);
+        if tick_member(ctx, *member, selected, plans) {
             ticked.push(*member);
         }
     }
-    if class == SkillClass::Differing && ticked.len() >= 2 {
-        decide_scopes(ctx, &ticked, plans);
-    } else if !ticked.is_empty() {
-        decide_global(ctx, &ticked, plans);
-    }
+    decide_ticked(ctx, class, &ticked, plans);
     Ok(())
 }
 
@@ -477,11 +514,15 @@ struct Bootstrap {
     digest: Option<String>,
 }
 
+/// True when the agent already holds the same bootstrap skill, so nothing is installed.
+fn bootstrap_current(dest: &Path, exists: bool, boot: &Bootstrap) -> bool {
+    exists && boot.digest.is_some() && classify::digest_folder(dest) == boot.digest
+}
+
 fn bootstrap_actions(actions: &mut Actions, agent: &AgentFolder, boot: &Bootstrap, backups: &Path) {
     let dest = agent.skill_folder.join("skill-finder");
     let exists = std::fs::symlink_metadata(&dest).is_ok();
-    let same = exists && boot.digest.is_some() && classify::digest_folder(&dest) == boot.digest;
-    if same {
+    if bootstrap_current(&dest, exists, boot) {
         return;
     }
     if exists {
@@ -494,6 +535,46 @@ fn bootstrap_actions(actions: &mut Actions, agent: &AgentFolder, boot: &Bootstra
         Some(&dest),
         boot.digest.as_deref(),
     );
+}
+
+/// Actions that clear leftovers from an earlier run, or create the root when it is missing.
+fn root_actions(actions: &mut Actions, root: &Path, processed: &[&AgentFolder]) {
+    if root.exists() {
+        for left in leftovers(root, processed) {
+            actions.push(FsOp::Remove, Some(&left), None, None);
+        }
+    } else {
+        actions.push(FsOp::CreateDir, None, Some(root), None);
+    }
+}
+
+/// Actions for one agent: its scope folder, its moves, and the bootstrap when it moves anything.
+/// Returns true when the bootstrap source is needed.
+fn agent_actions(
+    actions: &mut Actions,
+    agent: &AgentFolder,
+    plans: &[SkillPlan],
+    root: &Path,
+    boot: &Bootstrap,
+    backups: &Path,
+    run_id: &str,
+) -> bool {
+    let scope = root.join(format!(".{}", agent.name));
+    if !scope.exists() {
+        actions.push(FsOp::CreateDir, None, Some(&scope), None);
+    }
+    let mine: Vec<&SkillPlan> = plans
+        .iter()
+        .filter(|p| p.agent == agent.name && is_change(p.disposition))
+        .collect();
+    for plan in &mine {
+        skill_actions(actions, plan, run_id);
+    }
+    if mine.is_empty() {
+        return false;
+    }
+    bootstrap_actions(actions, agent, boot, backups);
+    true
 }
 
 fn build_actions(
@@ -515,13 +596,7 @@ fn build_actions(
         .iter()
         .filter(|a| a.state == AgentState::Found)
         .collect();
-    if root.exists() {
-        for left in leftovers(root, &processed) {
-            actions.push(FsOp::Remove, Some(&left), None, None);
-        }
-    } else {
-        actions.push(FsOp::CreateDir, None, Some(root), None);
-    }
+    root_actions(&mut actions, root, &processed);
     let source = env.installation_dir().join("skills").join("skill-finder");
     let boot = Bootstrap {
         digest: classify::digest_folder(&source),
@@ -530,20 +605,7 @@ fn build_actions(
     let backups = env.installation_dir().join("backups").join(run_id);
     let mut needs_source = false;
     for agent in processed {
-        let scope = root.join(format!(".{}", agent.name));
-        if !scope.exists() {
-            actions.push(FsOp::CreateDir, None, Some(&scope), None);
-        }
-        let mine: Vec<&SkillPlan> = plans
-            .iter()
-            .filter(|p| p.agent == agent.name && is_change(p.disposition))
-            .collect();
-        mine.iter()
-            .for_each(|plan| skill_actions(&mut actions, plan, run_id));
-        if !mine.is_empty() {
-            needs_source = true;
-            bootstrap_actions(&mut actions, agent, &boot, &backups);
-        }
+        needs_source |= agent_actions(&mut actions, agent, plans, root, &boot, &backups, run_id);
     }
     (actions.list, needs_source && !boot.source.is_dir())
 }
@@ -653,57 +715,76 @@ fn agent_plans(prepared: &Prepared, plans: &[SkillPlan]) -> Vec<AgentPlan> {
         .collect()
 }
 
+/// The warning code and text for one agent, or none when the agent needs no warning.
+fn agent_message(agent: &AgentFolder, env: &dyn MigrateEnv) -> Option<(&'static str, String)> {
+    match &agent.state {
+        AgentState::Found => found_message(agent, env),
+        AgentState::Missing => Some(("agent_folder_missing", missing_message(agent))),
+        AgentState::RedirectMissing => Some(("agent_folder_missing", redirect_message(agent))),
+        AgentState::Unreadable(why) => Some(("agent_unreadable", unreadable_message(agent, why))),
+        AgentState::SameFolder(first) => {
+            Some(("agent_same_folder", same_folder_message(agent, first)))
+        }
+    }
+}
+
+/// A warning only for an agent that was found automatically.
+fn found_message(agent: &AgentFolder, env: &dyn MigrateEnv) -> Option<(&'static str, String)> {
+    agent
+        .discovered
+        .then(|| ("agent_discovered", discovered_message(agent, env)))
+}
+
+/// Text for an agent whose skill folder does not exist.
+fn missing_message(agent: &AgentFolder) -> String {
+    format!(
+        "Agent {}: the skill folder {} does not exist. Skipped.",
+        agent.name,
+        paths::display(&agent.skill_folder)
+    )
+}
+
+/// Text for an agent whose home folder is redirected and missing.
+fn redirect_message(agent: &AgentFolder) -> String {
+    format!(
+        "Agent {}: home folder redirected by {} and missing ({}). Skipped; the default folder is not used.",
+        agent.name,
+        agent.redirect_variable.clone().unwrap_or_default(),
+        paths::display(&agent.home)
+    )
+}
+
+/// Text for an agent whose skill folder cannot be read.
+fn unreadable_message(agent: &AgentFolder, why: &str) -> String {
+    format!(
+        "Agent {}: cannot read {}: {why}. Skipped.",
+        agent.name,
+        paths::display(&agent.skill_folder)
+    )
+}
+
+/// Text for an agent that shares its folder with an earlier agent.
+fn same_folder_message(agent: &AgentFolder, first: &str) -> String {
+    format!(
+        "Agent {} uses the same folder as {first}. The folder is processed once, under {first}.",
+        agent.name
+    )
+}
+
+/// One warning per agent that needs one, in agent order.
 fn agent_warnings(prepared: &Prepared, env: &dyn MigrateEnv) -> Vec<Warning> {
-    let mut out = Vec::new();
-    for agent in &prepared.agents {
-        let message = match &agent.state {
-            AgentState::Found if agent.discovered => {
-                Some(("agent_discovered", discovered_message(agent, env)))
-            }
-            AgentState::Found => None,
-            AgentState::Missing => Some((
-                "agent_folder_missing",
-                format!(
-                    "Agent {}: the skill folder {} does not exist. Skipped.",
-                    agent.name,
-                    paths::display(&agent.skill_folder)
-                ),
-            )),
-            AgentState::RedirectMissing => Some((
-                "agent_folder_missing",
-                format!(
-                    "Agent {}: home folder redirected by {} and missing ({}). Skipped; the default folder is not used.",
-                    agent.name,
-                    agent.redirect_variable.clone().unwrap_or_default(),
-                    paths::display(&agent.home)
-                ),
-            )),
-            AgentState::Unreadable(why) => Some((
-                "agent_unreadable",
-                format!(
-                    "Agent {}: cannot read {}: {why}. Skipped.",
-                    agent.name,
-                    paths::display(&agent.skill_folder)
-                ),
-            )),
-            AgentState::SameFolder(first) => Some((
-                "agent_same_folder",
-                format!(
-                    "Agent {} uses the same folder as {first}. The folder is processed once, under {first}.",
-                    agent.name
-                ),
-            )),
-        };
-        if let Some((code, message)) = message {
-            out.push(Warning {
+    prepared
+        .agents
+        .iter()
+        .filter_map(|agent| {
+            agent_message(agent, env).map(|(code, message)| Warning {
                 code: code.to_owned(),
                 message,
                 skill: None,
                 agent: Some(agent.name.clone()),
-            });
-        }
-    }
-    out
+            })
+        })
+        .collect()
 }
 
 fn discovered_message(agent: &AgentFolder, env: &dyn MigrateEnv) -> String {
@@ -731,15 +812,8 @@ fn quote(text: &str) -> String {
     }
 }
 
-/// The invocation as parsed, and the command that runs the plan.
-fn commands(request: &MigrateRequest) -> (String, String) {
-    let mut base = format!("skill-finder migrate --agent {}", request.agents.join(","));
-    if let Some(regex) = &request.regex {
-        base.push_str(&format!(" --regex {}", quote(regex)));
-    }
-    if request.exclude {
-        base.push_str(" --exclude");
-    }
+/// Append the path options (`--skills-root`, `--index-path`, `--config`) that were given.
+fn push_path_options(base: &mut String, request: &MigrateRequest) {
     for (flag, value) in [
         ("--skills-root", &request.skills_root),
         ("--index-path", &request.index_path),
@@ -749,15 +823,37 @@ fn commands(request: &MigrateRequest) -> (String, String) {
             base.push_str(&format!(" {flag} {}", quote(&paths::display(value))));
         }
     }
+}
+
+/// The invocation as parsed, without the run-only flags.
+fn base_command(request: &MigrateRequest) -> String {
+    let mut base = format!("skill-finder migrate --agent {}", request.agents.join(","));
+    if let Some(regex) = &request.regex {
+        base.push_str(&format!(" --regex {}", quote(regex)));
+    }
+    if request.exclude {
+        base.push_str(" --exclude");
+    }
+    push_path_options(&mut base, request);
+    base
+}
+
+/// Append a flag to the text when the condition holds.
+fn push_flag(text: &mut String, on: bool, flag: &str) {
+    if on {
+        text.push_str(flag);
+    }
+}
+
+/// The invocation as parsed, and the command that runs the plan.
+fn commands(request: &MigrateRequest) -> (String, String) {
+    let base = base_command(request);
     let mut command = base.clone();
-    if request.dry_run {
-        command.push_str(" --dry-run");
-    }
-    if request.no_confirm {
-        command.push_str(" --no-confirm");
-    }
-    base.push_str(" --no-confirm");
-    (command, base)
+    push_flag(&mut command, request.dry_run, " --dry-run");
+    push_flag(&mut command, request.no_confirm, " --no-confirm");
+    let mut real_command = base;
+    real_command.push_str(" --no-confirm");
+    (command, real_command)
 }
 
 fn leftover_warnings(actions: &[FsAction]) -> Vec<Warning> {

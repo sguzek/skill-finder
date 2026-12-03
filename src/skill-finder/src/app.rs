@@ -32,29 +32,45 @@ pub struct StartupArgs {
 
 /// Resolve startup settings, then handle one search request.
 pub fn execute(binary: &Path, env_root: Option<&str>, input: Input<'_>) -> Outcome {
-    if let Input::Command(args) = &input
-        && help_requested(args)
-    {
+    if requests_help(&input) {
         return help_outcome();
     }
-    let startup = match input {
-        Input::Command(args) => match startup_options(args.to_vec()) {
-            Ok(options) => options,
-            Err(error) => return failure(&error, 2),
-        },
-        Input::Json(_) => StartupArgs::default(),
+    let startup = match startup_for(&input) {
+        Ok(startup) => startup,
+        Err(error) => return failure(&error, 2),
     };
     let config = match Config::load_selected(binary, env_root, startup.config.as_deref()) {
         Ok(config) => config,
         Err(error) => return failure(&error, 1),
     };
+    execute_at(
+        &config,
+        request_input(input, &startup),
+        startup.index.as_deref(),
+    )
+}
+
+/// Return whether the input is a command that asks for help.
+fn requests_help(input: &Input<'_>) -> bool {
     match input {
-        Input::Json(text) => execute_at(&config, Input::Json(text), startup.index.as_deref()),
-        Input::Command(_) => execute_at(
-            &config,
-            Input::Command(&startup.request_args),
-            startup.index.as_deref(),
-        ),
+        Input::Command(args) => help_requested(args),
+        Input::Json(_) => false,
+    }
+}
+
+/// Startup selectors from command arguments; JSON input carries none.
+fn startup_for(input: &Input<'_>) -> Result<StartupArgs, String> {
+    match input {
+        Input::Command(args) => startup_options(args.to_vec()),
+        Input::Json(_) => Ok(StartupArgs::default()),
+    }
+}
+
+/// The input for the request handler: the JSON text, or the command arguments left after startup selectors.
+fn request_input<'a>(input: Input<'a>, startup: &'a StartupArgs) -> Input<'a> {
+    match input {
+        Input::Json(text) => Input::Json(text),
+        Input::Command(_) => Input::Command(&startup.request_args),
     }
 }
 
@@ -97,41 +113,70 @@ fn search_request(
     input: Input<'_>,
     index: Option<&Path>,
 ) -> Result<String, String> {
-    let batch = match input {
-        Input::Json(text) => protocol::parse_json_batch(text, config.max_results_default),
-        Input::Command(args) => protocol::parse_command_batch(args, config.max_results_default),
-    }?;
-    let snapshot = match index.or(config.index_path.as_deref()) {
-        Some(path) => snapshot::load_file(path)?,
-        None => snapshot::load_default(&config.installation_root, &config.root)?,
-    };
+    let batch = parse_input(config, input)?;
+    let snapshot = load_snapshot(config, index)?;
     validate_agents(config, &batch.requests, &snapshot)?;
     let description = snapshot.description.clone();
-    let include_description = if batch.batch {
-        batch.requests.iter().any(|request| request.debug)
-    } else {
-        batch.requests.first().is_some_and(|request| request.debug)
-    };
+    let include_description = debug_requested(&batch);
     if batch.batch {
         return execute_batch(config, batch.requests, snapshot)
             .and_then(|line| add_index_description(line, include_description, description));
     }
-    let request = batch.requests.into_iter().next().ok_or_else(|| {
-        "The request contains no search entries. Add a query and try again.".to_owned()
-    })?;
-    if request.prepare
-        || request.external_embedding.is_some()
-        || config.embedding.provider == "external"
-    {
+    let request = single_request(batch.requests)?;
+    if uses_session_embedding(config, &request) {
         return crate::session::execute(config, request, snapshot)
             .and_then(|line| add_index_description(line, include_description, description));
     }
-    if snapshot.embedding_parameters["provider"] == "cli" {
-        return Err("The selected index uses a CLI embedding adapter. Call skill_prepare_query, encode its input with that encoder in your host session, then call skill_search with embedding and embedding_parameters.".into());
-    }
+    reject_cli_adapter(&snapshot)?;
     let selected = config.for_snapshot(&snapshot)?;
     execute_search(&selected, request, snapshot)
         .and_then(|line| add_index_description(line, include_description, description))
+}
+
+/// Parse JSON or command input into a request batch.
+fn parse_input(config: &Config, input: Input<'_>) -> Result<protocol::RequestBatch, String> {
+    match input {
+        Input::Json(text) => protocol::parse_json_batch(text, config.max_results_default),
+        Input::Command(args) => protocol::parse_command_batch(args, config.max_results_default),
+    }
+}
+
+/// Load the explicit index file, or the default index for the configured root.
+fn load_snapshot(config: &Config, index: Option<&Path>) -> Result<snapshot::Snapshot, String> {
+    match index.or(config.index_path.as_deref()) {
+        Some(path) => snapshot::load_file(path),
+        None => snapshot::load_default(&config.installation_root, &config.root),
+    }
+}
+
+/// Whether the debug description is wanted: any batch entry, or the single request.
+fn debug_requested(batch: &protocol::RequestBatch) -> bool {
+    if batch.batch {
+        return batch.requests.iter().any(|request| request.debug);
+    }
+    batch.requests.first().is_some_and(|request| request.debug)
+}
+
+/// The one request of a non-batch input.
+fn single_request(requests: Vec<protocol::Request>) -> Result<protocol::Request, String> {
+    requests.into_iter().next().ok_or_else(|| {
+        "The request contains no search entries. Add a query and try again.".to_owned()
+    })
+}
+
+/// Whether the request needs the host session embedding path.
+fn uses_session_embedding(config: &Config, request: &protocol::Request) -> bool {
+    request.prepare
+        || request.external_embedding.is_some()
+        || config.embedding.provider == "external"
+}
+
+/// Reject automatic search on an index built with a CLI embedding adapter.
+fn reject_cli_adapter(snapshot: &snapshot::Snapshot) -> Result<(), String> {
+    if snapshot.embedding_parameters["provider"] == "cli" {
+        return Err("The selected index uses a CLI embedding adapter. Call skill_prepare_query, encode its input with that encoder in your host session, then call skill_search with embedding and embedding_parameters.".into());
+    }
+    Ok(())
 }
 
 fn add_index_description(
@@ -200,37 +245,72 @@ fn execute_search(
     let normalized_query = config
         .embedding
         .query_input(&preprocess::normalize(&request.query));
-    let query_tokens = if request.debug {
-        Some(embedder.tokens(&normalized_query)?)
-    } else {
-        None
-    };
-    let results = if snapshot.records.is_empty() {
-        Vec::new()
-    } else {
-        let vector = embedder.embed(&normalized_query)?;
-        search::rank_query_selected(
-            &request.query,
-            &vector,
-            &snapshot.records,
-            request.top_n,
-            config.root_only,
-            effective_agent(config, &request),
-        )?
-    };
-    let results = if request.debug {
-        serde_json::Value::Array(enrich_results(results, &snapshot.records, &*embedder)?)
-    } else {
-        serde_json::to_value(results).map_err(|_| {
-            "The search results cannot be serialized. Check the published index and run: skill-finder build".to_owned()
-        })?
-    };
+    let query_tokens = query_tokens_for(request.debug, &mut *embedder, &normalized_query)?;
+    let results = ranked_for_search(
+        config,
+        &request,
+        &snapshot,
+        &mut *embedder,
+        &normalized_query,
+    )?;
+    let results = render_results(request.debug, results, &snapshot.records, &*embedder)?;
     let debug = query_tokens.map(|query_tokens| DebugMetadata {
         query: request.query,
         query_tokens,
         tokenization: embedder.tokenization(),
     });
     success_response(results, debug)
+}
+
+/// Tokens of the normalized query when debug output is requested.
+fn query_tokens_for(
+    debug: bool,
+    embedder: &mut dyn embed::Embedder,
+    query: &str,
+) -> Result<Option<Vec<String>>, String> {
+    if !debug {
+        return Ok(None);
+    }
+    Ok(Some(embedder.tokens(query)?))
+}
+
+/// Embed the query and rank the selected records; an empty index ranks nothing.
+fn ranked_for_search(
+    config: &Config,
+    request: &protocol::Request,
+    snapshot: &snapshot::Snapshot,
+    embedder: &mut dyn embed::Embedder,
+    query: &str,
+) -> Result<Vec<search::SearchResult>, String> {
+    if snapshot.records.is_empty() {
+        return Ok(Vec::new());
+    }
+    let vector = embedder.embed(query)?;
+    search::rank_query_selected(
+        &request.query,
+        &vector,
+        &snapshot.records,
+        request.top_n,
+        config.root_only,
+        effective_agent(config, request),
+    )
+}
+
+/// Serialize the ranked results, with query tokens for each record in debug output.
+fn render_results(
+    debug: bool,
+    results: Vec<search::SearchResult>,
+    records: &[snapshot::SkillRecord],
+    embedder: &dyn embed::Embedder,
+) -> Result<serde_json::Value, String> {
+    if debug {
+        return Ok(serde_json::Value::Array(enrich_results(
+            results, records, embedder,
+        )?));
+    }
+    serde_json::to_value(results).map_err(|_| {
+        "The search results cannot be serialized. Check the published index and run: skill-finder build".to_owned()
+    })
 }
 
 #[derive(serde::Serialize)]
@@ -301,6 +381,15 @@ fn validate_batch_entry(
     if snapshot.records.is_empty() {
         return Ok(());
     }
+    validate_automatic_entry(config, position, snapshot)
+}
+
+/// Reject an automatic batch entry when the provider or index needs a host-supplied vector.
+fn validate_automatic_entry(
+    config: &Config,
+    position: usize,
+    snapshot: &snapshot::Snapshot,
+) -> Result<(), String> {
     if config.embedding.provider == "external" {
         return Err(batch_error(
             position,
@@ -355,23 +444,57 @@ fn execute_batch_entries(
     snapshot: snapshot::Snapshot,
     mut auto: Option<Box<dyn embed::Embedder>>,
 ) -> Result<String, String> {
+    let (groups, diagnostics) = collect_batch_entries(config, requests, &snapshot, &mut auto)?;
+    let merged = search::merge_results(groups);
+    let debug = !diagnostics.is_empty();
+    let results = batch_results(merged, debug, &snapshot, &mut auto)?;
+    batch_response(results, diagnostics)
+}
+
+/// Each batch entry's query text paired with its ranked results.
+type BatchGroups = Vec<(String, Vec<search::SearchResult>)>;
+
+/// Run each batch entry in order, collecting its results and any debug diagnostics.
+fn collect_batch_entries(
+    config: &Config,
+    requests: Vec<protocol::Request>,
+    snapshot: &snapshot::Snapshot,
+    auto: &mut Option<Box<dyn embed::Embedder>>,
+) -> Result<(BatchGroups, Vec<BatchDebug>), String> {
     let mut groups = Vec::with_capacity(requests.len());
     let mut diagnostics = Vec::new();
     for (position, request) in requests.into_iter().enumerate() {
         let index = position + 1;
-        let result = batch_entry(config, &request, index, &snapshot, &mut auto)?;
+        let result = batch_entry(config, &request, index, snapshot, auto)?;
         groups.push((request.query.clone(), result));
         if request.debug {
-            diagnostics.push(batch_debug(&request, index, &snapshot, &mut auto)?);
+            diagnostics.push(batch_debug(&request, index, snapshot, auto)?);
         }
     }
-    let merged = search::merge_results(groups);
+    Ok((groups, diagnostics))
+}
+
+/// The merged batch results as JSON, with query tokens when debug output was requested.
+fn batch_results(
+    merged: Vec<search::SearchResult>,
+    debug: bool,
+    snapshot: &snapshot::Snapshot,
+    auto: &mut Option<Box<dyn embed::Embedder>>,
+) -> Result<serde_json::Value, String> {
+    if debug {
+        return Ok(serde_json::Value::Array(enrich_batch_results(
+            merged, snapshot, auto,
+        )?));
+    }
+    serde_json::to_value(merged).map_err(|_| serialization_error())
+}
+
+/// Build the one-line batch response with its results and optional query diagnostics.
+fn batch_response(
+    results: serde_json::Value,
+    diagnostics: Vec<BatchDebug>,
+) -> Result<String, String> {
     let debug = !diagnostics.is_empty();
-    let results = if debug {
-        serde_json::Value::Array(enrich_batch_results(merged, &snapshot, &mut auto)?)
-    } else {
-        serde_json::to_value(merged).map_err(|_| serialization_error())?
-    };
     let mut response = serde_json::Map::new();
     response.insert("results".into(), results);
     if debug {
@@ -542,44 +665,74 @@ pub fn startup_options(args: Vec<String>) -> Result<StartupArgs, String> {
     let mut options = StartupArgs::default();
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
-        let name = arg.split('=').next().unwrap_or(&arg);
-        if crate::help::retired_option(name) {
-            return Err(format!(
-                "The option `{name}` is not supported. Use --index-path to select an index file."
-            ));
-        }
+        reject_retired(&arg)?;
         if arg == "--top-n" {
-            options.request_args.push(arg);
-            if let Some(value) = args.next() {
-                options.request_args.push(value);
-            }
+            push_top_n(&mut options, arg, &mut args);
             continue;
         }
         if let Some((name, inline)) = startup_option(&arg) {
-            let value = match inline {
-                Some(value) => value.to_owned(),
-                None => match args.next_if(|value| !value.starts_with("--")) {
-                    Some(value) => value,
-                    None => return Err(required_path(name)),
-                },
-            };
-            if value.trim().is_empty() {
-                return Err(required_path(name));
-            }
-            let path = std::path::absolute(value).map_err(|_| {
-                format!("The {name} path cannot be resolved. Check the current directory and supply an accessible file path.")
-            })?;
-            let slot = if name == "--config" {
-                &mut options.config
-            } else {
-                &mut options.index
-            };
-            set_selection(slot, path, name)?;
+            let value = selection_value(name, inline, &mut args)?;
+            apply_selection(&mut options, name, value)?;
         } else {
             options.request_args.push(arg);
         }
     }
     Ok(options)
+}
+
+/// Reject a selector name that the application no longer supports.
+fn reject_retired(arg: &str) -> Result<(), String> {
+    let name = arg.split('=').next().unwrap_or(arg);
+    if crate::help::retired_option(name) {
+        return Err(format!(
+            "The option `{name}` is not supported. Use --index-path to select an index file."
+        ));
+    }
+    Ok(())
+}
+
+/// Keep --top-n and the argument after it with the request arguments.
+fn push_top_n(
+    options: &mut StartupArgs,
+    arg: String,
+    args: &mut std::iter::Peekable<std::vec::IntoIter<String>>,
+) {
+    options.request_args.push(arg);
+    if let Some(value) = args.next() {
+        options.request_args.push(value);
+    }
+}
+
+/// The value of a path selector: its inline value, or the next argument that is not a selector.
+fn selection_value(
+    name: &str,
+    inline: Option<&str>,
+    args: &mut std::iter::Peekable<std::vec::IntoIter<String>>,
+) -> Result<String, String> {
+    let value = match inline {
+        Some(value) => value.to_owned(),
+        None => match args.next_if(|value| !value.starts_with("--")) {
+            Some(value) => value,
+            None => return Err(required_path(name)),
+        },
+    };
+    if value.trim().is_empty() {
+        return Err(required_path(name));
+    }
+    Ok(value)
+}
+
+/// Resolve a path selector and store it in its slot, rejecting a conflicting second value.
+fn apply_selection(options: &mut StartupArgs, name: &str, value: String) -> Result<(), String> {
+    let path = std::path::absolute(value).map_err(|_| {
+        format!("The {name} path cannot be resolved. Check the current directory and supply an accessible file path.")
+    })?;
+    let slot = if name == "--config" {
+        &mut options.config
+    } else {
+        &mut options.index
+    };
+    set_selection(slot, path, name)
 }
 
 /// Preserve the original index-only startup parser for existing callers.
@@ -649,4 +802,132 @@ fn debug_result(result: &search::SearchResult, tokens: Vec<String>) -> serde_jso
         value["agent"] = serde_json::json!(agent);
     }
     value
+}
+
+#[cfg(test)]
+mod refactor_tests {
+    use super::*;
+    use std::fs;
+
+    fn config_with(toml: &str) -> Config {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("skill-finder.toml"), toml).unwrap();
+        Config::load(
+            &bin.join("skill-finder.exe"),
+            Some(root.path().to_str().unwrap()),
+        )
+        .unwrap()
+    }
+
+    fn api_identity() -> serde_json::Value {
+        serde_json::json!({"provider":"api","model":"fixture-model","preprocessing_version":2,"dimensions":2})
+    }
+
+    fn snapshot_with(
+        records: Vec<snapshot::SkillRecord>,
+        parameters: serde_json::Value,
+    ) -> snapshot::Snapshot {
+        snapshot::Snapshot {
+            records,
+            embedding_parameters: parameters,
+            description: None,
+            database: None,
+        }
+    }
+
+    fn one_record() -> snapshot::SkillRecord {
+        snapshot::SkillRecord {
+            name: "review".into(),
+            description: "Review".into(),
+            file: "C:/skills/review/SKILL.md".into(),
+            embedding_text: "review".into(),
+            embedding: vec![1.0, 0.0],
+            nested: false,
+            duplicate: false,
+            agent: None,
+        }
+    }
+
+    fn request(prepare: bool, external: Option<protocol::ExternalEmbedding>) -> protocol::Request {
+        protocol::Request {
+            query: "code review".into(),
+            top_n: 5,
+            debug: false,
+            prepare,
+            external_embedding: external,
+            agent: None,
+        }
+    }
+
+    #[test]
+    fn batch_entry_asking_for_preparation_is_rejected_with_its_position() {
+        // Preparation inside a batch fails at its own one-based position, before any embedding check.
+        let config = config_with("");
+        let snapshot = snapshot_with(vec![one_record()], api_identity());
+        let error = validate_batch_entry(&config, &request(true, None), 3, &snapshot).unwrap_err();
+        assert_eq!(
+            error,
+            "Batch entry 3: skill_prepare_query is not supported in a search batch. Prepare this query with a separate request, then include its embedding and embedding_parameters in a batch search entry."
+        );
+    }
+
+    #[test]
+    fn batch_entry_on_an_empty_index_needs_no_embedding_check() {
+        // An empty index accepts an entry even when its provider needs a host-supplied embedding.
+        let config = config_with("[embedding]\nprovider='external'\n");
+        let snapshot = snapshot_with(Vec::new(), api_identity());
+        assert!(validate_batch_entry(&config, &request(false, None), 1, &snapshot).is_ok());
+    }
+
+    #[test]
+    fn batch_entry_with_a_supplied_vector_of_the_wrong_size_reports_both_sizes() {
+        // A supplied vector must match the size of the indexed embeddings.
+        let config = config_with("");
+        let snapshot = snapshot_with(vec![one_record()], api_identity());
+        let supplied = protocol::ExternalEmbedding {
+            vector: vec![1.0, 0.0, 0.0],
+            parameters: api_identity(),
+        };
+        let error = validate_batch_entry(&config, &request(false, Some(supplied)), 2, &snapshot)
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "Batch entry 2: The session embedding has 3 dimensions but the index requires 2. Use the model and dimensions returned by skill_prepare_query."
+        );
+    }
+
+    #[test]
+    fn batch_entry_on_an_external_provider_requires_a_prepared_embedding() {
+        // An external provider with no supplied vector asks the host for a prepared embedding.
+        let config = config_with("[embedding]\nprovider='external'\n");
+        let snapshot = snapshot_with(vec![one_record()], api_identity());
+        let error = validate_batch_entry(&config, &request(false, None), 2, &snapshot).unwrap_err();
+        assert_eq!(
+            error,
+            "Batch entry 2: This session search requires an embedding. Call skill_prepare_query, encode its input with the declared encoder, then call skill_search with embedding and embedding_parameters."
+        );
+    }
+
+    #[test]
+    fn batch_entry_on_a_cli_index_requires_the_host_encoder() {
+        // An index built by a CLI adapter cannot be searched by automatic embedding.
+        let config = config_with("");
+        let cli = serde_json::json!({"provider":"cli","model":"encoder","preprocessing_version":2,"dimensions":2});
+        let snapshot = snapshot_with(vec![one_record()], cli);
+        let error = validate_batch_entry(&config, &request(false, None), 2, &snapshot).unwrap_err();
+        assert_eq!(
+            error,
+            "Batch entry 2: The selected index uses a CLI embedding adapter. Call skill_prepare_query, encode its input with that encoder in your host session, then call skill_search with embedding and embedding_parameters."
+        );
+    }
+
+    #[test]
+    fn batch_entry_on_a_local_index_with_automatic_encoding_is_accepted() {
+        // A normal automatic entry on a populated index passes validation.
+        let config = config_with("");
+        let snapshot = snapshot_with(vec![one_record()], api_identity());
+        assert!(validate_batch_entry(&config, &request(false, None), 1, &snapshot).is_ok());
+    }
 }

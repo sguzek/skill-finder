@@ -61,29 +61,44 @@ pub fn resolve(arg: Option<&Path>, cwd: &Path) -> Result<PathBuf, PersistError> 
     let Some(arg) = arg else {
         return Ok(cwd.join(DEFAULT_NAME));
     };
-    let typed = arg.to_string_lossy();
-    let trailing = typed.ends_with('/') || typed.ends_with('\\');
-    let joined = if arg.is_absolute() {
-        arg.to_path_buf()
-    } else {
-        cwd.join(arg)
-    };
-    let full: PathBuf = joined.components().collect();
-    if trailing || full.is_dir() {
+    let full = full_path(arg, cwd);
+    if is_folder_request(arg, &full) {
         return in_folder(&full);
     }
-    let file = if full.extension().is_none() {
-        let mut name = full.clone().into_os_string();
-        name.push(".json");
-        PathBuf::from(name)
-    } else {
-        full
-    };
+    let file = with_json_extension(full);
     let folder = file.parent().map(Path::to_path_buf).unwrap_or_default();
     if !folder.is_dir() {
         return Err(missing_folder(&folder));
     }
     Ok(file)
+}
+
+/// The typed location made full: relative locations join the current folder; `.` parts drop out.
+fn full_path(arg: &Path, cwd: &Path) -> PathBuf {
+    let joined = if arg.is_absolute() {
+        arg.to_path_buf()
+    } else {
+        cwd.join(arg)
+    };
+    joined.components().collect()
+}
+
+/// True when the typed text ends with a separator, or the full location is an existing folder.
+fn is_folder_request(arg: &Path, full: &Path) -> bool {
+    let typed = arg.to_string_lossy();
+    let trailing = typed.ends_with('/') || typed.ends_with('\\');
+    trailing || full.is_dir()
+}
+
+/// Adds `.json` to a location that has no extension; any other location is returned unchanged.
+fn with_json_extension(full: PathBuf) -> PathBuf {
+    if full.extension().is_none() {
+        let mut name = full.into_os_string();
+        name.push(".json");
+        PathBuf::from(name)
+    } else {
+        full
+    }
 }
 
 fn in_folder(folder: &Path) -> Result<PathBuf, PersistError> {
@@ -99,23 +114,30 @@ fn in_folder(folder: &Path) -> Result<PathBuf, PersistError> {
 /// opened for writing without changing it.
 pub fn check_writable(file: &Path) -> Result<(), PersistError> {
     let folder = file.parent().unwrap_or_else(|| Path::new("."));
+    if !probe_folder_writable(folder) || file.is_dir() || existing_file_is_locked(file) {
+        return Err(not_writeable(file));
+    }
+    Ok(())
+}
+
+/// True when a temporary file can be created in the folder. The probe file is removed again.
+fn probe_folder_writable(folder: &Path) -> bool {
     let probe = folder.join(format!(".skill-finder-probe-{}.tmp", std::process::id()));
     let created = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&probe);
     if created.is_err() {
-        return Err(not_writeable(file));
+        return false;
     }
     drop(created);
     let _ = fs::remove_file(&probe);
-    if file.is_dir() {
-        return Err(not_writeable(file));
-    }
-    if file.exists() && fs::OpenOptions::new().write(true).open(file).is_err() {
-        return Err(not_writeable(file));
-    }
-    Ok(())
+    true
+}
+
+/// True when the file exists but cannot be opened for writing.
+fn existing_file_is_locked(file: &Path) -> bool {
+    file.exists() && fs::OpenOptions::new().write(true).open(file).is_err()
 }
 
 /// The format a file name asks for: `.txt`, `.text` and `.md` give text; everything else JSON.
@@ -150,4 +172,115 @@ pub fn write(plan: &MigratePlan, file: &Path) -> Result<(), PersistError> {
         return Err(not_writeable(file));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod refactor_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn full_path_joins_a_relative_location_to_the_current_folder_and_drops_dot_parts() {
+        let cwd = Path::new("base");
+        assert_eq!(
+            full_path(Path::new("a/./b"), cwd),
+            Path::new("base").join("a").join("b")
+        );
+    }
+
+    #[test]
+    fn full_path_keeps_an_absolute_location_and_ignores_the_current_folder() {
+        let tmp = TempDir::new().unwrap();
+        let target = tmp.path().join("x.json");
+        assert_eq!(full_path(&target, Path::new("elsewhere")), target);
+    }
+
+    #[test]
+    fn a_trailing_separator_makes_a_folder_request_even_when_the_folder_is_missing() {
+        assert!(is_folder_request(
+            Path::new("missing/"),
+            Path::new("missing")
+        ));
+        assert!(is_folder_request(
+            Path::new("missing\\"),
+            Path::new("missing")
+        ));
+    }
+
+    #[test]
+    fn an_existing_folder_without_a_separator_is_a_folder_request() {
+        let tmp = TempDir::new().unwrap();
+        assert!(is_folder_request(Path::new("plan"), tmp.path()));
+    }
+
+    #[test]
+    fn a_missing_name_without_a_separator_is_not_a_folder_request() {
+        let tmp = TempDir::new().unwrap();
+        assert!(!is_folder_request(
+            Path::new("nothere"),
+            &tmp.path().join("nothere")
+        ));
+    }
+
+    #[test]
+    fn a_name_without_an_extension_gets_json_and_a_name_with_one_is_kept() {
+        assert_eq!(
+            with_json_extension(PathBuf::from("plan")),
+            PathBuf::from("plan.json")
+        );
+        assert_eq!(
+            with_json_extension(PathBuf::from("a.txt")),
+            PathBuf::from("a.txt")
+        );
+    }
+
+    #[test]
+    fn the_probe_is_writable_in_an_ordinary_folder_and_leaves_nothing_behind() {
+        let tmp = TempDir::new().unwrap();
+        assert!(probe_folder_writable(tmp.path()));
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn the_probe_fails_for_a_missing_folder() {
+        let tmp = TempDir::new().unwrap();
+        assert!(!probe_folder_writable(&tmp.path().join("missing")));
+    }
+
+    #[test]
+    fn a_missing_file_is_not_locked() {
+        let tmp = TempDir::new().unwrap();
+        assert!(!existing_file_is_locked(&tmp.path().join("missing.json")));
+    }
+
+    #[test]
+    fn a_read_only_existing_file_is_locked() {
+        let tmp = TempDir::new().unwrap();
+        let file = tmp.path().join("plan.json");
+        fs::write(&file, "x").unwrap();
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&file, permissions).unwrap();
+        assert!(existing_file_is_locked(&file));
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&file, permissions).unwrap();
+    }
+
+    #[test]
+    fn a_folder_given_as_the_plan_file_is_not_writeable_with_exit_one() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("plan.json");
+        fs::create_dir(&dir).unwrap();
+        let error = check_writable(&dir).unwrap_err();
+        assert_eq!(error.exit_code, 1);
+        assert_eq!(
+            error.message,
+            format!(
+                "Output location {} is not writeable. Choose another location with --persist-plan PATH.",
+                dir.display()
+            )
+        );
+    }
 }

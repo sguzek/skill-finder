@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 const DEFAULT_MODEL: &str = "BAAI/bge-small-en-v1.5";
 const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
 const DEFAULT_MAX_RESULTS: usize = 5;
+const MAX_RESULTS_MESSAGE: &str = "output.max_results_default must be an integer from 1 to 100. Set it to a value in that range in skill-finder.toml or skill-finder.local.toml.";
 
 /// Effective finder configuration.
 #[derive(Clone, Debug)]
@@ -158,6 +159,14 @@ fn parse_consumed(value: &toml::Value) -> Result<FileConfig, String> {
         return Err("The configuration root must be a TOML table. Correct skill-finder.toml or skill-finder.local.toml.".into());
     };
     let mut config = FileConfig::default();
+    check_skills_table(root_table)?;
+    read_embedding(root_table, &mut config)?;
+    read_max_results(root_table, &mut config)?;
+    Ok(config)
+}
+
+/// Reject a `skills` setting that is present but not a table.
+fn check_skills_table(root_table: &toml::map::Map<String, toml::Value>) -> Result<(), String> {
     if let Some(section) = root_table.get("skills")
         && !section.is_table()
     {
@@ -166,25 +175,50 @@ fn parse_consumed(value: &toml::Value) -> Result<FileConfig, String> {
                 .into(),
         );
     }
-    if let Some(embedding) = consumed_section(root_table, "embedding")? {
-        config.embedding.provider = string_value(
-            embedding,
-            "provider",
-            "embedding.provider",
-            &config.embedding.provider,
-        )?;
-        config.embedding.api_key_env =
-            optional_string(embedding, "api_key_env", "embedding.api_key_env")?;
-    }
-    if let Some(output) = consumed_section(root_table, "output")?
-        && let Some(value) = output.get("max_results_default")
-    {
-        let integer = value.as_integer().filter(|number| *number >= 0).ok_or_else(|| {
-                "output.max_results_default must be an integer from 1 to 100. Set it to a value in that range in skill-finder.toml or skill-finder.local.toml.".to_string()
-            })?;
-        config.max_results_default = usize::try_from(integer).map_err(|_| "output.max_results_default must be an integer from 1 to 100. Set it to a value in that range in skill-finder.toml or skill-finder.local.toml.".to_string())?;
-    }
-    Ok(config)
+    Ok(())
+}
+
+/// Read the provider and API key variable from the `embedding` section, when present.
+fn read_embedding(
+    root_table: &toml::map::Map<String, toml::Value>,
+    config: &mut FileConfig,
+) -> Result<(), String> {
+    let Some(embedding) = consumed_section(root_table, "embedding")? else {
+        return Ok(());
+    };
+    config.embedding.provider = string_value(
+        embedding,
+        "provider",
+        "embedding.provider",
+        &config.embedding.provider,
+    )?;
+    config.embedding.api_key_env =
+        optional_string(embedding, "api_key_env", "embedding.api_key_env")?;
+    Ok(())
+}
+
+/// Read the result limit from the `output` section, when present.
+fn read_max_results(
+    root_table: &toml::map::Map<String, toml::Value>,
+    config: &mut FileConfig,
+) -> Result<(), String> {
+    let Some(output) = consumed_section(root_table, "output")? else {
+        return Ok(());
+    };
+    let Some(value) = output.get("max_results_default") else {
+        return Ok(());
+    };
+    config.max_results_default = max_results_value(value)?;
+    Ok(())
+}
+
+/// Convert a configured result limit to a non-negative count, or fail with the limit message.
+fn max_results_value(value: &toml::Value) -> Result<usize, String> {
+    let integer = value
+        .as_integer()
+        .filter(|number| *number >= 0)
+        .ok_or_else(|| MAX_RESULTS_MESSAGE.to_string())?;
+    usize::try_from(integer).map_err(|_| MAX_RESULTS_MESSAGE.to_string())
 }
 
 fn consumed_section<'a>(
@@ -226,6 +260,16 @@ fn optional_string(
             "{setting} must be a string. Correct that setting in skill-finder.toml or skill-finder.local.toml."
         )),
     }
+}
+
+/// Return true when a parameter map uses a field reserved for the request itself.
+fn has_reserved_key(parameters: &std::collections::BTreeMap<String, Value>) -> bool {
+    parameters.keys().any(|key| {
+        matches!(
+            key.as_str(),
+            "model" | "input" | "dimensions" | "encoding_format"
+        )
+    })
 }
 
 fn normalize_model(value: &str) -> String {
@@ -297,6 +341,12 @@ impl EmbeddingOptions {
 
     /// Add vector-affecting preparation options to a publication identity.
     pub fn add_identity(&self, identity: &mut Value, model: &str) {
+        self.add_prefix_identity(identity, model);
+        self.add_parameter_identity(identity);
+    }
+
+    /// Add the query and document prefixes to a publication identity when they are set.
+    fn add_prefix_identity(&self, identity: &mut Value, model: &str) {
         let query_prefix = self.effective_query_prefix(model);
         if !query_prefix.is_empty() {
             identity["query_prefix"] = json!(query_prefix);
@@ -304,6 +354,10 @@ impl EmbeddingOptions {
         if !self.document_prefix.is_empty() {
             identity["document_prefix"] = json!(self.document_prefix);
         }
+    }
+
+    /// Add the dimension and provider parameters to a publication identity when they are set.
+    fn add_parameter_identity(&self, identity: &mut Value) {
         if let Some(dimensions) = self.dimensions {
             identity["dimensions"] = json!(dimensions);
         }
@@ -317,23 +371,22 @@ impl EmbeddingOptions {
 
     /// Reject invalid limits and parameters that replace the embedding contract.
     pub fn validate(&self) -> Result<(), String> {
-        if self.dimensions == Some(0)
-            || !(1..=256).contains(&self.batch_size)
-            || self.cli_timeout_seconds == 0
-        {
+        if !self.has_valid_limits() {
             return Err("Embedding dimensions, batch_size, or cli_timeout_seconds are invalid. Use positive dimensions, batch_size from 1 to 256, and a positive timeout in skill-finder.toml.".into());
         }
         for parameters in [&self.document_parameters, &self.query_parameters] {
-            if parameters.keys().any(|key| {
-                matches!(
-                    key.as_str(),
-                    "model" | "input" | "dimensions" | "encoding_format"
-                )
-            }) {
+            if has_reserved_key(parameters) {
                 return Err("Embedding parameters replace a reserved request field. Remove model, input, dimensions, and encoding_format from document_parameters and query_parameters.".into());
             }
         }
         Ok(())
+    }
+
+    /// Return true when dimensions, batch size and timeout are within their limits.
+    fn has_valid_limits(&self) -> bool {
+        self.dimensions != Some(0)
+            && (1..=256).contains(&self.batch_size)
+            && self.cli_timeout_seconds != 0
     }
 }
 

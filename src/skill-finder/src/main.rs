@@ -1,4 +1,5 @@
 //! One executable for index maintenance, read-only search and standalone help.
+#![cfg_attr(not(test), warn(clippy::cognitive_complexity))]
 
 mod checklist;
 
@@ -26,19 +27,12 @@ fn main() {
 
 fn run() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let command = match args
-        .first()
-        .map(|word| help::resolve_command(word))
-        .transpose()
-    {
-        Ok(command) => command.flatten(),
+    let command = match first_command(&args) {
+        Ok(command) => command,
         Err(error) => return fail(&error, 2, false),
     };
     if help::requested(&args) {
-        return emit(Outcome {
-            line: help::render(help::topic(&args)),
-            exit_code: 0,
-        });
+        return print_help(&args);
     }
     let search_output = !matches!(
         command,
@@ -49,34 +43,62 @@ fn run() -> i32 {
         Ok(invocation) => invocation,
         Err(error) => return fail(&error, 2, search_output),
     };
-    if let Some(error) = terminal_requirement(&invocation) {
-        return fail(error, 2, false);
-    }
-    let plan_file = match plan_file(&invocation) {
-        Ok(file) => file,
-        Err(error) => return fail(&error.message, error.exit_code, false),
-    };
-    let binary = match std::env::current_exe() {
-        Ok(binary) => binary,
-        Err(_) => {
-            return fail(
-                "The utility cannot determine its executable location. Check executable access and retry the command.",
-                1,
-                search_output,
-            );
+    match prepare(&invocation, search_output) {
+        Ok((resolved, plan_file)) => {
+            execute(&invocation, &resolved, redirected, plan_file.as_deref())
         }
-    };
+        Err(code) => code,
+    }
+}
+
+/// The command named by the first argument; no argument means no command.
+fn first_command(args: &[String]) -> Result<Option<&'static str>, String> {
+    match args.first() {
+        Some(word) => help::resolve_command(word),
+        None => Ok(None),
+    }
+}
+
+/// Print the help for the command named first, or the global help.
+fn print_help(args: &[String]) -> i32 {
+    emit(Outcome {
+        line: help::render(help::topic(args)),
+        exit_code: 0,
+    })
+}
+
+/// Check the terminal, plan file, executable location and settings before a command runs.
+/// A failure is printed here and its exit code is returned as the error.
+fn prepare(
+    invocation: &Invocation,
+    search_output: bool,
+) -> Result<(settings::Resolved, Option<PathBuf>), i32> {
+    if let Some(error) = terminal_requirement(invocation) {
+        return Err(fail(error, 2, false));
+    }
+    let plan_file =
+        plan_file(invocation).map_err(|error| fail(&error.message, error.exit_code, false))?;
+    let binary = binary_location(std::env::current_exe(), search_output)?;
     let env_root = std::env::var("SKILL_ROOT").ok();
-    let resolved = match settings::load(
+    let resolved = settings::load(
         &binary,
         env_root.as_deref(),
         invocation.config.as_deref(),
         invocation.index.as_deref(),
-    ) {
-        Ok(resolved) => resolved,
-        Err(error) => return fail(&error, 1, search_output),
-    };
-    execute(&invocation, &resolved, redirected, plan_file.as_deref())
+    )
+    .map_err(|error| fail(&error, 1, search_output))?;
+    Ok((resolved, plan_file))
+}
+
+/// The executable location, or a printed failure with exit code 1.
+fn binary_location(location: io::Result<PathBuf>, search_output: bool) -> Result<PathBuf, i32> {
+    location.map_err(|_| {
+        fail(
+            "The utility cannot determine its executable location. Check executable access and retry the command.",
+            1,
+            search_output,
+        )
+    })
 }
 
 /// Where `--persist-plan` will save the plan. Checked before anything else is read, so a
@@ -161,15 +183,22 @@ fn seed_agents(invocation: &Invocation, resolved: &settings::Resolved) {
 
 /// The reason a real `migrate` run cannot start without a terminal, checked before any read.
 fn terminal_requirement(invocation: &Invocation) -> Option<&'static str> {
-    if invocation.operation != Operation::Migrate || invocation.dry_run || invocation.dry_run_json {
-        return None;
-    }
-    if invocation.regex.is_some() || interactive() {
+    if !needs_terminal(invocation, interactive()) {
         return None;
     }
     Some(
         "Migrate needs a terminal to show its checklist, and redirected input is never read. Run it in a terminal, or add --regex PATTERN to select skills by name, or add --dry-run to preview the plan.",
     )
+}
+
+/// Whether a real migrate run without `--regex` must show the checklist, which needs a terminal.
+fn needs_terminal(invocation: &Invocation, interactive: bool) -> bool {
+    is_real_migrate(invocation) && invocation.regex.is_none() && !interactive
+}
+
+/// Whether the command is a `migrate` run that changes files, not a dry run.
+fn is_real_migrate(invocation: &Invocation) -> bool {
+    invocation.operation == Operation::Migrate && !invocation.dry_run && !invocation.dry_run_json
 }
 
 fn interactive() -> bool {
@@ -238,8 +267,7 @@ fn real_run(
     plan_file: Option<&Path>,
 ) -> Result<i32, MigrateError> {
     if request.regex.is_none() && !choose_skills(request, resolved, env)? {
-        println!("Cancelled. Nothing was changed.");
-        return Ok(0);
+        return Ok(cancel());
     }
     let plan = migrate::plan(request, resolved, env)?;
     if let Some(file) = plan_file {
@@ -247,13 +275,26 @@ fn real_run(
     }
     let moves = plan.totals.move_global + plan.totals.move_scope;
     let folders = moves + plan.totals.remove_duplicate;
-    if !request.no_confirm && !confirm(moves, folders)? {
-        println!("Cancelled. Nothing was changed.");
-        return Ok(0);
+    if !proceed(request.no_confirm, moves, folders)? {
+        return Ok(cancel());
     }
     let report = migrate::execute(&plan, resolved, env)?;
     print!("{}", migrate::render_report(&plan, &report));
     Ok(report.exit_code)
+}
+
+/// Print the cancelled notice. Nothing was changed, so the exit code is zero.
+fn cancel() -> i32 {
+    println!("Cancelled. Nothing was changed.");
+    0
+}
+
+/// Run the final question unless `--no-confirm` skipped it. `true` means carry on.
+fn proceed(no_confirm: bool, moves: usize, folders: usize) -> Result<bool, MigrateError> {
+    if no_confirm {
+        return Ok(true);
+    }
+    confirm(moves, folders)
 }
 
 /// Save the plan for `--persist-plan` and say where it went.
@@ -454,6 +495,61 @@ mod tests {
             terminal_requirement(&parse(&["migrate", "--agent", "x", "--regex", "a"])).is_none()
         );
         assert!(terminal_requirement(&parse(&["build"])).is_none());
+    }
+
+    #[test]
+    fn a_dry_run_json_report_never_needs_a_terminal() {
+        let invocation = parse(&["migrate", "--agent", "x", "--dry-run-json-report"]);
+        assert!(terminal_requirement(&invocation).is_none());
+    }
+
+    #[test]
+    fn the_first_word_names_a_command_or_is_no_command_or_an_error() {
+        assert_eq!(first_command(&[]), Ok(None));
+        assert_eq!(first_command(&["sta".to_owned()]), Ok(Some("stats")));
+        assert!(first_command(&["list-model".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn only_a_migrate_run_that_changes_files_is_a_real_migrate() {
+        assert!(is_real_migrate(&parse(&["migrate", "--agent", "x"])));
+        assert!(!is_real_migrate(&parse(&[
+            "migrate",
+            "--agent",
+            "x",
+            "--dry-run"
+        ])));
+        assert!(!is_real_migrate(&parse(&[
+            "migrate",
+            "--agent",
+            "x",
+            "--dry-run-json-report"
+        ])));
+        assert!(!is_real_migrate(&parse(&["build"])));
+    }
+
+    #[test]
+    fn a_real_migrate_without_regex_needs_a_terminal_only_when_none_is_attached() {
+        let plain = parse(&["migrate", "--agent", "x"]);
+        assert!(needs_terminal(&plain, false));
+        assert!(!needs_terminal(&plain, true));
+        let regex = parse(&["migrate", "--agent", "x", "--regex", "a"]);
+        assert!(!needs_terminal(&regex, false));
+    }
+
+    #[test]
+    fn no_confirm_skips_the_final_question_and_carries_on() {
+        assert_eq!(proceed(true, 2, 3), Ok(true));
+    }
+
+    #[test]
+    fn an_unreadable_executable_location_is_exit_one_and_a_known_location_passes() {
+        let path = PathBuf::from("skill-finder");
+        assert_eq!(binary_location(Ok(path.clone()), false), Ok(path));
+        assert_eq!(
+            binary_location(Err(io::Error::other("gone")), false),
+            Err(1)
+        );
     }
 
     #[test]

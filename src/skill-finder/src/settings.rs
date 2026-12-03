@@ -29,66 +29,21 @@ pub fn load(
     config_path: Option<&Path>,
     index_override: Option<&Path>,
 ) -> Result<Resolved, String> {
-    let binary_dir = binary.parent().ok_or_else(|| {
-        "Cannot determine the configuration folder from the binary path. Check the executable path and run the utility again.".to_string()
-    })?.to_path_buf();
+    let binary_dir = configuration_folder(binary)?;
     let installation_root = binary_dir.clone();
-    if env_root == Some("") {
-        return Err(
-            "SKILL_ROOT is empty. Set it to an accessible skills folder or unset the variable."
-                .into(),
-        );
-    }
+    check_env_root(env_root)?;
 
     let adjacent = read_adjacent(&binary_dir)?;
-    let explicit = config_path
-        .map(resolve_cli_path)
-        .transpose()?
-        .map(|path| read_config(&path, true).map(|values| (path, values)))
-        .transpose()?;
+    let explicit = read_explicit(config_path)?;
     let mut values = adjacent.values.clone();
     if let Some((_, selected)) = &explicit {
         merge(&mut values, selected.clone());
     }
 
     let cli_index = index_override.map(resolve_cli_path).transpose()?;
-    let config_location = explicit
-        .as_ref()
-        .map(|(_, values)| {
-            let root = location_root(values)?;
-            let index = if cli_index.is_none() {
-                location_index(values)?
-            } else {
-                None
-            };
-            Ok::<Location, String>(Location { root, index })
-        })
-        .transpose()?;
-    let explicit_has_root = config_location
-        .as_ref()
-        .and_then(|value| value.root.as_deref())
-        .is_some_and(|root| !root.is_empty());
-    let explicit_has_index = config_location
-        .as_ref()
-        .and_then(|value| value.index.as_ref())
-        .is_some();
-    let need_adjacent_root = !explicit_has_root && env_root.is_none_or(str::is_empty);
-    let need_adjacent_index = cli_index.is_none()
-        && !explicit_has_root
-        && !explicit_has_index
-        && env_root.is_none_or(str::is_empty);
-    let adjacent_location = Location {
-        root: if need_adjacent_root {
-            location_root(&adjacent.values)?
-        } else {
-            None
-        },
-        index: if need_adjacent_index {
-            location_index(&adjacent.values)?
-        } else {
-            None
-        },
-    };
+    let config_location = explicit_location(explicit.as_ref(), cli_index.is_none())?;
+    let needs = AdjacentNeeds::for_sources(config_location.as_ref(), cli_index.is_some(), env_root);
+    let adjacent_location = read_adjacent_location(&adjacent, needs)?;
     let (root, inferred_root) = select_root(
         config_location.as_ref(),
         env_root,
@@ -119,6 +74,50 @@ pub fn load(
     })
 }
 
+/// Return the folder containing the executable, or fail when the path has no parent.
+fn configuration_folder(binary: &Path) -> Result<PathBuf, String> {
+    binary.parent().map(Path::to_path_buf).ok_or_else(|| {
+        "Cannot determine the configuration folder from the binary path. Check the executable path and run the utility again.".to_string()
+    })
+}
+
+/// Reject SKILL_ROOT when it is set but empty.
+fn check_env_root(env_root: Option<&str>) -> Result<(), String> {
+    if env_root == Some("") {
+        return Err(
+            "SKILL_ROOT is empty. Set it to an accessible skills folder or unset the variable."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// Read the selected configuration file, when one was given, with its resolved path.
+fn read_explicit(config_path: Option<&Path>) -> Result<Option<(PathBuf, toml::Value)>, String> {
+    config_path
+        .map(resolve_cli_path)
+        .transpose()?
+        .map(|path| read_config(&path, true).map(|values| (path, values)))
+        .transpose()
+}
+
+/// Read the root, and the index only without a command-line index, from the selected file.
+fn explicit_location(
+    explicit: Option<&(PathBuf, toml::Value)>,
+    read_index: bool,
+) -> Result<Option<Location>, String> {
+    let Some((_, values)) = explicit else {
+        return Ok(None);
+    };
+    let root = location_root(values)?;
+    let index = if read_index {
+        location_index(values)?
+    } else {
+        None
+    };
+    Ok(Some(Location { root, index }))
+}
+
 struct Adjacent {
     values: toml::Value,
     index_origin: Option<PathBuf>,
@@ -128,6 +127,39 @@ struct Adjacent {
 struct Location {
     root: Option<String>,
     index: Option<String>,
+}
+
+/// Which adjacent location keys can still change the result after the higher sources.
+struct AdjacentNeeds {
+    root: bool,
+    index: bool,
+}
+
+impl AdjacentNeeds {
+    /// Decide from the higher sources whether the adjacent root and index are consulted.
+    fn for_sources(config: Option<&Location>, cli_given: bool, env_root: Option<&str>) -> Self {
+        let env_absent = env_root.is_none_or(str::is_empty);
+        let explicit_root = has_nonempty_root(config);
+        Self {
+            root: !explicit_root && env_absent,
+            index: !cli_given && !explicit_root && !has_index(config) && env_absent,
+        }
+    }
+}
+
+/// Read the adjacent root and index only where the higher sources leave them open.
+fn read_adjacent_location(adjacent: &Adjacent, needs: AdjacentNeeds) -> Result<Location, String> {
+    let root = if needs.root {
+        location_root(&adjacent.values)?
+    } else {
+        None
+    };
+    let index = if needs.index {
+        location_index(&adjacent.values)?
+    } else {
+        None
+    };
+    Ok(Location { root, index })
 }
 
 fn read_adjacent(binary_dir: &Path) -> Result<Adjacent, String> {
@@ -151,6 +183,18 @@ fn read_adjacent(binary_dir: &Path) -> Result<Adjacent, String> {
         values,
         index_origin,
     })
+}
+
+/// Return true when the selected configuration sets a non-empty root.
+fn has_nonempty_root(config: Option<&Location>) -> bool {
+    config
+        .and_then(|value| value.root.as_deref())
+        .is_some_and(|root| !root.is_empty())
+}
+
+/// Return true when the selected configuration sets an index path.
+fn has_index(config: Option<&Location>) -> bool {
+    config.and_then(|value| value.index.as_ref()).is_some()
 }
 
 fn select_root(
@@ -182,37 +226,51 @@ struct IndexSelection<'a> {
     binary_dir: &'a Path,
 }
 
+/// Choose the index file by the fixed order: command line, selected file, root, adjacent files.
 fn select_index(selection: IndexSelection<'_>) -> Result<(PathBuf, bool), String> {
-    let IndexSelection {
-        cli_index,
-        config,
-        config_path,
-        env_root,
-        adjacent,
-        adjacent_origin,
-        root,
-        binary_dir,
-    } = selection;
-    if let Some(path) = cli_index {
+    if let Some(path) = selection.cli_index {
         return Ok((path.to_path_buf(), true));
     }
-    if let Some(config) = config {
-        if let Some(path) = config.index.as_deref() {
-            let origin = config_path.and_then(Path::parent).unwrap_or(binary_dir);
-            return Ok((resolve_from(path, origin), true));
-        }
-        if config.root.as_deref().is_some_and(|path| !path.is_empty()) {
-            return Ok((root.join("skill-finder.index.sqlite"), false));
-        }
+    if let Some(path) = selected_config_index(&selection) {
+        return Ok((path, true));
     }
-    if env_root.is_some_and(|value| !value.is_empty()) {
-        return Ok((root.join("skill-finder.index.sqlite"), false));
+    if keeps_default_index(&selection) {
+        return Ok((default_index_in(selection.root), false));
     }
-    if let Some(path) = adjacent.index.as_deref() {
-        let origin = adjacent_origin.and_then(Path::parent).unwrap_or(binary_dir);
-        return Ok((resolve_from(path, origin), true));
+    match adjacent_index(&selection) {
+        Some(path) => Ok((path, true)),
+        None => Ok((default_index_in(selection.root), false)),
     }
-    Ok((root.join("skill-finder.index.sqlite"), false))
+}
+
+/// Return the index path set by the selected file, resolved from that file's folder.
+fn selected_config_index(selection: &IndexSelection<'_>) -> Option<PathBuf> {
+    let path = selection.config?.index.as_deref()?;
+    let origin = selection
+        .config_path
+        .and_then(Path::parent)
+        .unwrap_or(selection.binary_dir);
+    Some(resolve_from(path, origin))
+}
+
+/// Return true when a root from the selected file or SKILL_ROOT makes the default index apply.
+fn keeps_default_index(selection: &IndexSelection<'_>) -> bool {
+    has_nonempty_root(selection.config) || selection.env_root.is_some_and(|value| !value.is_empty())
+}
+
+/// Return the index path set by an adjacent file, resolved from the file that set it.
+fn adjacent_index(selection: &IndexSelection<'_>) -> Option<PathBuf> {
+    let path = selection.adjacent.index.as_deref()?;
+    let origin = selection
+        .adjacent_origin
+        .and_then(Path::parent)
+        .unwrap_or(selection.binary_dir);
+    Some(resolve_from(path, origin))
+}
+
+/// Return the default index file directly inside a skills root.
+fn default_index_in(root: &Path) -> PathBuf {
+    root.join("skill-finder.index.sqlite")
 }
 
 fn location_root(values: &toml::Value) -> Result<Option<String>, String> {
@@ -230,6 +288,23 @@ fn location_value(
     setting: &str,
     nonempty: bool,
 ) -> Result<Option<String>, String> {
+    let Some(table) = section_table(values, section, setting)? else {
+        return Ok(None);
+    };
+    let Some(value) = table.get(key) else {
+        return Ok(None);
+    };
+    let text = string_setting(value, setting)?;
+    check_nonempty(text, nonempty)?;
+    Ok(Some(text.to_owned()))
+}
+
+/// Return the named section as a table, or None when the section is absent.
+fn section_table<'a>(
+    values: &'a toml::Value,
+    section: &str,
+    setting: &str,
+) -> Result<Option<&'a toml::map::Map<String, toml::Value>>, String> {
     let Some(root) = values.as_table() else {
         return Err(
             "The configuration root must be a TOML table. Correct the selected configuration file."
@@ -239,23 +314,28 @@ fn location_value(
     let Some(section) = root.get(section) else {
         return Ok(None);
     };
-    let table = section.as_table().ok_or_else(|| {
+    section.as_table().map(Some).ok_or_else(|| {
         format!(
             "{setting} must be in a table. Correct that section in the selected configuration file."
         )
-    })?;
-    let Some(value) = table.get(key) else {
-        return Ok(None);
-    };
-    let text = value.as_str().ok_or_else(|| {
+    })
+}
+
+/// Return a setting value as text, or fail with the setting name.
+fn string_setting<'a>(value: &'a toml::Value, setting: &str) -> Result<&'a str, String> {
+    value.as_str().ok_or_else(|| {
         format!(
             "{setting} must be a string. Correct that setting in the selected configuration file."
         )
-    })?;
+    })
+}
+
+/// Reject a blank index path when the setting must name a file.
+fn check_nonempty(text: &str, nonempty: bool) -> Result<(), String> {
     if nonempty && text.trim().is_empty() {
         return Err("index.path is empty. Set it to an index file path in the selected configuration file, or remove the setting to use the default.".into());
     }
-    Ok(Some(text.to_owned()))
+    Ok(())
 }
 
 fn resolve_cli_path(path: &Path) -> Result<PathBuf, String> {

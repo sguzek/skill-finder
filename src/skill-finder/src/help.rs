@@ -217,9 +217,19 @@ pub fn resolve_command(word: &str) -> Result<Option<&'static str>, String> {
     if word.is_empty() {
         return Ok(None);
     }
-    if let Some(exact) = COMMANDS.iter().copied().find(|command| *command == word) {
+    if let Some(exact) = exact_command(word) {
         return Ok(Some(exact));
     }
+    shortcut_command(word)
+}
+
+/// The command whose full name is exactly the word.
+fn exact_command(word: &str) -> Option<&'static str> {
+    COMMANDS.iter().copied().find(|command| *command == word)
+}
+
+/// Resolve a command prefix; more than one match is an error that names every candidate.
+fn shortcut_command(word: &str) -> Result<Option<&'static str>, String> {
     let matches = COMMANDS
         .iter()
         .copied()
@@ -243,6 +253,7 @@ pub fn topic(args: &[String]) -> Option<&str> {
 
 /// Render global or command-focused plain-text help without external access.
 pub fn render(command: Option<&str>) -> String {
+    // Flat dispatch: the match below only picks the help text of the command; there is no other logic.
     let mut output = String::from(HEADER);
     output.push_str(match command {
         Some("build") => BUILD_HELP,
@@ -434,3 +445,20 @@ const EXAMPLES: &str = r#"PowerShell examples:
 Use explicit search for a query that looks like a command:
   skill-finder search stats
 "#;
+
+#[cfg(test)]
+mod refactor_tests {
+    use super::*;
+
+    #[test]
+    fn exact_command_finds_only_a_full_command_name() {
+        assert_eq!(exact_command("stats"), Some("stats"));
+        assert_eq!(exact_command("stat"), None);
+    }
+
+    #[test]
+    fn shortcut_command_returns_none_for_a_word_that_matches_no_command() {
+        assert_eq!(shortcut_command("zz"), Ok(None));
+        assert_eq!(shortcut_command("re"), Ok(Some("rebuild")));
+    }
+}

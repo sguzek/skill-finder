@@ -2,9 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::path::Path;
-#[cfg(not(windows))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -42,14 +40,7 @@ impl IndexLock {
     pub fn acquire(data: &Path, timeout: Duration) -> Result<Self, String> {
         fs::create_dir_all(data).map_err(|error| path_error(data, error))?;
         let path = data.join(".lock");
-        let token = format!(
-            "{}:{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        );
+        let token = lock_token();
         let deadline = Instant::now() + timeout;
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
@@ -59,36 +50,33 @@ impl IndexLock {
             .custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
         loop {
             match options.open(&path) {
-                Ok(mut file) => {
-                    if let Err(error) = file
-                        .write_all(token.as_bytes())
-                        .and_then(|()| file.sync_all())
-                    {
-                        drop(file);
-                        #[cfg(not(windows))]
-                        let _ = fs::remove_file(&path);
-                        return Err(path_error(&path, error));
-                    }
-                    return Ok(Self {
-                        #[cfg(not(windows))]
-                        path,
-                        #[cfg(not(windows))]
-                        token,
-                        _file: file,
-                    });
-                }
+                Ok(file) => return Self::write_owner(file, path, token),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    if Instant::now() >= deadline {
-                        return Err(format!(
-                            "Another skill-finder rebuild is running (lock file {}). Wait for it to finish, then run again. If no other rebuild is running, delete that lock file and run again.",
-                            path.display()
-                        ));
-                    }
-                    thread::sleep(Duration::from_millis(10).min(timeout));
+                    wait_for_release(&path, timeout, deadline)?;
                 }
                 Err(error) => return Err(path_error(&path, error)),
             }
         }
+    }
+
+    /// Writes this owner's token into a newly created lock file and returns the lock.
+    fn write_owner(mut file: File, path: PathBuf, token: String) -> Result<Self, String> {
+        if let Err(error) = file
+            .write_all(token.as_bytes())
+            .and_then(|()| file.sync_all())
+        {
+            drop(file);
+            #[cfg(not(windows))]
+            let _ = fs::remove_file(&path);
+            return Err(path_error(&path, error));
+        }
+        Ok(Self {
+            #[cfg(not(windows))]
+            path,
+            #[cfg(not(windows))]
+            token,
+            _file: file,
+        })
     }
 }
 
@@ -99,6 +87,30 @@ impl Drop for IndexLock {
             let _ = fs::remove_file(&self.path);
         }
     }
+}
+
+/// Identifies one lock owner by process id and the current time in nanoseconds.
+fn lock_token() -> String {
+    format!(
+        "{}:{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    )
+}
+
+/// Sleeps one short step while another owner holds the lock, or fails once the deadline has passed.
+fn wait_for_release(path: &Path, timeout: Duration, deadline: Instant) -> Result<(), String> {
+    if Instant::now() >= deadline {
+        return Err(format!(
+            "Another skill-finder rebuild is running (lock file {}). Wait for it to finish, then run again. If no other rebuild is running, delete that lock file and run again.",
+            path.display()
+        ));
+    }
+    thread::sleep(Duration::from_millis(10).min(timeout));
+    Ok(())
 }
 
 /// Restore the previous file pair if an earlier process stopped mid-publish.
@@ -145,26 +157,48 @@ where
     let moves = [(SKILLS_TMP, SKILLS), (MANIFEST_TMP, MANIFEST)];
     for (index, (source, destination)) in moves.into_iter().enumerate() {
         if let Err(error) = replace(&data.join(source), &data.join(destination)) {
-            let message = replacement_error(destination, &error);
-            if index == 0 {
-                remove_named(data, JOURNAL)?;
-                let _ = cleanup_backups(data);
-            } else if let Err(rollback_error) =
-                restore(data, SKILLS, SKILLS_BACKUP, SKILLS_RESTORE, had_skills)
-            {
-                return Err(format!("{message} Rollback failed: {rollback_error}"));
-            } else if let Err(cleanup_error) = remove_named(data, JOURNAL) {
-                return Err(format!(
-                    "{message} Rollback succeeded but cleanup failed: {cleanup_error}"
-                ));
-            } else {
-                let _ = cleanup_backups(data);
-            }
-            cleanup_temps(data)
-                .map_err(|cleanup_error| format!("{message} Cleanup failed: {cleanup_error}"))?;
-            return Err(message);
+            return abort_failed_move(data, index, destination, &error, had_skills);
         }
     }
+    finish_publish(data)
+}
+
+/// Undoes a failed move and returns the error to report; the skills file is rolled back unless the first move failed.
+fn abort_failed_move(
+    data: &Path,
+    index: usize,
+    destination: &str,
+    error: &io::Error,
+    had_skills: bool,
+) -> Result<(), String> {
+    let message = replacement_error(destination, error);
+    if index == 0 {
+        remove_named(data, JOURNAL)?;
+        let _ = cleanup_backups(data);
+    } else {
+        roll_back_skills(data, had_skills, &message)?;
+    }
+    cleanup_temps(data)
+        .map_err(|cleanup_error| format!("{message} Cleanup failed: {cleanup_error}"))?;
+    Err(message)
+}
+
+/// Restores the previous skills file and removes the journal after the manifest move failed.
+fn roll_back_skills(data: &Path, had_skills: bool, message: &str) -> Result<(), String> {
+    if let Err(rollback_error) = restore(data, SKILLS, SKILLS_BACKUP, SKILLS_RESTORE, had_skills) {
+        return Err(format!("{message} Rollback failed: {rollback_error}"));
+    }
+    if let Err(cleanup_error) = remove_named(data, JOURNAL) {
+        return Err(format!(
+            "{message} Rollback succeeded but cleanup failed: {cleanup_error}"
+        ));
+    }
+    let _ = cleanup_backups(data);
+    Ok(())
+}
+
+/// Removes the journal once both files are in place; if that fails, recovers and reports.
+fn finish_publish(data: &Path) -> Result<(), String> {
     if let Err(error) = remove_named(data, JOURNAL) {
         if let Err(rollback_error) = recover(data) {
             return Err(format!("{error}; rollback failed: {rollback_error}"));
@@ -179,31 +213,43 @@ pub(crate) fn prepare(data: &Path, skills: &[u8], manifest: &[u8]) -> Result<(),
     fs::create_dir_all(data).map_err(|error| path_error(data, error))?;
     cleanup_temps(data)?;
     cleanup_backups(data)?;
+    write_candidates(data, skills, manifest)?;
+    let has_skills = data.join(SKILLS).exists();
+    let has_manifest = data.join(MANIFEST).exists();
+    create_backups(data, has_skills, has_manifest)
+        .map_err(|error| fail_with_full_cleanup(data, error))?;
+    write_journal(data, has_skills, has_manifest)
+}
+
+/// Writes the candidate skills and manifest files; a failed write removes the temporary files.
+fn write_candidates(data: &Path, skills: &[u8], manifest: &[u8]) -> Result<(), String> {
     if let Err(error) = write_synced(&data.join(SKILLS_TMP), skills) {
         return Err(with_cleanup(error, cleanup_temps(data)));
     }
     if let Err(error) = write_synced(&data.join(MANIFEST_TMP), manifest) {
         return Err(with_cleanup(error, cleanup_temps(data)));
     }
-    let has_skills = data.join(SKILLS).exists();
-    let has_manifest = data.join(MANIFEST).exists();
-    let backup_result = create_backups(data, has_skills, has_manifest);
-    if let Err(error) = backup_result {
-        let cleanup = cleanup_backups(data).and(cleanup_temps(data));
-        return Err(with_cleanup(error, cleanup));
-    }
+    Ok(())
+}
+
+/// Writes the journal that records which files existed before this publication, then makes it visible.
+fn write_journal(data: &Path, has_skills: bool, has_manifest: bool) -> Result<(), String> {
     let journal_tmp = data.join(JOURNAL_TMP);
     let journal = data.join(JOURNAL);
     let contents = format!("{}\n{}\n", bit(has_skills), bit(has_manifest));
     if let Err(error) = write_synced(&journal_tmp, contents.as_bytes()) {
-        let cleanup = cleanup_backups(data).and(cleanup_temps(data));
-        return Err(with_cleanup(error, cleanup));
+        return Err(fail_with_full_cleanup(data, error));
     }
     if let Err(error) = fs::rename(&journal_tmp, &journal) {
-        let cleanup = cleanup_backups(data).and(cleanup_temps(data));
-        return Err(with_cleanup(path_error(&journal, error), cleanup));
+        return Err(fail_with_full_cleanup(data, path_error(&journal, error)));
     }
     Ok(())
+}
+
+/// Adds the result of removing backup and temporary files to an error about a failed step.
+fn fail_with_full_cleanup(data: &Path, error: String) -> String {
+    let cleanup = cleanup_backups(data).and(cleanup_temps(data));
+    with_cleanup(error, cleanup)
 }
 
 fn create_backups(data: &Path, has_skills: bool, has_manifest: bool) -> Result<(), String> {

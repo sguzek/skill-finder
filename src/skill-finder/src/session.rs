@@ -81,25 +81,16 @@ pub fn execute(
 ) -> Result<String, String> {
     let prepared = prepare(&snapshot, &request.query);
     if request.prepare {
-        let mut output = serde_json::to_value(prepared).map_err(|_| serialization_error())?;
-        output["query"] = json!(request.query);
-        output["top_n"] = json!(request.top_n);
-        return Ok(output.to_string());
+        return preparation_response(&request, prepared);
     }
-    if let Some(supplied) = &request.external_embedding
-        && supplied.parameters != snapshot.embedding_parameters
-    {
-        snapshot::compare_identity(&snapshot.embedding_parameters, &supplied.parameters)?;
-        return Err("The supplied embedding identity does not match the current index. Call skill_prepare_query again and use its encoder settings and embedding_parameters.".into());
-    }
-    let supplied = request.external_embedding.as_ref();
-    if let Some(supplied) = supplied {
+    check_supplied_identity(&request, &snapshot)?;
+    if let Some(supplied) = &request.external_embedding {
         validate_vector(&supplied.vector, prepared.dimensions)?;
     }
     if snapshot.records.is_empty() {
         return Ok(json!({"results":[]}).to_string());
     }
-    let supplied = supplied.ok_or_else(|| {
+    let supplied = request.external_embedding.as_ref().ok_or_else(|| {
         "This session search requires an embedding. Call skill_prepare_query, encode its input with the declared encoder, then call skill_search with embedding and embedding_parameters.".to_owned()
     })?;
     let results = search::rank_query_selected(
@@ -111,6 +102,31 @@ pub fn execute(
         crate::app::effective_agent(config, &request),
     )?;
     serialize_results(results, request, &snapshot, &prepared.input)
+}
+
+/// Serializes the preparation output and echoes the query and result cap.
+fn preparation_response(
+    request: &protocol::Request,
+    prepared: EmbeddingRequest,
+) -> Result<String, String> {
+    let mut output = serde_json::to_value(prepared).map_err(|_| serialization_error())?;
+    output["query"] = json!(request.query);
+    output["top_n"] = json!(request.top_n);
+    Ok(output.to_string())
+}
+
+/// Rejects a supplied identity that differs from the selected index identity.
+fn check_supplied_identity(
+    request: &protocol::Request,
+    snapshot: &snapshot::Snapshot,
+) -> Result<(), String> {
+    if let Some(supplied) = &request.external_embedding
+        && supplied.parameters != snapshot.embedding_parameters
+    {
+        snapshot::compare_identity(&snapshot.embedding_parameters, &supplied.parameters)?;
+        return Err("The supplied embedding identity does not match the current index. Call skill_prepare_query again and use its encoder settings and embedding_parameters.".into());
+    }
+    Ok(())
 }
 
 fn prepare(snapshot: &snapshot::Snapshot, query: &str) -> EmbeddingRequest {

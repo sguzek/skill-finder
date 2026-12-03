@@ -46,5 +46,5 @@ Entry flow: `main.rs` → `help` / `cli` (arguments, unique-prefix commands) →
 - A change to how the database is interpreted needs a `data-contract.md` update and a schema-version increment.
 - Indexing and search share no library; duplication is intentional.
 - Do not add `--force` or `--rebuild` flags. Keep API keys in environment variables.
-- Write tests before implementation; give them readable sentence names. Keep cyclomatic complexity ≤ 5 with early returns. Warnings from clippy are errors.
+- Write tests before implementation; give them readable sentence names. Keep functions small and readable: cyclomatic complexity about 5 with early returns. Five is a guide; 6 or 7 is fine for a few functions (well under 10%) with a comment saying why. `clippy.toml` and the `cognitive_complexity` lint in `lib.rs`/`main.rs` flag anything above 5, so an exception is `#[allow(clippy::cognitive_complexity)]` plus that comment; a flat dispatch `match` counts as 1. Warnings from clippy are errors.
 - Preserve unrelated uncommitted changes in the worktree.

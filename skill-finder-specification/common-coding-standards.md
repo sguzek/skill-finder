@@ -18,7 +18,7 @@ Reject invalid configuration and unavailable dependencies at the point they beco
 
 ## Complexity and documentation
 
-Target cyclomatic complexity of at most 5 per function. Split functions at domain boundaries, use early returns, and name meaningful constants. Use standard Rust formatting and pass Clippy with warnings treated as errors. Document every public item with its purpose and observable contract. Add comments for non-obvious business rules and invariants; avoid comments that merely repeat code.
+Target cyclomatic complexity of about 5 per function; the aim is a flow that is easy to follow and debug, with small functions that each do one clearly named thing and comments that explain why. A few functions (well under 10%) may reach 6 or 7 when a short comment says why they are not split further. Clippy's cognitive-complexity lint at threshold 5 flags the rest; an accepted exception is `#[allow(clippy::cognitive_complexity)]` with that comment. A `match` that only dispatches, one call or value per arm, counts as 1. Split functions at domain boundaries, use early returns, and name meaningful constants. Use standard Rust formatting and pass Clippy with warnings treated as errors. Document every public item with its purpose and observable contract. Add comments for non-obvious business rules and invariants; avoid comments that merely repeat code.
 
 Function names must describe their purpose meaningfully and contain fewer than 40 characters (at most 39), including underscores. This limit applies to production functions, methods, and non-test helpers. Test function names are exempt from the length limit. Do not shorten production names into cryptic abbreviations to meet the limit.
 

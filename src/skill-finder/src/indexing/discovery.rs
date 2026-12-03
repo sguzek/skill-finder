@@ -91,6 +91,7 @@ pub fn discover(
     Ok(discovery)
 }
 
+/// Compiles configured glob patterns into one set.
 fn compile_globs(patterns: &[String]) -> Result<GlobSet, String> {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {
@@ -132,6 +133,7 @@ fn walk(
     result
 }
 
+/// Handles a folder the walk has entered: its own skill check, then its entries.
 fn walk_entered(
     ctx: &Ctx,
     dir: &Path,
@@ -139,16 +141,36 @@ fn walk_entered(
     stack: &mut Vec<PathBuf>,
     out: &mut Discovery,
 ) -> Result<(), String> {
-    let max_depth = ctx.max_depth;
     if excluded(ctx.excludes, &relative_slashes(ctx.root, dir)) {
         return Ok(());
     }
-    if dir_depth > 0 && (max_depth == 0 || dir_depth <= max_depth) {
+    if is_skill_depth(ctx, dir_depth) {
         consider_skill(ctx, dir, dir_depth, out)?;
     }
-    if max_depth != 0 && dir_depth >= max_depth && ctx.includes.is_empty() {
+    if stops_at_depth(ctx, dir_depth) {
         return Ok(());
     }
+    visit_entries(ctx, dir, dir_depth, stack, out)
+}
+
+/// Whether a folder at this depth may hold a skill file.
+fn is_skill_depth(ctx: &Ctx, dir_depth: usize) -> bool {
+    dir_depth > 0 && (ctx.max_depth == 0 || dir_depth <= ctx.max_depth)
+}
+
+/// Whether the walk must not look inside a folder at this depth.
+fn stops_at_depth(ctx: &Ctx, dir_depth: usize) -> bool {
+    ctx.max_depth != 0 && dir_depth >= ctx.max_depth && ctx.includes.is_empty()
+}
+
+/// Reads a folder and visits each of its entries in the order the file system gives.
+fn visit_entries(
+    ctx: &Ctx,
+    dir: &Path,
+    dir_depth: usize,
+    stack: &mut Vec<PathBuf>,
+    out: &mut Discovery,
+) -> Result<(), String> {
     let entries = fs::read_dir(dir).map_err(|_| {
         format!(
             "Cannot read discovery directory {}. Check its permissions and filesystem availability.",
@@ -167,6 +189,7 @@ fn walk_entered(
     Ok(())
 }
 
+/// Decides what one entry of a folder becomes: an agent scope, an included folder, or a folder to walk.
 fn visit_child(
     ctx: &Ctx,
     path: &Path,
@@ -174,28 +197,10 @@ fn visit_child(
     stack: &mut Vec<PathBuf>,
     out: &mut Discovery,
 ) -> Result<(), String> {
-    let Ok(meta) = fs::symlink_metadata(path) else {
+    let Some(child_rel) = walkable_child(ctx, path, stack) else {
         return Ok(());
     };
-    if !meta.is_dir() && !meta.file_type().is_symlink() {
-        return Ok(());
-    }
-    let child_rel = relative_slashes(ctx.root, path);
-    if excluded(ctx.excludes, &child_rel) {
-        return Ok(());
-    }
-    let Ok(target) = path.canonicalize() else {
-        return Ok(());
-    };
-    if !target.starts_with(ctx.root) || stack.contains(&target) {
-        return Ok(());
-    }
-    if !fs::metadata(&target).is_ok_and(|meta| meta.is_dir()) {
-        return Ok(());
-    }
-    if let Some(agent) = scope_name(ctx, dir_depth, path)
-        && has_direct_valid_skill(ctx, path)
-    {
+    if let Some(agent) = scope_agent(ctx, dir_depth, path) {
         let scoped = Ctx {
             agent: Some(&agent),
             ..*ctx
@@ -205,10 +210,47 @@ fn visit_child(
     if ctx.includes.is_match(&child_rel) {
         return consider_skill(ctx, path, dir_depth + 1, out);
     }
-    if ctx.max_depth == 0 || dir_depth < ctx.max_depth || !ctx.includes.is_empty() {
+    if !stops_at_depth(ctx, dir_depth) {
         walk(ctx, path, dir_depth + 1, stack, out)?;
     }
     Ok(())
+}
+
+/// The root-relative path of an entry the walk may enter, or `None` when it must be skipped.
+fn walkable_child(ctx: &Ctx, path: &Path, stack: &[PathBuf]) -> Option<String> {
+    if !is_folder_or_link(path) {
+        return None;
+    }
+    let child_rel = relative_slashes(ctx.root, path);
+    if excluded(ctx.excludes, &child_rel) {
+        return None;
+    }
+    if !is_walkable_target(ctx.root, path, stack) {
+        return None;
+    }
+    Some(child_rel)
+}
+
+/// Whether an entry is a folder or a symbolic link (or junction), judged without following links.
+fn is_folder_or_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() || meta.file_type().is_symlink())
+}
+
+/// Whether the folder a path leads to is a folder inside the root that the walk is not already visiting.
+fn is_walkable_target(root: &Path, path: &Path, stack: &[PathBuf]) -> bool {
+    let Ok(target) = path.canonicalize() else {
+        return false;
+    };
+    if !target.starts_with(root) || stack.contains(&target) {
+        return false;
+    }
+    fs::metadata(&target).is_ok_and(|meta| meta.is_dir())
+}
+
+/// The agent name when `path` is an agent scope: a direct child named `.<agent>` that holds a valid skill.
+fn scope_agent(ctx: &Ctx, dir_depth: usize, path: &Path) -> Option<String> {
+    let agent = scope_name(ctx, dir_depth, path)?;
+    has_direct_valid_skill(ctx, path).then_some(agent)
 }
 
 /// The agent name when `path` is a direct child of the root named `.<agent>`.
@@ -234,147 +276,235 @@ fn has_direct_valid_skill(ctx: &Ctx, scope: &Path) -> bool {
     let Ok(entries) = fs::read_dir(scope) else {
         return false;
     };
-    entries.flatten().any(|entry| {
-        let dir = entry.path();
-        let file = dir.join("SKILL.md");
-        if excluded(ctx.excludes, &relative_slashes(ctx.root, &dir))
-            || excluded(ctx.excludes, &relative_slashes(ctx.root, &file))
-            || !fs::metadata(&dir).is_ok_and(|meta| meta.is_dir())
-        {
-            return false;
-        }
-        let Ok(raw) = fs::read_to_string(&file) else {
-            return false;
-        };
-        validate(&raw, dir.file_name().and_then(|v| v.to_str()).unwrap_or("")).is_ok()
-    })
+    entries
+        .flatten()
+        .any(|entry| is_valid_child_skill(ctx, &entry.path()))
 }
 
+/// Whether one child of a scope candidate is a non-excluded folder with a valid `SKILL.md`.
+fn is_valid_child_skill(ctx: &Ctx, dir: &Path) -> bool {
+    let file = dir.join("SKILL.md");
+    if excluded(ctx.excludes, &relative_slashes(ctx.root, dir))
+        || excluded(ctx.excludes, &relative_slashes(ctx.root, &file))
+        || !fs::metadata(dir).is_ok_and(|meta| meta.is_dir())
+    {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(&file) else {
+        return false;
+    };
+    validate(&raw, folder_name(dir)).is_ok()
+}
+
+/// The last component of a folder path as text, or an empty text when there is none.
+fn folder_name(dir: &Path) -> &str {
+    dir.file_name().and_then(|v| v.to_str()).unwrap_or("")
+}
+
+/// The result of reading and validating one `SKILL.md` file.
+enum SkillCheck {
+    /// The file is a valid skill with these frontmatter values and contents.
+    Valid {
+        name: String,
+        description: String,
+        raw: String,
+    },
+    /// The file fails validation with these codes.
+    Broken(Vec<String>),
+}
+
+/// Records the `SKILL.md` of one folder as a valid skill, a broken skill, or nothing.
 fn consider_skill(
     ctx: &Ctx,
     dir: &Path,
     dir_depth: usize,
     out: &mut Discovery,
 ) -> Result<(), String> {
-    let root = ctx.root;
     let path = dir.join("SKILL.md");
-    if excluded(ctx.excludes, &relative_slashes(root, &path)) {
+    let Some(meta) = present_skill_file(ctx, &path)? else {
         return Ok(());
-    }
-    let meta = match fs::symlink_metadata(&path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => {
-            return Err(format!(
-                "Cannot inspect skill file {}. Check its permissions and filesystem availability.",
-                path.display()
-            ));
-        }
     };
-    let file = relative_slashes(root, &path);
-    let mut codes = Vec::new();
-    if !meta.file_type().is_file() {
-        codes.push("not_a_file".to_string());
+    let file = relative_slashes(ctx.root, &path);
+    let check = if meta.file_type().is_file() {
+        check_skill_file(&path, folder_name(dir))?
     } else {
-        match fs::read(&path) {
-            Ok(bytes) => match String::from_utf8(bytes) {
-                Ok(raw) => {
-                    match validate(&raw, dir.file_name().and_then(|v| v.to_str()).unwrap_or("")) {
-                        Ok((name, description)) => {
-                            let md5 = digest(raw.as_bytes());
-                            out.skills.push(DiscoveredSkill {
-                                name,
-                                description,
-                                file,
-                                raw,
-                                md5,
-                                nested: dir_depth > 1,
-                                duplicate: false,
-                                canonical: None,
-                                agent: ctx.agent.map(str::to_string),
-                            });
-                            if dir_depth > 1 {
-                                out.warnings.push(Warning {
-                                    file: out.skills.last().unwrap().file.clone(),
-                                    message: scoped_message("nested skill", ctx.agent),
-                                });
-                            }
-                            return Ok(());
-                        }
-                        Err(found) => codes = found,
-                    }
-                }
-                Err(_) => codes.push("not_utf8".into()),
-            },
-            Err(_) => {
-                return Err(format!(
-                    "Cannot read skill file {}. Check its permissions and encoding.",
-                    path.display()
-                ));
-            }
-        }
-    }
-    if !codes.is_empty() {
-        out.warnings.push(Warning {
-            file: file.clone(),
-            message: codes.join("; "),
-        });
-        out.broken.push(BrokenSkill { file, codes });
+        SkillCheck::Broken(vec!["not_a_file".to_string()])
+    };
+    match check {
+        SkillCheck::Valid {
+            name,
+            description,
+            raw,
+        } => record_valid(out, ctx, dir_depth, file, name, description, raw),
+        SkillCheck::Broken(codes) => record_broken(out, file, codes),
     }
     Ok(())
 }
 
+/// Metadata of `SKILL.md` when the file exists and is not excluded; `None` when it is absent or excluded.
+fn present_skill_file(ctx: &Ctx, path: &Path) -> Result<Option<fs::Metadata>, String> {
+    if excluded(ctx.excludes, &relative_slashes(ctx.root, path)) {
+        return Ok(None);
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(format!(
+            "Cannot inspect skill file {}. Check its permissions and filesystem availability.",
+            path.display()
+        )),
+    }
+}
+
+/// Reads a skill file and validates its contents; an error only when the file cannot be read.
+fn check_skill_file(path: &Path, folder: &str) -> Result<SkillCheck, String> {
+    let bytes = fs::read(path).map_err(|_| {
+        format!(
+            "Cannot read skill file {}. Check its permissions and encoding.",
+            path.display()
+        )
+    })?;
+    let Ok(raw) = String::from_utf8(bytes) else {
+        return Ok(SkillCheck::Broken(vec!["not_utf8".into()]));
+    };
+    match validate(&raw, folder) {
+        Ok((name, description)) => Ok(SkillCheck::Valid {
+            name,
+            description,
+            raw,
+        }),
+        Err(codes) => Ok(SkillCheck::Broken(codes)),
+    }
+}
+
+/// Adds a valid skill, and a nested-skill warning when the skill sits deeper than one folder.
+fn record_valid(
+    out: &mut Discovery,
+    ctx: &Ctx,
+    dir_depth: usize,
+    file: String,
+    name: String,
+    description: String,
+    raw: String,
+) {
+    let md5 = digest(raw.as_bytes());
+    let nested = dir_depth > 1;
+    if nested {
+        out.warnings.push(Warning {
+            file: file.clone(),
+            message: scoped_message("nested skill", ctx.agent),
+        });
+    }
+    out.skills.push(DiscoveredSkill {
+        name,
+        description,
+        file,
+        raw,
+        md5,
+        nested,
+        duplicate: false,
+        canonical: None,
+        agent: ctx.agent.map(str::to_string),
+    });
+}
+
+/// Adds a broken skill and its warning; a record without codes is left out.
+fn record_broken(out: &mut Discovery, file: String, codes: Vec<String>) {
+    if codes.is_empty() {
+        return;
+    }
+    out.warnings.push(Warning {
+        file: file.clone(),
+        message: codes.join("; "),
+    });
+    out.broken.push(BrokenSkill { file, codes });
+}
+
+/// Validates the text of a skill file; `Err` carries every failure code found.
 fn validate(raw: &str, folder: &str) -> Result<(String, String), Vec<String>> {
     let mut codes = Vec::new();
     let Some(frontmatter) = frontmatter(raw, &mut codes) else {
         return Err(codes);
     };
-    let parsed = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(frontmatter);
-    let value = match parsed {
+    let value = parse_yaml(frontmatter, &mut codes);
+    let name = yaml_string(&value, "name");
+    let description = yaml_string(&value, "description");
+    check_required_fields(name.as_deref(), description.as_deref(), folder, &mut codes);
+    match (name, description) {
+        (Some(name), Some(description)) if codes.is_empty() => Ok((name, description)),
+        _ => Err(codes),
+    }
+}
+
+/// Parses frontmatter text as YAML; invalid YAML adds `invalid_yaml` and yields an empty value.
+fn parse_yaml(frontmatter: &str, codes: &mut Vec<String>) -> serde_yaml_ng::Value {
+    match serde_yaml_ng::from_str::<serde_yaml_ng::Value>(frontmatter) {
         Ok(value) => value,
         Err(_) => {
             codes.push("invalid_yaml".into());
             serde_yaml_ng::Value::Null
         }
-    };
-    let name = yaml_string(&value, "name");
-    let description = yaml_string(&value, "description");
-    if name.as_deref().is_none_or(str::is_empty) {
-        codes.push("missing_name".into());
-    }
-    if description.as_deref().is_none_or(str::is_empty) {
-        codes.push("missing_description".into());
-    }
-    if let Some(name) = &name
-        && name.nfc().collect::<String>() != folder.nfc().collect::<String>()
-    {
-        codes.push("name_mismatch".into());
-    }
-    if codes.is_empty() {
-        Ok((name.unwrap(), description.unwrap()))
-    } else {
-        Err(codes)
     }
 }
 
+/// Adds the missing-field codes and the name-mismatch code, in that order.
+fn check_required_fields(
+    name: Option<&str>,
+    description: Option<&str>,
+    folder: &str,
+    codes: &mut Vec<String>,
+) {
+    if name.is_none_or(str::is_empty) {
+        codes.push("missing_name".into());
+    }
+    if description.is_none_or(str::is_empty) {
+        codes.push("missing_description".into());
+    }
+    if name_mismatches(name, folder) {
+        codes.push("name_mismatch".into());
+    }
+}
+
+/// Whether a name differs from the folder name after Unicode NFC normalization.
+fn name_mismatches(name: Option<&str>, folder: &str) -> bool {
+    name.is_some_and(|name| name.nfc().collect::<String>() != folder.nfc().collect::<String>())
+}
+
+/// The text between the opening and closing frontmatter fences; a missing fence adds a code.
 fn frontmatter<'a>(raw: &'a str, codes: &mut Vec<String>) -> Option<&'a str> {
-    let after_open = raw
-        .strip_prefix("---\r\n")
-        .or_else(|| raw.strip_prefix("---\n"));
-    let Some(rest) = after_open else {
+    let Some(rest) = after_opening_fence(raw) else {
         codes.push("no_frontmatter".into());
         return None;
     };
+    let Some(end) = closing_fence_offset(rest) else {
+        codes.push("unclosed_frontmatter".into());
+        return None;
+    };
+    Some(&rest[..end])
+}
+
+/// The text that follows the opening `---` line, for LF or CRLF line endings.
+fn after_opening_fence(raw: &str) -> Option<&str> {
+    raw.strip_prefix("---\r\n")
+        .or_else(|| raw.strip_prefix("---\n"))
+}
+
+/// The byte offset at which the closing fence line starts, if there is one.
+fn closing_fence_offset(rest: &str) -> Option<usize> {
     let mut offset = 0;
     for line in rest.split_inclusive('\n') {
-        let clean = line.trim_end_matches(['\r', '\n']);
-        if clean == "---" || clean == "..." {
-            return Some(&rest[..offset]);
+        if is_closing_fence(line) {
+            return Some(offset);
         }
         offset += line.len();
     }
-    codes.push("unclosed_frontmatter".into());
     None
+}
+
+/// Whether a line is the closing fence `---` or `...`, ignoring its line ending.
+fn is_closing_fence(line: &str) -> bool {
+    let clean = line.trim_end_matches(['\r', '\n']);
+    clean == "---" || clean == "..."
 }
 
 fn yaml_string(value: &serde_yaml_ng::Value, key: &str) -> Option<String> {
@@ -385,40 +515,60 @@ fn yaml_string(value: &serde_yaml_ng::Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Marks duplicates: within each agent scope and name, the first record wins and the rest are losers.
 fn classify(out: &mut Discovery) {
+    let mut groups = same_name_groups(&out.skills);
+    for indices in groups.values_mut() {
+        sort_group(&out.skills, indices);
+        let winner_path = out.skills[indices[0]].file.clone();
+        mark_group(out, indices, &winner_path);
+    }
+}
+
+/// Skill indices grouped by agent scope and NFC-normalized name.
+fn same_name_groups(skills: &[DiscoveredSkill]) -> HashMap<(Option<String>, String), Vec<usize>> {
     let mut groups: HashMap<(Option<String>, String), Vec<usize>> = HashMap::new();
-    for (idx, skill) in out.skills.iter().enumerate() {
+    for (idx, skill) in skills.iter().enumerate() {
         groups
             .entry((skill.agent.clone(), skill.name.nfc().collect()))
             .or_default()
             .push(idx);
     }
-    for indices in groups.values_mut() {
-        indices.sort_by(|a, b| {
-            out.skills[*a]
-                .nested
-                .cmp(&out.skills[*b].nested)
-                .then_with(|| out.skills[*a].file.cmp(&out.skills[*b].file))
-        });
-        let winner = indices[0];
-        let winner_path = out.skills[winner].file.clone();
-        for index in indices.iter().copied() {
-            out.skills[index].canonical = Some(winner_path.clone());
-        }
-        for loser in indices.iter().skip(1).copied() {
-            out.skills[loser].duplicate = true;
-            let winner_file = winner_path.clone();
-            let loser_file = out.skills[loser].file.clone();
-            let agent = out.skills[loser].agent.clone();
-            out.warnings.push(Warning {
-                file: loser_file.clone(),
-                message: scoped_message(
-                    &format!("duplicate of {winner_file}; losing path {loser_file}"),
-                    agent.as_deref(),
-                ),
-            });
-        }
+    groups
+}
+
+/// Orders a group so the winner comes first: direct skills before nested ones, then by path.
+fn sort_group(skills: &[DiscoveredSkill], indices: &mut [usize]) {
+    indices.sort_by(|a, b| {
+        skills[*a]
+            .nested
+            .cmp(&skills[*b].nested)
+            .then_with(|| skills[*a].file.cmp(&skills[*b].file))
+    });
+}
+
+/// Points every record of a group at the winner, and marks every other record as a duplicate.
+fn mark_group(out: &mut Discovery, indices: &[usize], winner_path: &str) {
+    for index in indices.iter().copied() {
+        out.skills[index].canonical = Some(winner_path.to_string());
     }
+    for loser in indices.iter().skip(1).copied() {
+        mark_duplicate(out, loser, winner_path);
+    }
+}
+
+/// Marks one losing record as a duplicate and adds its warning.
+fn mark_duplicate(out: &mut Discovery, loser: usize, winner_path: &str) {
+    out.skills[loser].duplicate = true;
+    let loser_file = out.skills[loser].file.clone();
+    let agent = out.skills[loser].agent.clone();
+    out.warnings.push(Warning {
+        file: loser_file.clone(),
+        message: scoped_message(
+            &format!("duplicate of {winner_path}; losing path {loser_file}"),
+            agent.as_deref(),
+        ),
+    });
 }
 
 fn excluded(globs: &GlobSet, path: &str) -> bool {

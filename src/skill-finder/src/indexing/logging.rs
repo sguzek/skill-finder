@@ -55,31 +55,16 @@ impl Logger {
 
     /// Counts WARN records in the most recent build bracketed by BUILD START and BUILD COMPLETE.
     pub fn completed_warnings(&self) -> Result<usize, String> {
-        let mut completed = None;
-        let mut active = false;
-        let mut warnings = 0usize;
+        let mut scan = BuildScan::default();
         for path in self.log_paths() {
-            let bytes = match fs::read(&path) {
-                Ok(bytes) => bytes,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(io_error("read log", &path, &error)),
+            let Some(text) = read_log_text(&path)? else {
+                continue;
             };
-            let text = String::from_utf8(bytes).map_err(|_| format!("Cannot read index log {}: it contains invalid UTF-8; inspect or replace the damaged log file.", path.display()))?;
             for line in text.lines() {
-                if line.ends_with("[INFO] BUILD START") {
-                    active = true;
-                    warnings = 0;
-                } else if active && line.ends_with("[INFO] BUILD COMPLETE") {
-                    completed = Some(warnings);
-                    active = false;
-                } else if active && line.contains("[WARN]") {
-                    warnings += 1;
-                } else if active && line.ends_with("[INFO] BUILD FAILED") {
-                    active = false;
-                }
+                scan.apply(line);
             }
         }
-        Ok(completed.unwrap_or(0))
+        Ok(scan.completed.unwrap_or(0))
     }
 
     fn log_paths(&self) -> [PathBuf; 4] {
@@ -92,28 +77,95 @@ impl Logger {
     }
 
     fn rotate_if_needed(&self) -> Result<(), String> {
-        let size = match fs::metadata(&self.path) {
-            Ok(metadata) => metadata.len(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(io_error("inspect log", &self.path, &error)),
+        let Some(size) = self.current_size()? else {
+            return Ok(());
         };
         if size <= MAX_LOG_BYTES {
             return Ok(());
         }
+        self.rotate()
+    }
+
+    /// Size of the current log in bytes; `None` when the log does not exist yet.
+    fn current_size(&self) -> Result<Option<u64>, String> {
+        match fs::metadata(&self.path) {
+            Ok(metadata) => Ok(Some(metadata.len())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(io_error("inspect log", &self.path, &error)),
+        }
+    }
+
+    /// Drops the oldest archive, moves each newer archive one slot older, and moves the current log to the first slot.
+    fn rotate(&self) -> Result<(), String> {
         let oldest = self.path.with_file_name(ROTATIONS[2]);
         remove_if_exists(&oldest)?;
         for index in (0..2).rev() {
-            let source = self.path.with_file_name(ROTATIONS[index]);
-            if source.exists() {
-                let destination = self.path.with_file_name(ROTATIONS[index + 1]);
-                remove_if_exists(&destination)?;
-                fs::rename(&source, &destination)
-                    .map_err(|e| io_error("rotate log", &source, &e))?;
-            }
+            self.shift_rotation(index)?;
         }
         let first = self.path.with_file_name(ROTATIONS[0]);
         remove_if_exists(&first)?;
         fs::rename(&self.path, &first).map_err(|e| io_error("rotate log", &self.path, &e))
+    }
+
+    /// Moves archive `index` one slot older when it exists.
+    fn shift_rotation(&self, index: usize) -> Result<(), String> {
+        let source = self.path.with_file_name(ROTATIONS[index]);
+        if !source.exists() {
+            return Ok(());
+        }
+        let destination = self.path.with_file_name(ROTATIONS[index + 1]);
+        remove_if_exists(&destination)?;
+        fs::rename(&source, &destination).map_err(|e| io_error("rotate log", &source, &e))
+    }
+}
+
+/// Reads one log file as text; `None` when the file does not exist.
+fn read_log_text(path: &Path) -> Result<Option<String>, String> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io_error("read log", path, &error)),
+    };
+    String::from_utf8(bytes).map(Some).map_err(|_| {
+        format!(
+            "Cannot read index log {}: it contains invalid UTF-8; inspect or replace the damaged log file.",
+            path.display()
+        )
+    })
+}
+
+/// Tracks the build markers while the log lines are read in order.
+#[derive(Default)]
+struct BuildScan {
+    /// Warning count of the last build that completed.
+    completed: Option<usize>,
+    /// Whether a build has started and not yet completed or failed.
+    active: bool,
+    /// WARN records seen in the active build.
+    warnings: usize,
+}
+
+impl BuildScan {
+    /// Applies one log line: a start resets the count, other markers apply only inside a build.
+    fn apply(&mut self, line: &str) {
+        if line.ends_with("[INFO] BUILD START") {
+            self.active = true;
+            self.warnings = 0;
+        } else if self.active {
+            self.apply_inside_build(line);
+        }
+    }
+
+    /// Applies one line that is read while a build is active.
+    fn apply_inside_build(&mut self, line: &str) {
+        if line.ends_with("[INFO] BUILD COMPLETE") {
+            self.completed = Some(self.warnings);
+            self.active = false;
+        } else if line.contains("[WARN]") {
+            self.warnings += 1;
+        } else if line.ends_with("[INFO] BUILD FAILED") {
+            self.active = false;
+        }
     }
 }
 

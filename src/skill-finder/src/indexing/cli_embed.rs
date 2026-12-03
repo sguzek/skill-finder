@@ -5,7 +5,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -51,6 +51,20 @@ impl CliEmbedder {
         let mut output = tempfile::NamedTempFile::new_in(&self.data).map_err(|_| failure())?;
         serde_json::to_writer(input.as_file_mut(), &self.payload(texts)).map_err(|_| failure())?;
         input.flush().map_err(|_| failure())?;
+        let mut child = self.spawn_adapter(&input, &output)?;
+        let timeout = Duration::from_secs(self.config.options.cli_timeout_seconds);
+        wait_for_exit(&mut child, timeout)?;
+        let bytes = read_bounded_output(&mut output)?;
+        let response: Value = serde_json::from_slice(&bytes).map_err(|_| failure())?;
+        protocol::ordered_vectors(&response, texts.len())
+    }
+
+    /// Starts the adapter with the prepared input on stdin and the response file as stdout.
+    fn spawn_adapter(
+        &self,
+        input: &tempfile::NamedTempFile,
+        output: &tempfile::NamedTempFile,
+    ) -> Result<Child, String> {
         let mut command = Command::new(
             self.config
                 .options
@@ -68,37 +82,7 @@ impl CliEmbedder {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000);
         }
-        let mut child = command.spawn().map_err(|_| failure())?;
-        let started = Instant::now();
-        let timeout = Duration::from_secs(self.config.options.cli_timeout_seconds);
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    if !status.success() {
-                        return Err(failure());
-                    }
-                    break;
-                }
-                Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(10)),
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(failure());
-                }
-            }
-        }
-        // Bound response parsing memory independently of adapter verbosity.
-        let mut bytes = Vec::new();
-        output
-            .as_file_mut()
-            .take(64 * 1024 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| failure())?;
-        if bytes.len() > 64 * 1024 * 1024 {
-            return Err(failure());
-        }
-        let response: Value = serde_json::from_slice(&bytes).map_err(|_| failure())?;
-        protocol::ordered_vectors(&response, texts.len())
+        command.spawn().map_err(|_| failure())
     }
 
     fn payload(&self, texts: &[String]) -> Value {
@@ -132,6 +116,45 @@ impl Embedder for CliEmbedder {
             Err(error) => texts.iter().map(|_| Err(error.clone())).collect(),
         }
     }
+}
+
+/// Waits for the adapter to exit within `timeout`; a failed exit, a timeout, or a failed wait is an error.
+fn wait_for_exit(child: &mut Child, timeout: Duration) -> Result<(), String> {
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return exit_result(status.success()),
+            Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(10)),
+            _ => return Err(stop_child(child)),
+        }
+    }
+}
+
+/// Maps the adapter's exit status to the batch result.
+fn exit_result(success: bool) -> Result<(), String> {
+    if success { Ok(()) } else { Err(failure()) }
+}
+
+/// Kills and reaps an adapter that must not keep running, and returns the adapter failure text.
+fn stop_child(child: &mut Child) -> String {
+    let _ = child.kill();
+    let _ = child.wait();
+    failure()
+}
+
+/// Reads the adapter's response file, refusing any response over 64 MiB.
+fn read_bounded_output(output: &mut tempfile::NamedTempFile) -> Result<Vec<u8>, String> {
+    // Bound response parsing memory independently of adapter verbosity.
+    let mut bytes = Vec::new();
+    output
+        .as_file_mut()
+        .take(64 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| failure())?;
+    if bytes.len() > 64 * 1024 * 1024 {
+        return Err(failure());
+    }
+    Ok(bytes)
 }
 
 fn failure() -> String {

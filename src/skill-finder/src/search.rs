@@ -28,34 +28,65 @@ pub fn rank(
     records: &[crate::snapshot::SkillRecord],
     top_n: usize,
 ) -> Result<Vec<SearchResult>, String> {
+    check_query_finite(query)?;
+    let mut results = Vec::with_capacity(records.len());
+    for record in records {
+        results.push(scored_result(query, record)?);
+    }
+    results.sort_by(score_order);
+    results.truncate(top_n);
+    Ok(results)
+}
+
+/// Rejects a query embedding that holds a nonfinite value.
+fn check_query_finite(query: &[f32]) -> Result<(), String> {
     if query.iter().any(|value| !value.is_finite()) {
         return Err("The query embedding contains a nonfinite value. Retry the search with a valid embedding.".into());
     }
-    let mut results = Vec::with_capacity(records.len());
-    for record in records {
-        if record.embedding.len() != query.len() {
-            return Err("A skill embedding has a different dimension from the query. Rebuild the index with the configured embedding model.".into());
-        }
-        if record.embedding.iter().any(|value| !value.is_finite()) {
-            return Err("A skill embedding contains a nonfinite value. Rebuild the index with the configured embedding model.".into());
-        }
-        results.push(SearchResult {
-            name: record.name.clone(),
-            description: record.description.clone(),
-            file: record.file.clone(),
-            score: cosine(query, &record.embedding),
-            agent: record.agent.clone(),
-        });
+    Ok(())
+}
+
+/// Checks one record against the query, then builds its scored result.
+fn scored_result(
+    query: &[f32],
+    record: &crate::snapshot::SkillRecord,
+) -> Result<SearchResult, String> {
+    check_record(query, record)?;
+    Ok(SearchResult {
+        name: record.name.clone(),
+        description: record.description.clone(),
+        file: record.file.clone(),
+        score: cosine(query, &record.embedding),
+        agent: record.agent.clone(),
+    })
+}
+
+/// Rejects a record whose embedding has another size or a nonfinite value.
+fn check_record(query: &[f32], record: &crate::snapshot::SkillRecord) -> Result<(), String> {
+    if record.embedding.len() != query.len() {
+        return Err("A skill embedding has a different dimension from the query. Rebuild the index with the configured embedding model.".into());
     }
-    results.sort_by(|left, right| {
-        right
-            .score
-            .total_cmp(&left.score)
-            .then_with(|| left.name.as_bytes().cmp(right.name.as_bytes()))
-            .then_with(|| left.file.as_bytes().cmp(right.file.as_bytes()))
-    });
-    results.truncate(top_n);
-    Ok(results)
+    if record.embedding.iter().any(|value| !value.is_finite()) {
+        return Err("A skill embedding contains a nonfinite value. Rebuild the index with the configured embedding model.".into());
+    }
+    Ok(())
+}
+
+/// Orders by descending score, then by name and file bytes.
+fn score_order(left: &SearchResult, right: &SearchResult) -> std::cmp::Ordering {
+    right
+        .score
+        .total_cmp(&left.score)
+        .then_with(|| left.name.as_bytes().cmp(right.name.as_bytes()))
+        .then_with(|| left.file.as_bytes().cmp(right.file.as_bytes()))
+}
+
+/// Orders literal name matches first, then by `score_order`.
+fn ranked_order(left: &(SearchResult, bool), right: &(SearchResult, bool)) -> std::cmp::Ordering {
+    right
+        .1
+        .cmp(&left.1)
+        .then_with(|| score_order(&left.0, &right.0))
 }
 
 /// Ranks all records with literal skill-name matches before semantic results.
@@ -75,13 +106,7 @@ pub fn rank_query(
             (result, literal)
         })
         .collect::<Vec<_>>();
-    results.sort_by(|(left, left_literal), (right, right_literal)| {
-        right_literal
-            .cmp(left_literal)
-            .then_with(|| right.score.total_cmp(&left.score))
-            .then_with(|| left.name.as_bytes().cmp(right.name.as_bytes()))
-            .then_with(|| left.file.as_bytes().cmp(right.file.as_bytes()))
-    });
+    results.sort_by(ranked_order);
     results.truncate(top_n);
     Ok(results.into_iter().map(|(result, _)| result).collect())
 }
@@ -215,30 +240,47 @@ fn normalize_name(value: &str) -> String {
 pub fn merge_results(batches: Vec<(String, Vec<SearchResult>)>) -> Vec<SearchResult> {
     let mut merged: HashMap<String, (SearchResult, bool)> = HashMap::new();
     for (query, results) in batches {
-        for result in results {
-            let literal = literal_name_match(&query, &result.name);
-            match merged.get_mut(&result.file) {
-                Some((current, is_literal)) => {
-                    *is_literal |= literal;
-                    if result.score.total_cmp(&current.score).is_gt() {
-                        current.score = result.score;
-                    }
-                }
-                None => {
-                    merged.insert(result.file.clone(), (result, literal));
-                }
-            }
-        }
+        merge_batch(&mut merged, &query, results);
     }
     let mut results = merged.into_values().collect::<Vec<_>>();
-    results.sort_by(|(left, left_literal), (right, right_literal)| {
-        right_literal
-            .cmp(left_literal)
-            .then_with(|| right.score.total_cmp(&left.score))
-            .then_with(|| left.name.as_bytes().cmp(right.name.as_bytes()))
-            .then_with(|| left.file.as_bytes().cmp(right.file.as_bytes()))
-    });
+    results.sort_by(ranked_order);
     results.into_iter().map(|(result, _)| result).collect()
+}
+
+/// Adds the results of one query to the per-file map.
+fn merge_batch(
+    merged: &mut HashMap<String, (SearchResult, bool)>,
+    query: &str,
+    results: Vec<SearchResult>,
+) {
+    for result in results {
+        let literal = literal_name_match(query, &result.name);
+        merge_result(merged, result, literal);
+    }
+}
+
+/// Keeps one entry per file, with the higher score and any literal name match.
+fn merge_result(
+    merged: &mut HashMap<String, (SearchResult, bool)>,
+    result: SearchResult,
+    literal: bool,
+) {
+    match merged.get_mut(&result.file) {
+        Some((current, is_literal)) => {
+            *is_literal |= literal;
+            keep_higher_score(current, result.score);
+        }
+        None => {
+            merged.insert(result.file.clone(), (result, literal));
+        }
+    }
+}
+
+/// Raises the stored score when the new score is higher.
+fn keep_higher_score(current: &mut SearchResult, score: f64) {
+    if score.total_cmp(&current.score).is_gt() {
+        current.score = score;
+    }
 }
 
 fn cosine(left: &[f32], right: &[f32]) -> f64 {

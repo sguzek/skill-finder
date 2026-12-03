@@ -21,7 +21,7 @@ cargo clippy -- -D warnings
 
 ## Coding Style & Naming Conventions
 
-Use standard Rust formatting with `cargo fmt` and follow Clippy. Name modules by responsibility (`config.rs`, `embed.rs`, `search.rs`); keep `main.rs` focused on orchestration. Prefer early returns, named constants, and small functions with cyclomatic complexity at most 5. Document public items. Keep provider implementations behind the `Embedder` trait.
+Use standard Rust formatting with `cargo fmt` and follow Clippy. Name modules by responsibility (`config.rs`, `embed.rs`, `search.rs`); keep `main.rs` focused on orchestration. Prefer early returns, named constants, and small, well-named functions with a cyclomatic complexity of about 5. The goal is a flow that is easy to follow and to debug: each function has one clear job, and comments explain why, not what. Five is a guide, not a hard wall: a few functions (well under 10% of the code) may reach 6 or 7 when a short comment says why splitting further would make the flow harder to follow. `clippy.toml` sets `cognitive-complexity-threshold = 5` and `lib.rs` and `main.rs` enable the lint, so such an exception is written as `#[allow(clippy::cognitive_complexity)]` followed by that comment, and `cargo clippy --all-targets -- -D warnings` fails for any function above 5 that has not been excepted this way. Clippy counts a flat `match` that only dispatches (one call or value per arm) as 1, so it needs no exception, only a comment that says it is a dispatch. When you split a function, write tests that pin its current behavior first, then tests for each new helper, then extract. Document public items. Keep provider implementations behind the `Embedder` trait.
 
 ## Testing Guidelines
 

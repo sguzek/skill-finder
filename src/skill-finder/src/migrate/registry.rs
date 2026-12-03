@@ -139,26 +139,36 @@ pub fn configured(values: &toml::Value) -> Result<Vec<AgentSpec>, String> {
     let Some(home) = agents.and_then(|a| a.get("home")) else {
         return redirect_without_home(agents).map_or_else(|| Ok(default_seed()), Err);
     };
-    let home = home.as_table().ok_or(
-        "agents.home must be a table. Correct that section in the selected configuration file.",
-    )?;
-    let mut specs = Vec::new();
-    for (name, value) in home {
-        let text = value.as_str().filter(|text| valid_home(text));
-        let text = text.ok_or_else(|| format!("agents.home.{name} must be a relative folder without `..`. Correct that key in the selected configuration file."))?;
-        if !valid_name(name) {
-            return Err(format!(
-                "agents.home.{name} is not a valid agent name. Use lowercase letters, digits and hyphens."
-            ));
-        }
-        specs.push(AgentSpec {
-            name: name.clone(),
-            home: text.replace('\\', "/"),
-            redirect: None,
-        });
-    }
+    let mut specs = home_specs(home)?;
     apply_redirects(&mut specs, agents.and_then(|a| a.get("redirect")))?;
     Ok(specs)
+}
+
+/// One spec per entry of `[agents.home]`, in the order of the table.
+fn home_specs(home: &toml::Value) -> Result<Vec<AgentSpec>, String> {
+    let table = home.as_table().ok_or(
+        "agents.home must be a table. Correct that section in the selected configuration file.",
+    )?;
+    table
+        .iter()
+        .map(|(name, value)| home_spec(name, value))
+        .collect()
+}
+
+/// The spec of one `[agents.home]` entry. The folder value is checked before the name.
+fn home_spec(name: &str, value: &toml::Value) -> Result<AgentSpec, String> {
+    let text = value.as_str().filter(|text| valid_home(text));
+    let text = text.ok_or_else(|| format!("agents.home.{name} must be a relative folder without `..`. Correct that key in the selected configuration file."))?;
+    if !valid_name(name) {
+        return Err(format!(
+            "agents.home.{name} is not a valid agent name. Use lowercase letters, digits and hyphens."
+        ));
+    }
+    Ok(AgentSpec {
+        name: name.to_owned(),
+        home: text.replace('\\', "/"),
+        redirect: None,
+    })
 }
 
 fn redirect_without_home(agents: Option<&toml::Value>) -> Option<String> {
@@ -207,33 +217,36 @@ fn resolve_one(spec: &AgentSpec, env: &dyn MigrateEnv) -> Result<AgentFolder, Mi
         .as_deref()
         .and_then(|r| redirected_home(r, env))
     {
-        let linked = paths::is_link(&given);
-        let home = if linked {
-            paths::canonical(&given)
-        } else {
-            given.clone()
-        };
-        let state = if home.is_dir() {
-            AgentState::Found
-        } else {
-            AgentState::RedirectMissing
-        };
-        return Ok(finish(
-            spec,
-            home,
-            Some(variable),
-            linked.then_some(given),
-            state,
-        ));
+        return Ok(resolve_redirected(spec, variable, given));
     }
-    let profile = env.profile_dir().ok_or_else(|| {
+    let home = profile_dir(env)?.join(&spec.home);
+    Ok(finish(spec, home, None, None, AgentState::Found))
+}
+
+/// The folder of an agent whose redirect variable is set to an absolute value.
+fn resolve_redirected(spec: &AgentSpec, variable: String, given: PathBuf) -> AgentFolder {
+    let linked = paths::is_link(&given);
+    let home = if linked {
+        paths::canonical(&given)
+    } else {
+        given.clone()
+    };
+    let state = if home.is_dir() {
+        AgentState::Found
+    } else {
+        AgentState::RedirectMissing
+    };
+    finish(spec, home, Some(variable), linked.then_some(given), state)
+}
+
+/// The user profile folder. Without it no default agent folder can be found.
+fn profile_dir(env: &dyn MigrateEnv) -> Result<PathBuf, MigrateError> {
+    env.profile_dir().ok_or_else(|| {
         MigrateError::new(
             1,
             "Cannot determine the user profile folder. Set USERPROFILE (or HOME) and run again.",
         )
-    })?;
-    let home = profile.join(&spec.home);
-    Ok(finish(spec, home, None, None, AgentState::Found))
+    })
 }
 
 fn finish(
@@ -330,49 +343,72 @@ fn real_dir(path: &Path) -> bool {
 /// Agents found in the profile that `[agents.home]` does not list. Reads only.
 /// The second value holds names that two folders gave, which neither is used.
 pub fn discover(profile: &Path, configured: &[String]) -> (Vec<(String, PathBuf)>, Vec<String>) {
-    let mut found: Vec<(String, PathBuf)> = Vec::new();
-    for dir in profile_candidates(profile) {
-        let folder = dir
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let name = folder.trim_start_matches('.').to_owned();
-        if name.is_empty() || configured.contains(&name) || !valid_name(&name) {
-            continue;
-        }
-        if has_valid_skill(&dir) {
-            found.push((name, dir.join("skills")));
-        }
-    }
+    let mut found = collect_found(profile, configured);
     found.sort();
+    let ambiguous = ambiguous_names(&found);
+    found.retain(|(name, _)| !ambiguous.contains(name));
+    (found, ambiguous)
+}
+
+/// Agent names with their skill folders, for every candidate folder that holds a valid skill.
+fn collect_found(profile: &Path, configured: &[String]) -> Vec<(String, PathBuf)> {
+    profile_candidates(profile)
+        .into_iter()
+        .filter_map(|dir| {
+            let name = discovered_name(&dir, configured)?;
+            has_valid_skill(&dir).then(|| (name, dir.join("skills")))
+        })
+        .collect()
+}
+
+/// The agent name of a dot folder. `None` when the name is empty, configured or invalid.
+fn discovered_name(dir: &Path, configured: &[String]) -> Option<String> {
+    let folder = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name = folder.trim_start_matches('.').to_owned();
+    if name.is_empty() || configured.contains(&name) || !valid_name(&name) {
+        return None;
+    }
+    Some(name)
+}
+
+/// Names that appear more than once in the sorted list, each listed once.
+fn ambiguous_names(found: &[(String, PathBuf)]) -> Vec<String> {
     let mut ambiguous: Vec<String> = Vec::new();
     for pair in found.windows(2) {
         if pair[0].0 == pair[1].0 && !ambiguous.contains(&pair[0].0) {
             ambiguous.push(pair[0].0.clone());
         }
     }
-    found.retain(|(name, _)| !ambiguous.contains(name));
-    (found, ambiguous)
+    ambiguous
 }
 
 fn profile_candidates(profile: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(profile) else {
-        return out;
+        return Vec::new();
     };
-    for entry in entries.filter_map(Result::ok) {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let path = entry.path();
-        if !name.starts_with('.') || !real_dir(&path) {
-            continue;
-        }
-        if name == ".config" {
-            out.extend(config_children(&path));
-        } else if !ignored(&name) {
-            out.push(path);
-        }
+    entries
+        .filter_map(Result::ok)
+        .flat_map(|entry| candidates_for_entry(&entry))
+        .collect()
+}
+
+/// The candidate folders that one profile entry contributes.
+fn candidates_for_entry(entry: &fs::DirEntry) -> Vec<PathBuf> {
+    let name = entry.file_name().to_string_lossy().into_owned();
+    let path = entry.path();
+    if !name.starts_with('.') || !real_dir(&path) {
+        return Vec::new();
     }
-    out
+    if name == ".config" {
+        return config_children(&path);
+    }
+    if ignored(&name) {
+        return Vec::new();
+    }
+    vec![path]
 }
 
 fn config_children(config: &Path) -> Vec<PathBuf> {
@@ -452,12 +488,7 @@ fn discover_for(
     names: &[String],
 ) -> Result<Vec<(String, PathBuf)>, MigrateError> {
     let configured: Vec<String> = specs.iter().map(|spec| spec.name.clone()).collect();
-    let profile = env.profile_dir().ok_or_else(|| {
-        MigrateError::new(
-            1,
-            "Cannot determine the user profile folder. Set USERPROFILE (or HOME) and run again.",
-        )
-    })?;
+    let profile = profile_dir(env)?;
     let (found, ambiguous) = discover(&profile, &configured);
     let unknown: Vec<&String> = names
         .iter()
@@ -507,27 +538,41 @@ fn merge_same_folder(folders: &mut [AgentFolder]) {
 /// Write the seed to a configuration file when it lacks `[agents.home]`. The write is atomic.
 /// A missing file is created; existing text stays unchanged and the seed is appended.
 pub fn write_seed(path: &Path) -> Result<(), String> {
-    let existing = match fs::read_to_string(path) {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(format!("Cannot read {}: {error}", path.display())),
+    let Some(mut text) = read_existing_config(path)? else {
+        return atomic_write(path, &seed_text());
     };
-    let mut text = existing.clone().unwrap_or_default();
-    if existing.is_some() {
-        let parsed = toml::from_str::<toml::Value>(&text)
-            .map_err(|error| format!("Cannot parse {}: {}", path.display(), error.message()))?;
-        if has_agents_home(&parsed) {
-            return Ok(());
-        }
-        if !text.is_empty() && !text.ends_with(NEWLINE) {
-            text.push(NEWLINE);
-        }
-        if !text.is_empty() {
-            text.push(NEWLINE);
-        }
+    if config_has_agents_home(path, &text)? {
+        return Ok(());
     }
+    append_seed_separator(&mut text);
     text.push_str(&seed_text());
     atomic_write(path, &text)
+}
+
+/// Text of an existing configuration file, or `None` when the file does not exist.
+fn read_existing_config(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("Cannot read {}: {error}", path.display())),
+    }
+}
+
+/// True when the configuration text defines `[agents.home]`. A parse error names the file.
+fn config_has_agents_home(path: &Path, text: &str) -> Result<bool, String> {
+    let parsed = toml::from_str::<toml::Value>(text)
+        .map_err(|error| format!("Cannot parse {}: {}", path.display(), error.message()))?;
+    Ok(has_agents_home(&parsed))
+}
+
+/// Adds the blank line that separates existing text from the appended seed.
+fn append_seed_separator(text: &mut String) {
+    if !text.is_empty() && !text.ends_with(NEWLINE) {
+        text.push(NEWLINE);
+    }
+    if !text.is_empty() {
+        text.push(NEWLINE);
+    }
 }
 
 fn atomic_write(path: &Path, text: &str) -> Result<(), String> {
@@ -547,4 +592,266 @@ fn atomic_write(path: &Path, text: &str) -> Result<(), String> {
         let _ = fs::remove_file(&temporary);
         format!("Cannot write {}: {error}", path.display())
     })
+}
+
+#[cfg(test)]
+mod refactor_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("skill-finder-u3-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn reading_a_missing_configuration_file_gives_no_text() {
+        let dir = scratch("helper-missing");
+        assert_eq!(read_existing_config(&dir.join("absent.toml")), Ok(None));
+    }
+
+    #[test]
+    fn reading_an_existing_configuration_file_gives_its_text() {
+        let dir = scratch("helper-existing");
+        let path = dir.join("skill-finder.toml");
+        fs::write(&path, "x = 1\n").unwrap();
+        assert_eq!(read_existing_config(&path), Ok(Some("x = 1\n".to_owned())));
+    }
+
+    #[test]
+    fn the_agents_home_check_reports_a_parse_error_with_the_file_name() {
+        let path = Path::new("skill-finder.toml");
+        assert!(config_has_agents_home(path, "[agents.home]\n").unwrap());
+        assert!(!config_has_agents_home(path, "x = 1\n").unwrap());
+        assert!(
+            config_has_agents_home(path, "[broken\n")
+                .unwrap_err()
+                .starts_with("Cannot parse skill-finder.toml: ")
+        );
+    }
+
+    #[test]
+    fn a_separator_is_added_only_when_text_is_nonempty() {
+        let mut empty = String::new();
+        append_seed_separator(&mut empty);
+        assert_eq!(empty, "");
+        let mut bare = "x = 1".to_owned();
+        append_seed_separator(&mut bare);
+        assert_eq!(bare, "x = 1\n\n");
+        let mut ended = "x = 1\n".to_owned();
+        append_seed_separator(&mut ended);
+        assert_eq!(ended, "x = 1\n\n");
+    }
+
+    #[test]
+    fn a_dot_folder_gives_its_agent_name_unless_configured_or_invalid() {
+        let root = Path::new("profile");
+        assert_eq!(
+            discovered_name(&root.join(".claude"), &[]),
+            Some("claude".to_owned())
+        );
+        assert_eq!(
+            discovered_name(&root.join(".claude"), &["claude".to_owned()]),
+            None
+        );
+        assert_eq!(discovered_name(&root.join(".Bad_name"), &[]), None);
+        assert_eq!(discovered_name(&root.join("..."), &[]), None);
+    }
+
+    #[test]
+    fn a_name_given_twice_is_reported_once_as_ambiguous() {
+        let found = vec![
+            ("alpha".to_owned(), PathBuf::from("a")),
+            ("alpha".to_owned(), PathBuf::from("b")),
+            ("beta".to_owned(), PathBuf::from("c")),
+        ];
+        assert_eq!(ambiguous_names(&found), vec!["alpha".to_owned()]);
+        assert!(ambiguous_names(&found[2..]).is_empty());
+    }
+
+    #[test]
+    fn a_profile_entry_is_a_candidate_unless_ignored_and_config_gives_its_children() {
+        let dir = scratch("profile-entries");
+        fs::create_dir_all(dir.join(".zeta")).unwrap();
+        fs::create_dir_all(dir.join(".cache")).unwrap();
+        fs::create_dir_all(dir.join(".config").join("inner")).unwrap();
+        fs::write(dir.join(".file"), "x").unwrap();
+        let mut names: Vec<String> = profile_candidates(&dir)
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec![".zeta".to_owned(), "inner".to_owned()]);
+        let entry = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|entry| entry.file_name().to_string_lossy() == ".zeta")
+            .unwrap();
+        assert_eq!(candidates_for_entry(&entry), vec![dir.join(".zeta")]);
+    }
+
+    struct NoProfile;
+
+    impl MigrateEnv for NoProfile {
+        fn var(&self, _name: &str) -> Option<String> {
+            None
+        }
+        fn profile_dir(&self) -> Option<PathBuf> {
+            None
+        }
+        fn installation_dir(&self) -> PathBuf {
+            PathBuf::new()
+        }
+        fn run_id(&self) -> String {
+            String::new()
+        }
+    }
+
+    #[test]
+    fn without_a_profile_folder_the_error_is_exit_1_with_the_setup_message() {
+        let error = profile_dir(&NoProfile).unwrap_err();
+        assert_eq!(error.exit_code, 1);
+        assert_eq!(
+            error.message,
+            "Cannot determine the user profile folder. Set USERPROFILE (or HOME) and run again."
+        );
+    }
+
+    #[test]
+    fn a_redirect_to_a_missing_folder_is_redirect_missing_and_keeps_the_variable() {
+        let spec = AgentSpec {
+            name: "codex".to_owned(),
+            home: ".codex".to_owned(),
+            redirect: Some("CODEX_HOME".to_owned()),
+        };
+        let given = std::env::temp_dir().join("skill-finder-u3-no-such-home-xyz");
+        let folder = resolve_redirected(&spec, "CODEX_HOME".to_owned(), given.clone());
+        assert_eq!(folder.state, AgentState::RedirectMissing);
+        assert_eq!(folder.redirect_variable.as_deref(), Some("CODEX_HOME"));
+        assert_eq!(folder.home, given);
+        assert_eq!(folder.given_home, None);
+    }
+
+    #[test]
+    fn one_home_entry_becomes_a_spec_and_a_bad_value_or_name_is_named() {
+        let good = toml::Value::String(".claude".to_owned());
+        let spec = home_spec("claude", &good).unwrap();
+        assert_eq!(
+            (spec.name.as_str(), spec.home.as_str()),
+            ("claude", ".claude")
+        );
+        let bad_value = toml::Value::Integer(3);
+        assert!(
+            home_spec("claude", &bad_value)
+                .unwrap_err()
+                .starts_with("agents.home.claude must be a relative folder")
+        );
+        assert!(
+            home_spec("Bad", &good)
+                .unwrap_err()
+                .starts_with("agents.home.Bad is not a valid agent name")
+        );
+    }
+
+    #[test]
+    fn a_home_section_that_is_not_a_table_is_named() {
+        let error = home_specs(&toml::Value::Integer(1)).unwrap_err();
+        assert!(error.starts_with("agents.home must be a table"));
+    }
+
+    #[test]
+    fn a_configuration_path_that_is_a_folder_is_an_error_naming_that_path() {
+        let dir = scratch("folder-as-config");
+        let error = write_seed(&dir).unwrap_err();
+        assert!(
+            error.starts_with(&format!("Cannot read {}: ", dir.display())),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_configuration_file_that_is_not_toml_is_an_error_and_is_not_rewritten() {
+        let dir = scratch("broken-toml");
+        let path = dir.join("skill-finder.toml");
+        fs::write(&path, "[broken\n").unwrap();
+        let parse_message = toml::from_str::<toml::Value>("[broken\n")
+            .unwrap_err()
+            .message()
+            .to_owned();
+        let error = write_seed(&path).unwrap_err();
+        assert_eq!(
+            error,
+            format!("Cannot parse {}: {parse_message}", path.display())
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "[broken\n");
+    }
+
+    #[test]
+    fn two_different_discovered_agents_are_both_found_and_none_is_ambiguous() {
+        let dir = scratch("two-agents");
+        for folder in [".alpha", ".beta"] {
+            let skill = dir.join(folder).join("skills").join("one");
+            fs::create_dir_all(&skill).unwrap();
+            fs::write(
+                skill.join("SKILL.md"),
+                "---\nname: one\ndescription: d\n---\n",
+            )
+            .unwrap();
+        }
+        let (found, ambiguous) = discover(&dir, &[]);
+        let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, vec!["alpha", "beta"]);
+        assert!(ambiguous.is_empty());
+    }
+
+    #[test]
+    fn a_redirect_without_a_home_entry_is_a_configuration_error_naming_the_key() {
+        let values: toml::Value = toml::from_str("[agents.redirect]\nclaude = \"X\"\n").unwrap();
+        assert_eq!(
+            configured(&values).unwrap_err(),
+            "agents.redirect.claude has no matching key in agents.home. Add the agent to [agents.home]."
+        );
+    }
+
+    #[test]
+    fn a_home_with_backslashes_is_stored_with_forward_slashes() {
+        let values: toml::Value = toml::from_str("[agents.home]\nwin = '.win\\sub'\n").unwrap();
+        let specs = configured(&values).unwrap();
+        assert_eq!(specs[0].home, ".win/sub");
+    }
+
+    #[test]
+    fn an_empty_configuration_file_receives_only_the_seed() {
+        let dir = scratch("empty-config");
+        let path = dir.join("skill-finder.toml");
+        fs::write(&path, "").unwrap();
+        write_seed(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), seed_text());
+    }
+
+    #[test]
+    fn a_file_without_a_final_newline_gets_a_newline_and_a_blank_line_before_the_seed() {
+        let dir = scratch("no-final-newline");
+        let path = dir.join("skill-finder.toml");
+        fs::write(&path, "x = 1").unwrap();
+        write_seed(&path).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("x = 1\n\n{}", seed_text())
+        );
+    }
+
+    #[test]
+    fn a_file_with_a_final_newline_gets_one_blank_line_before_the_seed() {
+        let dir = scratch("final-newline");
+        let path = dir.join("skill-finder.toml");
+        fs::write(&path, "x = 1\n").unwrap();
+        write_seed(&path).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("x = 1\n\n{}", seed_text())
+        );
+    }
 }

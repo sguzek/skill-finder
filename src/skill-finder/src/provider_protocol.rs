@@ -10,12 +10,7 @@ pub(super) fn request_body(
     parameters: &BTreeMap<String, Value>,
     float_encoding: bool,
 ) -> Value {
-    let input = if texts.len() == 1 {
-        json!(texts[0])
-    } else {
-        json!(texts)
-    };
-    let mut body = json!({"model":model,"input":input});
+    let mut body = json!({"model":model,"input":request_input(texts)});
     if float_encoding {
         body["encoding_format"] = json!("float");
     }
@@ -26,6 +21,15 @@ pub(super) fn request_body(
         body[key] = value.clone();
     }
     body
+}
+
+/// Uses a bare string for one text and an array for several texts.
+fn request_input(texts: &[String]) -> Value {
+    if texts.len() == 1 {
+        json!(texts[0])
+    } else {
+        json!(texts)
+    }
 }
 
 /// Validate response count and restore input order from optional OpenAI-compatible indices.
@@ -136,6 +140,81 @@ mod tests {
             )
             .unwrap(),
             vec![vec![1.0], vec![2.0]]
+        );
+    }
+}
+
+#[cfg(test)]
+mod request_body_tests {
+    use super::*;
+
+    fn texts(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn helper_request_input_uses_a_string_for_one_text_only() {
+        assert_eq!(request_input(&texts(&["a"])), json!("a"));
+        assert_eq!(request_input(&texts(&["a", "b"])), json!(["a", "b"]));
+    }
+
+    #[test]
+    fn single_text_body_has_only_model_and_plain_input() {
+        let body = request_body("m", &texts(&["a"]), None, &BTreeMap::new(), false);
+        assert_eq!(body.to_string(), r#"{"input":"a","model":"m"}"#);
+    }
+
+    #[test]
+    fn several_texts_body_uses_an_input_array() {
+        let body = request_body("m", &texts(&["a", "b"]), None, &BTreeMap::new(), false);
+        assert_eq!(body.to_string(), r#"{"input":["a","b"],"model":"m"}"#);
+    }
+
+    #[test]
+    fn empty_text_list_body_uses_an_empty_input_array() {
+        let body = request_body("m", &[], None, &BTreeMap::new(), false);
+        assert_eq!(body.to_string(), r#"{"input":[],"model":"m"}"#);
+    }
+
+    #[test]
+    fn float_encoding_adds_float_encoding_format() {
+        let body = request_body("m", &texts(&["a"]), None, &BTreeMap::new(), true);
+        assert_eq!(
+            body.to_string(),
+            r#"{"encoding_format":"float","input":"a","model":"m"}"#
+        );
+    }
+
+    #[test]
+    fn dimensions_are_added_when_present() {
+        let body = request_body("m", &texts(&["a"]), Some(3), &BTreeMap::new(), false);
+        assert_eq!(
+            body.to_string(),
+            r#"{"dimensions":3,"input":"a","model":"m"}"#
+        );
+    }
+
+    #[test]
+    fn parameters_are_merged_and_can_replace_the_model() {
+        let mut parameters = BTreeMap::new();
+        parameters.insert("task".to_owned(), json!("doc"));
+        parameters.insert("model".to_owned(), json!("other"));
+        let body = request_body("m", &texts(&["a"]), None, &parameters, false);
+        assert_eq!(
+            body.to_string(),
+            r#"{"input":"a","model":"other","task":"doc"}"#
+        );
+    }
+
+    #[test]
+    fn parameters_replace_dimensions_and_encoding_format() {
+        let mut parameters = BTreeMap::new();
+        parameters.insert("dimensions".to_owned(), json!(9));
+        parameters.insert("encoding_format".to_owned(), json!("int8"));
+        let body = request_body("m", &texts(&["a"]), Some(3), &parameters, true);
+        assert_eq!(
+            body.to_string(),
+            r#"{"dimensions":9,"encoding_format":"int8","input":"a","model":"m"}"#
         );
     }
 }

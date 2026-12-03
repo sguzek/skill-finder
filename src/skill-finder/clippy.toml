@@ -1,0 +1,2 @@
+# Function complexity limit (see AGENTS.md). Clippy counts a flat dispatch match as 1.
+cognitive-complexity-threshold = 5

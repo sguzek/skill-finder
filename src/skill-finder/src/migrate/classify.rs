@@ -108,9 +108,19 @@ fn examine(agent: &str, name: &str, path: &Path, context: &Context) -> Option<Ca
     if paths::is_link(path) {
         return link_candidate(agent, name, path, &context.root);
     }
-    if !fs::metadata(path).is_ok_and(|m| m.is_dir()) || !path.join("SKILL.md").exists() {
+    if !is_skill_folder(path) {
         return None;
     }
+    examine_skill(agent, name, path, context)
+}
+
+/// True when the path is a folder (links followed) that holds a `SKILL.md`.
+fn is_skill_folder(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_dir()) && path.join("SKILL.md").exists()
+}
+
+/// Classify a skill folder: a plugin when the context or its manifest says so, else a read skill.
+fn examine_skill(agent: &str, name: &str, path: &Path, context: &Context) -> Option<Candidate> {
     if let Some(owner) = &context.plugin_context {
         return Some(candidate(
             agent,
@@ -240,33 +250,52 @@ pub fn validate_skill_md(file: &Path, folder: &str) -> Result<(), Vec<String>> {
 
 fn validate_text(raw: &str, folder: &str) -> Result<(), Vec<String>> {
     let Some(front) = frontmatter(raw) else {
-        let closed = raw.starts_with("---\n") || raw.starts_with("---\r\n");
-        let code = if closed {
-            "unclosed_frontmatter"
-        } else {
-            "no_frontmatter"
-        };
-        return Err(vec![code.to_owned()]);
+        return Err(vec![missing_frontmatter_code(raw).to_owned()]);
     };
-    let mut codes = Vec::new();
-    let value = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(front).unwrap_or_else(|_| {
-        codes.push("invalid_yaml".to_owned());
-        serde_yaml_ng::Value::Null
-    });
+    let (value, mut codes) = parse_front(front);
     let name = yaml_string(&value, "name");
-    if name.as_deref().is_none_or(str::is_empty) {
-        codes.push("missing_name".to_owned());
-    }
-    if yaml_string(&value, "description").is_none_or(|d| d.is_empty()) {
-        codes.push("missing_description".to_owned());
-    }
-    let mismatch = name.as_deref().is_some_and(|n| {
-        !n.is_empty() && n.nfc().collect::<String>() != folder.nfc().collect::<String>()
-    });
-    if mismatch {
+    codes.extend(missing_field_codes(&value, name.as_deref()));
+    if name_mismatches(name.as_deref(), folder) {
         codes.push("name_mismatch".to_owned());
     }
     if codes.is_empty() { Ok(()) } else { Err(codes) }
+}
+
+/// The code for a file whose frontmatter block is absent (`no_frontmatter`) or never closed.
+fn missing_frontmatter_code(raw: &str) -> &'static str {
+    let closed = raw.starts_with("---\n") || raw.starts_with("---\r\n");
+    if closed {
+        "unclosed_frontmatter"
+    } else {
+        "no_frontmatter"
+    }
+}
+
+/// The parsed frontmatter, or a null value and the `invalid_yaml` code when it does not parse.
+fn parse_front(front: &str) -> (serde_yaml_ng::Value, Vec<String>) {
+    match serde_yaml_ng::from_str::<serde_yaml_ng::Value>(front) {
+        Ok(value) => (value, Vec::new()),
+        Err(_) => (serde_yaml_ng::Value::Null, vec!["invalid_yaml".to_owned()]),
+    }
+}
+
+/// The `missing_name` and `missing_description` codes, in that order.
+fn missing_field_codes(value: &serde_yaml_ng::Value, name: Option<&str>) -> Vec<String> {
+    let mut codes = Vec::new();
+    if name.is_none_or(str::is_empty) {
+        codes.push("missing_name".to_owned());
+    }
+    if yaml_string(value, "description").is_none_or(|d| d.is_empty()) {
+        codes.push("missing_description".to_owned());
+    }
+    codes
+}
+
+/// True when the name is set and differs from the folder name after NFC normalisation.
+fn name_mismatches(name: Option<&str>, folder: &str) -> bool {
+    name.is_some_and(|n| {
+        !n.is_empty() && n.nfc().collect::<String>() != folder.nfc().collect::<String>()
+    })
 }
 
 fn frontmatter(raw: &str) -> Option<&str> {
@@ -327,4 +356,303 @@ fn plugin_above(folder: &Path) -> Option<Option<String>> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod refactor_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_frontmatter_code_is_unclosed_only_when_a_dash_line_opens_it() {
+        assert_eq!(missing_frontmatter_code("x"), "no_frontmatter");
+        assert_eq!(
+            missing_frontmatter_code("---\nname: a"),
+            "unclosed_frontmatter"
+        );
+        assert_eq!(
+            missing_frontmatter_code("---\r\nname: a"),
+            "unclosed_frontmatter"
+        );
+    }
+
+    #[test]
+    fn unparsable_frontmatter_gives_null_and_the_invalid_yaml_code() {
+        let (value, codes) = parse_front("name: [");
+        assert_eq!(value, serde_yaml_ng::Value::Null);
+        assert_eq!(codes, vec!["invalid_yaml".to_owned()]);
+    }
+
+    #[test]
+    fn parsable_frontmatter_gives_its_value_and_no_code() {
+        let (value, codes) = parse_front("name: a");
+        assert_eq!(yaml_string(&value, "name").as_deref(), Some("a"));
+        assert!(codes.is_empty());
+    }
+
+    #[test]
+    fn missing_field_codes_name_both_absent_fields_in_order() {
+        let value = serde_yaml_ng::Value::Null;
+        assert_eq!(
+            missing_field_codes(&value, None),
+            vec!["missing_name".to_owned(), "missing_description".to_owned()]
+        );
+    }
+
+    #[test]
+    fn missing_field_codes_are_empty_when_name_and_description_are_set() {
+        let (value, _) = parse_front("name: a\ndescription: d");
+        assert!(missing_field_codes(&value, Some("a")).is_empty());
+    }
+
+    #[test]
+    fn an_empty_name_is_a_missing_name_code() {
+        let (value, _) = parse_front("description: d");
+        assert_eq!(
+            missing_field_codes(&value, Some("")),
+            vec!["missing_name".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_name_mismatch_needs_a_non_empty_name_that_differs_from_the_folder() {
+        assert!(!name_mismatches(None, "a"));
+        assert!(!name_mismatches(Some(""), "a"));
+        assert!(!name_mismatches(Some("a"), "a"));
+        assert!(name_mismatches(Some("a"), "b"));
+    }
+
+    fn failure(codes: &[&str]) -> Result<(), Vec<String>> {
+        Err(codes.iter().map(|c| (*c).to_owned()).collect())
+    }
+
+    #[test]
+    fn a_text_without_a_frontmatter_block_gives_no_frontmatter() {
+        assert_eq!(
+            validate_text("# Title\n", "a"),
+            failure(&["no_frontmatter"])
+        );
+    }
+
+    #[test]
+    fn an_unclosed_frontmatter_block_with_lf_gives_unclosed_frontmatter() {
+        assert_eq!(
+            validate_text("---\nname: a\n", "a"),
+            failure(&["unclosed_frontmatter"])
+        );
+    }
+
+    #[test]
+    fn an_unclosed_frontmatter_block_with_crlf_gives_unclosed_frontmatter() {
+        assert_eq!(
+            validate_text("---\r\nname: a\r\n", "a"),
+            failure(&["unclosed_frontmatter"])
+        );
+    }
+
+    #[test]
+    fn a_dash_line_without_a_line_break_gives_no_frontmatter() {
+        assert_eq!(
+            validate_text("---name: a", "a"),
+            failure(&["no_frontmatter"])
+        );
+    }
+
+    #[test]
+    fn a_valid_skill_text_gives_ok() {
+        let raw = "---\nname: a\ndescription: d\n---\nbody\n";
+        assert_eq!(validate_text(raw, "a"), Ok(()));
+    }
+
+    #[test]
+    fn invalid_yaml_is_reported_before_the_missing_fields() {
+        let raw = "---\nname: [\n---\n";
+        assert_eq!(
+            validate_text(raw, "x"),
+            failure(&["invalid_yaml", "missing_name", "missing_description"])
+        );
+    }
+
+    #[test]
+    fn a_missing_name_is_reported() {
+        let raw = "---\ndescription: d\n---\n";
+        assert_eq!(validate_text(raw, "a"), failure(&["missing_name"]));
+    }
+
+    #[test]
+    fn an_empty_name_is_missing_and_is_not_also_a_mismatch() {
+        let raw = "---\nname: ''\ndescription: d\n---\n";
+        assert_eq!(validate_text(raw, "a"), failure(&["missing_name"]));
+    }
+
+    #[test]
+    fn a_name_that_is_not_text_is_missing() {
+        let raw = "---\nname: 5\ndescription: d\n---\n";
+        assert_eq!(validate_text(raw, "a"), failure(&["missing_name"]));
+    }
+
+    #[test]
+    fn a_missing_description_is_reported() {
+        let raw = "---\nname: a\n---\n";
+        assert_eq!(validate_text(raw, "a"), failure(&["missing_description"]));
+    }
+
+    #[test]
+    fn an_empty_description_is_missing() {
+        let raw = "---\nname: a\ndescription: ''\n---\n";
+        assert_eq!(validate_text(raw, "a"), failure(&["missing_description"]));
+    }
+
+    #[test]
+    fn a_missing_name_and_description_are_reported_in_that_order() {
+        let raw = "---\nother: 1\n---\n";
+        assert_eq!(
+            validate_text(raw, "a"),
+            failure(&["missing_name", "missing_description"])
+        );
+    }
+
+    #[test]
+    fn a_name_that_differs_from_the_folder_is_a_mismatch() {
+        let raw = "---\nname: a\ndescription: d\n---\n";
+        assert_eq!(validate_text(raw, "b"), failure(&["name_mismatch"]));
+    }
+
+    #[test]
+    fn names_are_compared_after_unicode_normalisation() {
+        let raw = "---\nname: \"\u{e9}\"\ndescription: d\n---\n";
+        assert_eq!(validate_text(raw, "e\u{301}"), Ok(()));
+    }
+
+    fn write_skill(dir: &Path, name: &str) {
+        fs::create_dir_all(dir).unwrap();
+        let text = format!("---\nname: {name}\ndescription: d\n---\n");
+        fs::write(dir.join("SKILL.md"), text).unwrap();
+    }
+
+    fn statuses(folder: &Path) -> Vec<(String, Status)> {
+        scan("claude", folder, folder)
+            .0
+            .into_iter()
+            .map(|c| (c.name, c.status))
+            .collect()
+    }
+
+    fn make_dir_link(link: &Path, target: &Path) -> bool {
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output();
+        status.is_ok_and(|o| o.status.success())
+    }
+
+    #[test]
+    fn a_folder_named_skill_finder_is_the_bootstrap_whatever_it_holds() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let folder = tmp.path().join("skills");
+        fs::create_dir_all(folder.join("skill-finder")).unwrap();
+        assert_eq!(
+            statuses(&folder),
+            vec![("skill-finder".to_owned(), Status::Bootstrap)]
+        );
+    }
+
+    #[test]
+    fn a_plain_file_or_a_folder_without_skill_md_is_not_a_candidate() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let folder = tmp.path().join("skills");
+        fs::create_dir_all(folder.join("empty")).unwrap();
+        fs::write(folder.join("notes.txt"), "x").unwrap();
+        assert!(statuses(&folder).is_empty());
+    }
+
+    #[test]
+    fn a_skill_folder_inside_a_plugins_folder_is_a_plugin_without_a_name() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let folder = tmp.path().join("plugins").join("skills");
+        write_skill(&folder.join("a"), "a");
+        assert_eq!(
+            statuses(&folder),
+            vec![("a".to_owned(), Status::Plugin { owner: None })]
+        );
+    }
+
+    #[test]
+    fn a_skill_folder_with_a_plugin_manifest_is_a_plugin_with_its_name() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let folder = tmp.path().join("skills");
+        let skill = folder.join("a");
+        write_skill(&skill, "a");
+        fs::create_dir_all(skill.join(".claude-plugin")).unwrap();
+        fs::write(
+            skill.join(".claude-plugin").join("plugin.json"),
+            r#"{"name":"p"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            statuses(&folder),
+            vec![(
+                "a".to_owned(),
+                Status::Plugin {
+                    owner: Some("p".to_owned())
+                }
+            )]
+        );
+    }
+
+    #[test]
+    fn a_plain_skill_folder_outside_plugins_is_read_as_a_skill() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let folder = tmp.path().join("skills");
+        write_skill(&folder.join("a"), "a");
+        assert_eq!(statuses(&folder), vec![("a".to_owned(), Status::Movable)]);
+    }
+
+    #[test]
+    fn a_link_to_a_skill_is_a_link_candidate_and_not_read_as_a_skill() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let target = tmp.path().join("target");
+        write_skill(&target, "a");
+        let folder = tmp.path().join("skills");
+        fs::create_dir_all(&folder).unwrap();
+        if !make_dir_link(&folder.join("a"), &target) {
+            eprintln!("skipped: this account cannot create a link");
+            return;
+        }
+        let found = statuses(&folder);
+        assert_eq!(found.len(), 1);
+        assert!(matches!(found[0].1, Status::Link { .. }), "{found:?}");
+    }
+
+    #[test]
+    fn a_folder_is_a_skill_folder_only_when_it_holds_a_skill_md() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let with_skill = tmp.path().join("a");
+        write_skill(&with_skill, "a");
+        let without = tmp.path().join("b");
+        fs::create_dir_all(&without).unwrap();
+        let file = tmp.path().join("c.txt");
+        fs::write(&file, "x").unwrap();
+        assert!(is_skill_folder(&with_skill));
+        assert!(!is_skill_folder(&without));
+        assert!(!is_skill_folder(&file));
+    }
+
+    #[test]
+    fn a_skill_folder_in_a_plugin_context_is_a_plugin_with_that_owner() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let skill = tmp.path().join("a");
+        write_skill(&skill, "a");
+        let context = Context {
+            root: tmp.path().to_path_buf(),
+            plugin_context: Some(Some("p".to_owned())),
+        };
+        let found = examine_skill("claude", "a", &skill, &context).unwrap();
+        assert_eq!(
+            found.status,
+            Status::Plugin {
+                owner: Some("p".to_owned())
+            }
+        );
+    }
 }

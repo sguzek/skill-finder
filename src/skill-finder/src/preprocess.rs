@@ -1,3 +1,6 @@
+use std::iter::Peekable;
+use std::str::Chars;
+
 /// Version of the stable text normalization rules used for skill embeddings.
 pub const PREPROCESSING_VERSION: u32 = 2;
 
@@ -49,42 +52,51 @@ fn remove_frontmatter(input: &str) -> &str {
 }
 
 fn filter_structural_line(line: String) -> Option<String> {
-    let trimmed = line.trim();
-    if (trimmed.starts_with('|') && trimmed.ends_with('|')) || is_table_separator(&line) {
-        return None;
-    }
-    if line.starts_with("```") || is_decoration(trimmed) {
+    if is_table_line(&line) || is_fence_or_decoration(&line) {
         return None;
     }
     Some(line)
 }
 
+/// Tells whether a line is a pipe table row or a table separator.
+fn is_table_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    (trimmed.starts_with('|') && trimmed.ends_with('|')) || is_table_separator(line)
+}
+
+/// Tells whether a line is a code fence marker or a decoration rule.
+fn is_fence_or_decoration(line: &str) -> bool {
+    line.starts_with("```") || is_decoration(line.trim())
+}
+
 fn is_table_separator(line: &str) -> bool {
     let mut chars = line.chars().peekable();
-    if chars.peek() == Some(&'|') {
-        chars.next();
-    }
-    while chars.peek().is_some_and(|ch| ch.is_whitespace()) {
-        chars.next();
-    }
-    let mut prefix_len = 0;
-    while chars.peek().is_some_and(|ch| matches!(ch, '-' | ':')) {
-        chars.next();
-        prefix_len += 1;
-    }
+    skip_char(&mut chars, '|');
+    skip_run(&mut chars, char::is_whitespace);
+    let prefix_len = skip_run(&mut chars, |ch| matches!(ch, '-' | ':'));
     if prefix_len == 0 {
         return false;
     }
-    while chars
-        .peek()
-        .is_some_and(|ch| matches!(ch, '-' | '|' | ' ' | ':'))
-    {
-        chars.next();
-    }
-    if chars.peek() == Some(&'|') {
-        chars.next();
-    }
+    skip_run(&mut chars, |ch| matches!(ch, '-' | '|' | ' ' | ':'));
+    skip_char(&mut chars, '|');
     chars.next().is_none()
+}
+
+/// Consumes the next character when it equals `expected`.
+fn skip_char(chars: &mut Peekable<Chars<'_>>, expected: char) {
+    if chars.peek() == Some(&expected) {
+        chars.next();
+    }
+}
+
+/// Consumes characters while `accepts` holds and returns how many were consumed.
+fn skip_run(chars: &mut Peekable<Chars<'_>>, accepts: impl Fn(char) -> bool) -> usize {
+    let mut count = 0;
+    while chars.peek().is_some_and(|&ch| accepts(ch)) {
+        chars.next();
+        count += 1;
+    }
+    count
 }
 
 fn is_decoration(line: &str) -> bool {
@@ -92,9 +104,19 @@ fn is_decoration(line: &str) -> bool {
     let Some(first) = chars.next() else {
         return false;
     };
-    let allowed = matches!(first, '-' | '=' | '~' | '*') && chars.clone().all(|c| c == first);
-    let box_line = is_box_drawing(first) && chars.all(is_box_drawing);
+    let allowed = is_ascii_rule(first, chars.clone());
+    let box_line = is_box_rule(first, chars);
     (allowed && line.chars().count() >= 3) || box_line
+}
+
+/// Tells whether the rest of the line repeats the rule character `first`.
+fn is_ascii_rule(first: char, rest: Chars<'_>) -> bool {
+    matches!(first, '-' | '=' | '~' | '*') && rest.clone().all(|c| c == first)
+}
+
+/// Tells whether the rest of the line is made of box drawing characters.
+fn is_box_rule(first: char, mut rest: Chars<'_>) -> bool {
+    is_box_drawing(first) && rest.all(is_box_drawing)
 }
 
 fn remove_heading_markers(line: &str) -> String {
@@ -154,18 +176,23 @@ fn remove_urls(input: &str) -> String {
 }
 
 fn remove_box_drawing(input: &str) -> String {
-    input
-        .chars()
-        .filter_map(|ch| {
-            if is_box_drawing(ch) || is_zero_width(ch) || (ch.is_control() && !ch.is_whitespace()) {
-                None
-            } else if ch.is_control() {
-                Some(' ')
-            } else {
-                Some(ch)
-            }
-        })
-        .collect()
+    input.chars().filter_map(keep_or_space).collect()
+}
+
+/// Maps one character to the output: removed, a space, or itself.
+fn keep_or_space(ch: char) -> Option<char> {
+    if is_removed_char(ch) {
+        None
+    } else if ch.is_control() {
+        Some(' ')
+    } else {
+        Some(ch)
+    }
+}
+
+/// Tells whether a character is dropped from the output entirely.
+fn is_removed_char(ch: char) -> bool {
+    is_box_drawing(ch) || is_zero_width(ch) || (ch.is_control() && !ch.is_whitespace())
 }
 
 fn is_box_drawing(c: char) -> bool {
@@ -173,4 +200,136 @@ fn is_box_drawing(c: char) -> bool {
 }
 fn is_zero_width(c: char) -> bool {
     matches!(c, '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+}
+
+#[cfg(test)]
+mod refactor_tests {
+    use super::*;
+
+    #[test]
+    fn table_separator_accepts_leading_pipe_and_leading_spaces() {
+        assert!(is_table_separator("|---"));
+        assert!(is_table_separator("  :--  --"));
+    }
+
+    #[test]
+    fn table_separator_rejects_empty_or_missing_dash_prefix() {
+        assert!(!is_table_separator(""));
+        assert!(!is_table_separator("|| -"));
+        assert!(!is_table_separator("x--"));
+    }
+
+    #[test]
+    fn table_separator_rejects_text_after_the_dash_run() {
+        assert!(!is_table_separator("--- x"));
+        assert!(is_table_separator("-|-"));
+    }
+
+    #[test]
+    fn decoration_accepts_three_or_more_repeated_rule_characters() {
+        assert!(is_decoration("---"));
+        assert!(is_decoration("***"));
+        assert!(!is_decoration("--"));
+        assert!(!is_decoration("~~"));
+    }
+
+    #[test]
+    fn decoration_rejects_empty_and_mixed_rule_lines() {
+        assert!(!is_decoration(""));
+        assert!(!is_decoration("-=-"));
+        assert!(!is_decoration("-x-"));
+    }
+
+    #[test]
+    fn decoration_accepts_box_drawing_rule_lines_only() {
+        assert!(is_decoration("────"));
+        assert!(!is_decoration("─x─"));
+    }
+
+    #[test]
+    fn structural_filter_drops_table_rows_separators_fences_and_rules() {
+        assert_eq!(filter_structural_line("| a |".to_owned()), None);
+        assert_eq!(filter_structural_line("-|-".to_owned()), None);
+        assert_eq!(filter_structural_line("```rust".to_owned()), None);
+        assert_eq!(filter_structural_line("  ---".to_owned()), None);
+        assert_eq!(
+            filter_structural_line("| a".to_owned()),
+            Some("| a".to_owned())
+        );
+        assert_eq!(
+            filter_structural_line("  text".to_owned()),
+            Some("  text".to_owned())
+        );
+    }
+
+    #[test]
+    fn box_drawing_removal_drops_invisible_characters_and_turns_tabs_into_spaces() {
+        assert_eq!(remove_box_drawing("a─b"), "ab");
+        assert_eq!(remove_box_drawing("a\tb"), "a b");
+        assert_eq!(remove_box_drawing("a\u{7}b"), "ab");
+        assert_eq!(remove_box_drawing("a\u{200B}b"), "ab");
+        assert_eq!(remove_box_drawing("a\u{a0}b"), "a\u{a0}b");
+    }
+
+    #[test]
+    fn skip_char_consumes_the_expected_character_only() {
+        let mut chars = "|x".chars().peekable();
+        skip_char(&mut chars, '|');
+        assert_eq!(chars.next(), Some('x'));
+        let mut other = "x".chars().peekable();
+        skip_char(&mut other, '|');
+        assert_eq!(other.next(), Some('x'));
+    }
+
+    #[test]
+    fn skip_run_consumes_matching_characters_and_counts_them() {
+        let mut chars = "--:x".chars().peekable();
+        assert_eq!(skip_run(&mut chars, |ch| matches!(ch, '-' | ':')), 3);
+        assert_eq!(chars.next(), Some('x'));
+    }
+
+    #[test]
+    fn table_line_is_a_pipe_row_or_a_separator() {
+        assert!(is_table_line("| a |"));
+        assert!(is_table_line("-|-"));
+        assert!(!is_table_line("| a"));
+    }
+
+    #[test]
+    fn fence_or_decoration_matches_code_fences_and_rules() {
+        assert!(is_fence_or_decoration("```rust"));
+        assert!(is_fence_or_decoration("---"));
+        assert!(!is_fence_or_decoration("text"));
+    }
+
+    #[test]
+    fn ascii_rule_needs_repeated_rule_characters_after_the_first() {
+        assert!(is_ascii_rule('-', "--".chars()));
+        assert!(!is_ascii_rule('-', "=-".chars()));
+        assert!(!is_ascii_rule('x', "xx".chars()));
+    }
+
+    #[test]
+    fn box_rule_needs_only_box_drawing_characters() {
+        assert!(is_box_rule('─', "──".chars()));
+        assert!(!is_box_rule('─', "x".chars()));
+        assert!(!is_box_rule('x', "x".chars()));
+    }
+
+    #[test]
+    fn keep_or_space_drops_removable_characters_and_spaces_other_controls() {
+        assert_eq!(keep_or_space('a'), Some('a'));
+        assert_eq!(keep_or_space('\t'), Some(' '));
+        assert_eq!(keep_or_space('─'), None);
+        assert_eq!(keep_or_space('\u{7}'), None);
+    }
+
+    #[test]
+    fn removable_character_covers_box_drawing_zero_width_and_non_space_controls() {
+        assert!(!is_removed_char('x'));
+        assert!(!is_removed_char('\t'));
+        assert!(is_removed_char('─'));
+        assert!(is_removed_char('\u{200B}'));
+        assert!(is_removed_char('\u{7}'));
+    }
 }
