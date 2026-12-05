@@ -45,18 +45,19 @@ if [ -n "$runtime_dir" ]; then
     absolute "$runtime_dir"
     [ -d "$runtime_dir" ] || fail "Runtime directory $runtime_dir is missing."
 fi
-config=$install_root/skill-finder.toml
-local_config=$install_root/skill-finder.local.toml
+application=$skill_dir/scripts
+config=$application/skill-finder.toml
+local_config=$application/skill-finder.local.toml
 if [ "$replace_config" = true ] && [ -e "$local_config" ]; then fail "Local overlay $local_config would override replacement. Review or move it before --replace-config."; fi
 plain_file() {
     [ ! -L "$1" ] || fail "Destination $1 is a link. Choose a regular installation file."
     if [ -e "$1" ] && [ ! -f "$1" ]; then fail "Destination $1 is not a regular file. Choose a file path."; fi
 }
-plain_file "$install_root/skill-finder"; plain_file "$config"; plain_file "$skill_dir/SKILL.md"
+plain_file "$application/skill-finder"; plain_file "$config"; plain_file "$skill_dir/SKILL.md"
 if [ -n "$runtime_dir" ]; then
     for source in "$runtime_dir"/*.so "$runtime_dir"/*.so.* "$runtime_dir"/*.dylib; do
         [ -f "$source" ] || continue
-        plain_file "$install_root/$(basename "$source")"
+        plain_file "$application/$(basename "$source")"
     done
 fi
 backup=$install_root/backups/$(date '+%Y%m%dT%H%M%S')-$$
@@ -71,14 +72,14 @@ copy_file() {
     cp -L "$1" "$2"
     cmp "$1" "$2" >/dev/null || fail "Copy verification failed for $2. Restore its backup."
 }
-mkdir -p "$install_root" "$skill_dir"
-copy_file "$executable" "$install_root/skill-finder" skill-finder
-chmod +x "$install_root/skill-finder"
+mkdir -p "$install_root" "$application"
+copy_file "$executable" "$application/skill-finder" skill-finder
+chmod +x "$application/skill-finder"
 if [ -n "$runtime_dir" ]; then
     for source in "$runtime_dir"/*.so "$runtime_dir"/*.so.* "$runtime_dir"/*.dylib; do
         [ -f "$source" ] || continue
         name=$(basename "$source")
-        copy_file "$source" "$install_root/$name" "$name"
+        copy_file "$source" "$application/$name" "$name"
     done
 fi
 toml_string() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
@@ -88,12 +89,7 @@ if [ "$replace_config" = true ] || [ ! -e "$config" ]; then
 else
     printf 'Preserved configuration: %s\n' "$config"
 fi
-preserve "$skill_dir/SKILL.md" bootstrap-SKILL.md
-# Keep YAML frontmatter first and insert the literal path as prose, never shell code.
-SKILL_FINDER_INSTALL_ROOT=$install_root awk '
-    { print }
-    $0 == "# Skill Finder" { printf "\nInstalled executable: %s/skill-finder\n", ENVIRON["SKILL_FINDER_INSTALL_ROOT"] }
-' "$template" > "$skill_dir/SKILL.md"
-printf 'Installed executable: %s/skill-finder\nBootstrap: %s/SKILL.md (register this directory with your agent)\n' "$install_root" "$skill_dir"
+copy_file "$template" "$skill_dir/SKILL.md" bootstrap-SKILL.md
+printf 'Installed executable: %s/skill-finder\nBootstrap: %s/SKILL.md (register this directory with your agent)\n' "$application" "$skill_dir"
 [ ! -d "$backup" ] || printf 'Replaced files backed up at: %s\n' "$backup"
 printf 'No index or model data was changed. Run the installed build --summary, stats, and search commands to finish setup.\n'

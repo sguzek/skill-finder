@@ -271,11 +271,11 @@ Creation happens after the confirmation, together with the first move for that a
 
 ## Bootstrap installation
 
-The bootstrap source is `<installation>/skills/skill-finder/` beside the executable, as placed by the installer. Validation fails with exit code 1 before any change if it is missing, unless the run is a dry run, which reports the problem. For each listed agent whose folder was processed and in which at least one skill was moved or removed, install it as `<agent folder>/skill-finder/`:
+When the executable is in `scripts/` with a `SKILL.md` in its parent, the parent is the bootstrap source. Otherwise, use `skills/skill-finder/` under the executable directory for compatibility with earlier installations. Validation fails with exit code 1 before any change if it is missing, unless the run is a dry run, which reports the problem. For each listed agent whose folder was processed and in which at least one skill was moved or removed, install it as `<agent folder>/skill-finder/`:
 
 - absent: copy it;
 - present and identical: leave it;
-- present and different: copy the existing folder to the timestamped installation-owned backup directory used by the installers, then replace it.
+- present and different: copy the existing folder to a timestamped backup directory. For a bundled executable, put the backup under `.archive/skill-finder-backups/` beside the skill package; for an earlier installation, put it under `backups/` beside the executable, then replace it.
 
 The bootstrap is installed only after that agent's moves finish, and not for an agent in which nothing changed.
 

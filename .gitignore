@@ -1,4 +1,5 @@
 /temp/
+/skills/skill-finder/scripts/
 /src/*/target/
 /src/*/native/
 /src/**/skill-indexer.local.toml
@@ -7,6 +8,7 @@
 /app/target/
 /app/shots/
 /src/*/temp/
+/skills/skill-finder/scripts/
 /src/*/prompt-doctor/
 /capture/
 /checks/

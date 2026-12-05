@@ -66,15 +66,16 @@ foreach($name in $dlls) {
 }
 $template=Join-Path $PSScriptRoot 'skills\skill-finder\SKILL.md'
 if(-not(Test-Path -LiteralPath $template -PathType Leaf)) { throw "Bootstrap template $template is missing. Use a complete checkout." }
-$config=Join-Path $InstallRoot 'skill-finder.toml'
-$local=Join-Path $InstallRoot 'skill-finder.local.toml'
+$application=Join-Path $SkillDirectory 'scripts'
+$config=Join-Path $application 'skill-finder.toml'
+$local=Join-Path $application 'skill-finder.local.toml'
 if($ReplaceConfig -and (Test-Path -LiteralPath $local)) { throw "Local overlay $local would override replacement. Review or move it before -ReplaceConfig." }
 $skillFile=Join-Path $SkillDirectory 'SKILL.md'
-foreach($path in @((Join-Path $InstallRoot 'skill-finder.exe'),$config,$skillFile)+@($dlls | ForEach-Object { Join-Path $InstallRoot $_ })) { AssertPlainFile $path }
+foreach($path in @((Join-Path $application 'skill-finder.exe'),$config,$skillFile)+@($dlls | ForEach-Object { Join-Path $application $_ })) { AssertPlainFile $path }
 $script:Backup=Join-Path $InstallRoot ('backups\'+(Get-Date -Format 'yyyyMMddTHHmmssfffffff')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
-New-Item -ItemType Directory -Path $InstallRoot,$SkillDirectory -Force | Out-Null
-InstallFile $ExecutablePath (Join-Path $InstallRoot 'skill-finder.exe') 'skill-finder.exe'
-foreach($name in $dlls) { InstallFile (Join-Path $RuntimeDirectory $name) (Join-Path $InstallRoot $name) $name }
+New-Item -ItemType Directory -Path $InstallRoot,$application -Force | Out-Null
+InstallFile $ExecutablePath (Join-Path $application 'skill-finder.exe') 'skill-finder.exe'
+foreach($name in $dlls) { InstallFile (Join-Path $RuntimeDirectory $name) (Join-Path $application $name) $name }
 if($ReplaceConfig -or -not(Test-Path -LiteralPath $config)) {
     PreserveFile $config 'skill-finder.toml'
     $rootToml=ConvertTo-Json -InputObject ($SkillsRoot.Replace('\','/')) -Compress
@@ -92,11 +93,8 @@ max_results_default = 5
 "@
     [IO.File]::WriteAllText($config,$text,[Text.UTF8Encoding]::new($false))
 } else { Write-Output "Preserved configuration: $config" }
-PreserveFile $skillFile 'bootstrap-SKILL.md'
-$text=Get-Content -LiteralPath $template -Raw -Encoding UTF8
-$installedExecutable = Join-Path $InstallRoot 'skill-finder.exe'
-$text = $text.Replace('# Skill Finder', "# Skill Finder`n`nInstalled executable: $installedExecutable")
-[IO.File]::WriteAllText($skillFile,$text,[Text.UTF8Encoding]::new($false))
+InstallFile $template $skillFile 'bootstrap-SKILL.md'
+$installedExecutable = Join-Path $application 'skill-finder.exe'
 Write-Output "Installed executable: $installedExecutable"
 Write-Output "Bootstrap: $skillFile (register this directory with your agent)"
 if(Test-Path -LiteralPath $script:Backup) { Write-Output "Replaced files backed up at: $script:Backup" }

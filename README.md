@@ -179,7 +179,7 @@ Search defaults to root skills while list defaults to both root and nested skill
 For PowerShell, replace the executable path with the installed location or use `skill-finder` on PATH:
 
 ```powershell
-$finder = Join-Path $HOME 'tools/skill-finder/skill-finder.exe'
+$finder = Join-Path $HOME 'tools/skill-finder/skills/skill-finder/scripts/skill-finder.exe'
 & $finder search 'review Rust for thread safety' --top-n 3
 '{"query":"rust-testing","top_n":1}' | & $finder search --all
 '[{"query":"rust-testing","top_n":1},{"query":"review Rust code","top_n":3}]' | & $finder search

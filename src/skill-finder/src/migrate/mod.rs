@@ -94,10 +94,34 @@ pub trait MigrateEnv {
     fn var(&self, name: &str) -> Option<String>;
     /// The user profile folder (`%USERPROFILE%` or `$HOME`).
     fn profile_dir(&self) -> Option<PathBuf>;
-    /// The installation folder that holds `skills/skill-finder/` (the executable's folder).
+    /// The executable's folder.
     fn installation_dir(&self) -> PathBuf;
     /// A unique, filesystem-safe id for temporary folder names and backup folders.
     fn run_id(&self) -> String;
+}
+
+fn bundled_skill(executable_dir: &std::path::Path) -> Option<&std::path::Path> {
+    executable_dir
+        .parent()
+        .filter(|skill| executable_dir.ends_with("scripts") && skill.join("SKILL.md").is_file())
+}
+
+fn bootstrap_source(env: &dyn MigrateEnv) -> PathBuf {
+    let executable_dir = env.installation_dir();
+    bundled_skill(&executable_dir).map_or_else(
+        || executable_dir.join("skills").join("skill-finder"),
+        std::path::Path::to_path_buf,
+    )
+}
+
+fn bootstrap_backups(env: &dyn MigrateEnv) -> PathBuf {
+    let executable_dir = env.installation_dir();
+    bundled_skill(&executable_dir)
+        .and_then(std::path::Path::parent)
+        .map_or_else(
+            || executable_dir.join("backups"),
+            |parent| parent.join(".archive").join("skill-finder-backups"),
+        )
 }
 
 /// Build the complete plan without writing anything.

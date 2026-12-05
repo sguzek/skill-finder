@@ -30,7 +30,7 @@ After a native Linux/macOS build:
 
 ```sh
 sh install.sh --install-root "$HOME/.local/opt/skill-finder" --skills-root "$HOME/skills"
-finder="$HOME/.local/opt/skill-finder/skill-finder"
+finder="$HOME/.local/opt/skill-finder/skills/skill-finder/scripts/skill-finder"
 "$finder" build --summary
 "$finder" stats
 "$finder" search 'review Rust code' --top-n 3
@@ -38,7 +38,7 @@ finder="$HOME/.local/opt/skill-finder/skill-finder"
 
 Both scripts accept an index path, executable path, runtime directory and bootstrap directory. PowerShell uses `-IndexPath`, `-ExecutablePath`, `-RuntimeDirectory`, `-SkillDirectory`; shell uses `--index-path`, `--executable-path`, `--runtime-directory`, `--skill-directory` with absolute paths. The Unix runtime directory is optional for custom shared-library builds; native loader configuration must match that build. The default index is `<skills root>/skill-finder.index.sqlite`. For a read-only library, supply a writable index path.
 
-The bootstrap is placed at `<installation>/skills/skill-finder/SKILL.md` unless overridden. Register that directory through your agent's supported skill mechanism; the scripts do not alter agent profiles. Existing configuration is preserved by default. To replace the main configuration explicitly, pass `-ReplaceConfig` or `--replace-config`; first review/move any `skill-finder.local.toml` overlay. New/replaced configuration selects the requested root/index, recursive discovery depth 0 and five results by default. Replaced files are backed up under `<installation>/backups/<timestamp>/`. No model download or indexing happens during placement; run the installed `build --summary`, `stats`, and a search to finish setup.
+The default skill package is `<install-root>/skills/skill-finder/`. It contains `SKILL.md`, with the executable, runtime libraries, and configuration in `scripts/`. `-SkillDirectory` or `--skill-directory` selects a different package folder. Register that directory through your agent's supported skill mechanism; the scripts do not alter agent profiles. Existing configuration is preserved by default. To replace the main configuration explicitly, pass `-ReplaceConfig` or `--replace-config`; first review/move any `skill-finder.local.toml` overlay. New/replaced configuration selects the requested root/index, recursive discovery depth 0 and five results by default. Replaced files are backed up under `<installation>/backups/<timestamp>/`. No model download or indexing happens during placement; run the installed `build --summary`, `stats`, and a search to finish setup.
 
 Installer checks: `./scripts/test-installers.ps1` exercises the Windows release and DLL placement; `sh scripts/test-installers.sh` exercises Linux/macOS placement branches using shell fixtures. These do not replace native application build/inference checks on each target platform.
 
@@ -56,15 +56,16 @@ The release files are in `src\skill-finder\target\release`. For Windows GNU buil
 
 ## Place the executable and configuration
 
-Choose a writable application directory and a readable library. The executable directory is the application/installation root. Copy the executable and runtime DLLs directly into it:
+Choose a writable application directory and a readable library. The executable directory is the application/installation root. For a manual skill package, copy the executable and runtime DLLs into its `scripts` folder:
 
 ```powershell
-$installRoot = Join-Path $HOME 'tools/skill-finder'
+$installRoot = Join-Path $HOME 'tools/skill-finder/skills/skill-finder/scripts'
 $env:SKILL_ROOT = (Resolve-Path -LiteralPath './skills').Path
 New-Item -ItemType Directory -Path $installRoot -Force | Out-Null
 Copy-Item '.\src\skill-finder\target\release\skill-finder.exe' $installRoot
 Copy-Item '.\src\skill-finder\target\release\onnxruntime.dll' $installRoot
 Copy-Item '.\src\skill-finder\target\release\onnxruntime_providers_shared.dll' $installRoot
+Copy-Item './skills/skill-finder/SKILL.md' (Split-Path -Parent $installRoot)
 $finder = Join-Path $installRoot 'skill-finder.exe'
 ```
 

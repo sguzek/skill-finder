@@ -360,7 +360,7 @@ fn check_bootstrap_source(plan: &MigratePlan, env: &dyn MigrateEnv) -> Result<()
         .fs_actions
         .iter()
         .any(|a| a.op == FsOp::InstallBootstrap);
-    let source = env.installation_dir().join("skills").join("skill-finder");
+    let source = super::bootstrap_source(env);
     if needs_install && !source.is_dir() {
         return Err(MigrateError::new(
             1,

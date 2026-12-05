@@ -597,12 +597,12 @@ fn build_actions(
         .filter(|a| a.state == AgentState::Found)
         .collect();
     root_actions(&mut actions, root, &processed);
-    let source = env.installation_dir().join("skills").join("skill-finder");
+    let source = super::bootstrap_source(env);
     let boot = Bootstrap {
         digest: classify::digest_folder(&source),
         source,
     };
-    let backups = env.installation_dir().join("backups").join(run_id);
+    let backups = super::bootstrap_backups(env).join(run_id);
     let mut needs_source = false;
     for agent in processed {
         needs_source |= agent_actions(&mut actions, agent, plans, root, &boot, &backups, run_id);
@@ -928,7 +928,7 @@ pub fn build(
     if missing_bootstrap {
         warnings.push(Warning {
             code: "bootstrap_source_missing".to_owned(),
-            message: format!("The bootstrap source {} is missing. A real run stops with exit code 1 before any change.", paths::display(&env.installation_dir().join("skills").join("skill-finder"))),
+            message: format!("The bootstrap source {} is missing. A real run stops with exit code 1 before any change.", paths::display(&super::bootstrap_source(env))),
             skill: None,
             agent: None,
         });
