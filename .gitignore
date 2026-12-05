@@ -1,5 +1,7 @@
 /temp/
-/skills/skill-finder/scripts/
+/skills/skill-finder/scripts/*
+!/skills/skill-finder/scripts/README.md
+!/skills/skill-finder/scripts/skill-finder.exe
 /src/*/target/
 /src/*/native/
 /src/**/skill-indexer.local.toml
@@ -8,7 +10,6 @@
 /app/target/
 /app/shots/
 /src/*/temp/
-/skills/skill-finder/scripts/
 /src/*/prompt-doctor/
 /capture/
 /checks/
