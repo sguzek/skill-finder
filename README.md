@@ -267,3 +267,7 @@ Asymmetric encoding addresses the relevance gap between a task and a capability 
 - [Encoder benchmark and its limitations](skill-finder-specification/encoder-benchmark-information.md)
 - [Benchmark tooling](benchmarks/README.md)
 - [Advanced provider integrations](skill-finder-specification/embedding-provider-contract.md)
+
+## License, warranty disclaimer, and liability waiver
+
+Skill Finder is available under the [MIT License](LICENSE). Keep the copyright and permission notices with copies or substantial portions. The software is provided as is, without warranties of any kind. The license also excludes author and copyright-holder liability for claims arising from the software or its use.

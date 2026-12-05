@@ -53,7 +53,7 @@ plain_file() {
     [ ! -L "$1" ] || fail "Destination $1 is a link. Choose a regular installation file."
     if [ -e "$1" ] && [ ! -f "$1" ]; then fail "Destination $1 is not a regular file. Choose a file path."; fi
 }
-plain_file "$application/skill-finder"; plain_file "$config"; plain_file "$skill_dir/SKILL.md"
+plain_file "$application/skill-finder"; plain_file "$config"; plain_file "$skill_dir/SKILL.md"; plain_file "$skill_dir/LICENSE"
 if [ -n "$runtime_dir" ]; then
     for source in "$runtime_dir"/*.so "$runtime_dir"/*.so.* "$runtime_dir"/*.dylib; do
         [ -f "$source" ] || continue
@@ -90,6 +90,7 @@ else
     printf 'Preserved configuration: %s\n' "$config"
 fi
 copy_file "$template" "$skill_dir/SKILL.md" bootstrap-SKILL.md
+copy_file "$repo/LICENSE" "$skill_dir/LICENSE" bootstrap-LICENSE
 printf 'Installed executable: %s/skill-finder\nBootstrap: %s/SKILL.md (register this directory with your agent)\n' "$application" "$skill_dir"
 [ ! -d "$backup" ] || printf 'Replaced files backed up at: %s\n' "$backup"
 printf 'No index or model data was changed. Run the installed build --summary, stats, and search commands to finish setup.\n'

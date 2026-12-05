@@ -16,6 +16,7 @@ foreach($name in @('skill-finder.exe','onnxruntime.dll','onnxruntime_providers_s
     if(-not(Test-Path -LiteralPath (Join-Path $application $name))) { throw "Missing installed file: $name" }
 }
 $bootstrap = Get-Content -LiteralPath (Join-Path $skill 'SKILL.md') -Raw
+if((Get-FileHash -LiteralPath (Join-Path $skill 'LICENSE')).Hash -ne (Get-FileHash -LiteralPath (Join-Path $repo 'LICENSE')).Hash) { throw 'Bootstrap license differs.' }
 if(-not $bootstrap.Contains('scripts/skill-finder.exe')) { throw 'Bootstrap executable location was not set.' }
 if((Get-FileHash -LiteralPath "$application\skill-finder.exe").Hash -ne (Get-FileHash -LiteralPath "$release\skill-finder.exe").Hash) { throw 'Executable hash differs.' }
 & "$application\skill-finder.exe" --help | Out-Null

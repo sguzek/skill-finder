@@ -26,6 +26,7 @@ for FIXTURE_HOST in Linux Darwin; do
     test -x "$application/skill-finder"
     test -f "$application/skill-finder.toml"
     test -f "$install/skills/skill-finder/SKILL.md"
+    cmp "$repo/LICENSE" "$install/skills/skill-finder/LICENSE"
     test "$(head -n 1 "$install/skills/skill-finder/SKILL.md")" = '---'
     grep -F "scripts/skill-finder" "$install/skills/skill-finder/SKILL.md" >/dev/null
     "$application/skill-finder" --help >/dev/null

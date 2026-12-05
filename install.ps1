@@ -52,7 +52,7 @@ $SkillDirectory=AbsolutePath $SkillDirectory
 $release=Join-Path $PSScriptRoot 'src\skill-finder\target\release'
 if(-not $ExecutablePath) {
     $ExecutablePath=Join-Path $release 'skill-finder.exe'
-    if(-not(Test-Path -LiteralPath $ExecutablePath)) { $ExecutablePath=Join-Path $PSScriptRoot 'dist\windows-x86_64\skill-finder.exe' }
+    if(-not(Test-Path -LiteralPath $ExecutablePath)) { $ExecutablePath=Join-Path $PSScriptRoot 'skills\skill-finder\scripts\skill-finder.exe' }
 }
 $ExecutablePath=AbsolutePath $ExecutablePath
 if(-not(Test-Path -LiteralPath $ExecutablePath -PathType Leaf)) { throw "Cannot find executable $ExecutablePath. Build the active crate or supply -ExecutablePath." }
@@ -64,6 +64,9 @@ foreach($name in $dlls) {
         throw "Required runtime file $name is missing from $RuntimeDirectory. Supply -RuntimeDirectory with the matching build runtime."
     }
 }
+$runtimeNotices=@(@('onnxruntime-LICENSE.txt','onnxruntime-ThirdPartyNotices.txt') | Where-Object {
+    Test-Path -LiteralPath (Join-Path $RuntimeDirectory $_) -PathType Leaf
+})
 $template=Join-Path $PSScriptRoot 'skills\skill-finder\SKILL.md'
 if(-not(Test-Path -LiteralPath $template -PathType Leaf)) { throw "Bootstrap template $template is missing. Use a complete checkout." }
 $application=Join-Path $SkillDirectory 'scripts'
@@ -71,11 +74,13 @@ $config=Join-Path $application 'skill-finder.toml'
 $local=Join-Path $application 'skill-finder.local.toml'
 if($ReplaceConfig -and (Test-Path -LiteralPath $local)) { throw "Local overlay $local would override replacement. Review or move it before -ReplaceConfig." }
 $skillFile=Join-Path $SkillDirectory 'SKILL.md'
-foreach($path in @((Join-Path $application 'skill-finder.exe'),$config,$skillFile)+@($dlls | ForEach-Object { Join-Path $application $_ })) { AssertPlainFile $path }
+$skillLicense=Join-Path $SkillDirectory 'LICENSE'
+$projectLicense=Join-Path $PSScriptRoot 'LICENSE'
+foreach($path in @((Join-Path $application 'skill-finder.exe'),$config,$skillFile,$skillLicense)+@(($dlls + $runtimeNotices) | ForEach-Object { Join-Path $application $_ })) { AssertPlainFile $path }
 $script:Backup=Join-Path $InstallRoot ('backups\'+(Get-Date -Format 'yyyyMMddTHHmmssfffffff')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Path $InstallRoot,$application -Force | Out-Null
 InstallFile $ExecutablePath (Join-Path $application 'skill-finder.exe') 'skill-finder.exe'
-foreach($name in $dlls) { InstallFile (Join-Path $RuntimeDirectory $name) (Join-Path $application $name) $name }
+foreach($name in ($dlls + $runtimeNotices)) { InstallFile (Join-Path $RuntimeDirectory $name) (Join-Path $application $name) $name }
 if($ReplaceConfig -or -not(Test-Path -LiteralPath $config)) {
     PreserveFile $config 'skill-finder.toml'
     $rootToml=ConvertTo-Json -InputObject ($SkillsRoot.Replace('\','/')) -Compress
@@ -94,6 +99,7 @@ max_results_default = 5
     [IO.File]::WriteAllText($config,$text,[Text.UTF8Encoding]::new($false))
 } else { Write-Output "Preserved configuration: $config" }
 InstallFile $template $skillFile 'bootstrap-SKILL.md'
+InstallFile $projectLicense $skillLicense 'bootstrap-LICENSE'
 $installedExecutable = Join-Path $application 'skill-finder.exe'
 Write-Output "Installed executable: $installedExecutable"
 Write-Output "Bootstrap: $skillFile (register this directory with your agent)"

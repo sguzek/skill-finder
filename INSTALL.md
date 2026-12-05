@@ -20,11 +20,13 @@ The Windows GNU build requires matching `onnxruntime.dll` and `onnxruntime_provi
 
 ## Scripted placement
 
-Run the Windows example from the repository root after building the executable and placing the matching DLLs beside it.
+Run the Windows example from the downloaded repository root. The installer uses a local build if available, or the bundled Windows x64 executable and DLLs otherwise. It copies the required files and writes configuration automatically.
 
 ```powershell
 ./install.ps1 -InstallRoot (Join-Path $HOME 'tools/skill-finder') -SkillsRoot (Resolve-Path -LiteralPath './skills').Path
 ```
+
+For a skills library without an index, run `build --summary` with the executable path printed by the installer. It downloads the local model automatically on the first build and creates the index. Later searches reuse both.
 
 After a native Linux/macOS build:
 
