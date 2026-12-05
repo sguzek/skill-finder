@@ -9,17 +9,21 @@ A **skill** is a set of reusable instructions stored in a folder with a `SKILL.m
 - **Codex** gives the initial list up to **2% of the context window** by default and falls back to **8,000 characters** when the window size is unknown. As the list grows, Codex shortens descriptions and can leave some installed skills out of the list entirely. An omitted skill stays installed and may be missed when the agent looks for a skill for your task. [Codex skills documentation](https://learn.chatgpt.com/docs/build-skills)
 - **Claude Code** scales its list budget to **1% of the context window**. It keeps the names and can drop descriptions, which makes it harder to recognise when a skill applies. [Claude Code skills documentation](https://code.claude.com/docs/en/skills#skill-descriptions-are-cut-short)
 
-People publish useful skills for testing, reviewing code, writing documentation, and many other jobs. A single task usually needs only a small part of that collection. Keeping the built-in list short often means deciding which skills to install, link, or enable in each project or folder, then revisiting those choices when the work changes.
+There are thousands of publicly available skills for testing, reviewing code, writing documentation, and many other jobs. It's easy to collect them “just in case,” especially when your projects need very different skills. The [Agent Skills Directory](https://www.skills.sh/) is a good example of a skill collection available for many different occasions and tasks.
+
+However, a single task or a project usually requires only a few skills at a time. A release task might only need a release-notes skill and a checklist, even if you've collected hundreds of skills across your projects. Install the whole collection directly in the agent and the descriptions most useful to that release can get shortened or dropped. Keep the list small by hand and you have to decide which skills to install, link, or enable in each project or folder, then revisit those choices as the work changes.
+
+**skill-finder** handles this exact problem for you (and for the LLM). It indexes skills in the shared library and lets the LLM find and read only the most relevant ones for the task at hand.
 
 ## How it works
 
-Keep the skill folders in one shared library. Give the agent a small **bootstrap skill** that tells it how to ask `skill-finder` for a shortlist when it needs a skill. The finder searches an index of descriptions, and the agent opens the instructions for the match it chooses.
+**skill-finder gives the agent one entry in its built-in skill list for your whole library.** That entry is the `skill-finder` **bootstrap skill**, which tells the agent how to search the library when a task calls for a skill. The finder can rank hundreds or even thousands of locally stored skills by how well their descriptions match the task. The agent sees a short list of likely matches and opens the `SKILL.md` for the skill it chooses.
 
 ```mermaid
 flowchart LR
     A[AI agent] -->|Describes the task| B[skill-finder]
     B -->|Searches skill descriptions| I[Search index]
-    B -->|Returns a shortlist of file paths| A
+    B -->|Returns a shortlist of skill descriptions and their file paths| A
     A -->|Reads the chosen SKILL.md| L[Shared skills library]
 ```
 
@@ -48,7 +52,7 @@ The installer records your choice when you pass `-SkillsRoot` on Windows or `--s
 
 ```toml
 [skills]
-root = 'D:/shared-skills'
+root = 'C:/Users/<you>/shared-skills'
 ```
 
 You can also set the `SKILL_ROOT` environment variable. For the current PowerShell session, use:
@@ -65,7 +69,7 @@ export SKILL_ROOT="$HOME/shared-skills"
 
 If you use the environment variable, make it available to the agent that runs `skill-finder`. `SKILL_ROOT` takes precedence over the configuration beside the executable. The default index is `skill-finder.index.sqlite` in the shared folder. See the [configuration reference](#configuration-and-project-scope) for custom index paths.
 
-You can keep the skill files in a synced folder such as OneDrive. If you use the library on multiple computers, give each installation its own local index with the installer's `-IndexPath` or `--index-path` option. The index stores absolute file paths. See the [installation guide](INSTALL.md).
+You can keep the skill files in a synced folder such as OneDrive or Google Drive. If you use the library on multiple computers, give each installation its own local index with the installer's `-IndexPath` or `--index-path` option. The index stores absolute file paths. See the [installation guide](INSTALL.md).
 
 ## Quick start
 
@@ -76,7 +80,7 @@ You can keep the skill files in a synced folder such as OneDrive. If you use the
 3. Try a search in your terminal, then ask your agent to find a skill for the same task. The examples use `skill-finder` on your PATH. You can also use the executable path printed by the installer.
 
 ```sh
-skill-finder search 'review code for thread safety' --top-n 3
+skill-finder search 'review code for thread safety' --top-n 8
 ```
 
 Search returns skill names, descriptions, and paths to the files your agent can open.
@@ -85,11 +89,11 @@ Search returns skill names, descriptions, and paths to the files your agent can 
 
 **`skill-finder migrate` moves selected skill folders out of the agent CLI's own skills directory and into a separate shared folder you choose.** For example, if you choose `~/shared-skills`, individual skills might move like this:
 
-| Agent | Before migration | After migration |
-| --- | --- | --- |
-| Codex | `~/.codex/skills/concurrency-review/` | `~/shared-skills/concurrency-review/` |
-| Claude Code | `~/.claude/skills/release-notes/` | `~/shared-skills/release-notes/` |
-| Gemini CLI | `~/.gemini/skills/test-planning/` | `~/shared-skills/test-planning/` |
+| Agent       | Before migration                      | After migration                       |
+| ----------- | ------------------------------------- | ------------------------------------- |
+| Codex       | `~/.codex/skills/concurrency-review/` | `~/shared-skills/concurrency-review/` |
+| Claude Code | `~/.claude/skills/release-notes/`     | `~/shared-skills/release-notes/`      |
+| Gemini CLI  | `~/.gemini/skills/test-planning/`     | `~/shared-skills/test-planning/`      |
 
 Each selected skill moves as a folder, including its `SKILL.md` and supporting files. Taking it out of the CLI's skills directory removes that copy from the CLI's own skill list. Migration installs the bootstrap skill in the affected CLI directory and updates the shared index, so the agent can search for the moved skill when a task needs it.
 
@@ -109,14 +113,14 @@ To check the result, run `skill-finder list --agent codex --verbose`. For a diff
 
 One executable provides six commands:
 
-| Command | Behavior |
-| --- | --- |
-| `build` | Create or incrementally refresh an index; reuse unchanged compatible records, process changed skills, and remove deleted or excluded records. |
-| `rebuild` | Recompute the complete index. A failed rebuild preserves the previous usable index. |
-| `search` | Return relevant indexed names, descriptions, file paths, and similarity scores as JSON. |
-| `list` | Print indexed skill names, optionally filtered by scope, wildcard, or regular expression. |
-| `stats` | Show index description, skill count, build time, warnings, and diagnostic location. |
-| `migrate` | Move selected agent skills into the shared library, install the bootstrap, and update the index. Preview the move with `--dry-run`. |
+| Command   | Behavior                                                                                                                                      |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `build`   | Create or incrementally refresh an index; reuse unchanged compatible records, process changed skills, and remove deleted or excluded records. |
+| `rebuild` | Recompute the complete index. A failed rebuild preserves the previous usable index.                                                           |
+| `search`  | Return relevant indexed names, descriptions, file paths, and similarity scores as JSON.                                                       |
+| `list`    | Print indexed skill names, optionally filtered by scope, wildcard, or regular expression.                                                     |
+| `stats`   | Show index description, skill count, build time, warnings, and diagnostic location.                                                           |
+| `migrate` | Move selected agent skills into the shared library, install the bootstrap, and update the index. Preview the move with `--dry-run`.           |
 
 Indexing discovers and validates `SKILL.md` files. Only the normalized frontmatter **description** is used for semantic encoding; the name is stored separately for literal matching, and the full instruction body is read later by the agent. A complete skill name in a query gets priority over semantic matches. Other candidates are ranked by cosine similarity, with stable name/path ordering for ties.
 
@@ -196,7 +200,9 @@ discovery_depth = 0
 path = './project-skills.sqlite'
 ```
 
-Use configured exclusions or build-time `--exclude-path GLOB` to narrow an index's source selection. An index is a retrieval collection, not an authorization boundary.
+An index stores skill names, paths to their `SKILL.md` files, and embeddings made from their descriptions. The default model for those embeddings is [BAAI/bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5).
+
+Use configured exclusions or the build-time `--exclude-path GLOB` option to narrow an index's source selection.
 
 - `--index-path PATH` selects the exact index for any command. Reads fail if that explicit selection is missing or invalid.
 - `--skills-root PATH` changes source discovery for `build` and `rebuild` only; it does not move the selected index.
@@ -264,9 +270,9 @@ A request and a skill description have different jobs. A request expresses what 
 
 For example:
 
-| Role | Example text |
-| --- | --- |
-| Request | “Review this Rust change for concurrency bugs.” |
+| Role              | Example text                                                                      |
+| ----------------- | --------------------------------------------------------------------------------- |
+| Request           | “Review this Rust change for concurrency bugs.”                                   |
 | Skill description | “Review code for thread safety, synchronization errors, and unsafe shared state.” |
 
 A name lookup can miss this relationship. Semantic retrieval compares representations of meaning, while asymmetric preparation tells the encoder which text is the search request and which text is the candidate passage.
@@ -285,21 +291,21 @@ Both inputs go through the **same model** into a compatible vector space. The as
 
 This approach was chosen to support task-oriented discovery without requiring users to remember skill names or reproduce a description's exact vocabulary. Keeping semantic input to descriptions also avoids embedding entire procedural documents full of examples and incidental text. The tradeoff is that a capability absent from the description may be invisible to search.
 
-The [project benchmark](skill-finder-specification/encoder-benchmark-information.md) provides a limited basis for the small model choice. BGE-small placed a labelled useful skill first for 22 of 24 development requests, compared with 21 for the MiniLM baseline. Larger models sometimes ranked better but took more processing time in that experiment. These results came from 153 frozen skill records and assistant-authored relevance labels; they are not an independent evaluation, an end-to-end CLI latency claim, or evidence that the query instruction itself caused the improvement. No controlled comparison here establishes that asymmetric encoding prevents context poisoning.
+The [project benchmark](skill-finder-specification/encoder-benchmark-information.md) provides a limited basis for the small model choice. BGE-small placed a labelled useful skill first for 22 of 24 development requests, compared with 21 for the MiniLM baseline. Larger models sometimes ranked better but took more processing time in that experiment. These results came from 153 frozen skill records and assistant-authored relevance labels.
 
 ## Potential weaknesses
 
-| Weakness | Consequence and practical response |
-| --- | --- |
-| Retrieval is not a trust check | A relevant skill can contain malicious or inappropriate instructions. Review sources, preserve the host's instruction hierarchy, and enforce tool permissions outside the finder. Descriptions can also be manipulated to attract retrieval. |
-| Description quality limits recall | Missing, vague, outdated, or truncated descriptions can hide useful capabilities. Write clear descriptions and check known tasks against the index; use `list` or literal names when appropriate. Full skill bodies are not searched semantically. |
-| Similarity is not suitability | Related wording can surface the wrong domain, and the finder can return nearest candidates even when none is useful. Scores are not confidence probabilities or approval signals. Inspect descriptions and instructions and accept that no candidate may fit. |
-| English and domain bias | The default encoder is English-focused. Other languages, specialist terminology, and ambiguous requests can rank poorly. Supply task context and evaluate representative requests from the actual library. |
-| Small evaluation set | Development results can overstate general quality. Maintain independently reviewed examples, including distractors and tasks for which no skill should be chosen. The benchmark does not measure agent outcomes or poisoning resistance. |
-| Fixed result and scope choices | A low result limit can omit the useful skill; a large one can reintroduce context clutter. Root-only search hides nested skills unless `--all` is used. Load selected instructions rather than every match. |
-| Stale or inaccessible records | Added skills need indexing; moved files can leave unusable paths. Refresh the index after library changes and ensure the host can read the returned paths. |
-| Host integration is still required | The finder cannot unload catalogs or instructions already injected by an agent host, nor force the agent to use discovery. Configure the host's routing deliberately. |
-| Local runtime and packaging costs | Model download, storage, startup, and native runtime libraries add installation work. Each target platform needs a working native distribution; an offline search depends on already available model files. |
+| Weakness                           | Consequence and practical response                                                                                                                                                                                                                            |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Retrieval is not a trust check     | A relevant skill can contain malicious or inappropriate instructions. Review sources, preserve the host's instruction hierarchy, and enforce tool permissions outside the finder. Descriptions can also be manipulated to attract retrieval.                  |
+| Description quality limits recall  | Missing, vague, outdated, or truncated descriptions can hide useful capabilities. Write clear descriptions and check known tasks against the index; use `list` or literal names when appropriate. Full skill bodies are not searched semantically.            |
+| Similarity is not suitability      | Related wording can surface the wrong domain, and the finder can return nearest candidates even when none is useful. Scores are not confidence probabilities or approval signals. Inspect descriptions and instructions and accept that no candidate may fit. |
+| English and domain bias            | The default encoder is English-focused. Other languages, specialist terminology, and ambiguous requests can rank poorly. Supply task context and evaluate representative requests from the actual library.                                                    |
+| Small evaluation set               | Development results can overstate general quality. Maintain independently reviewed examples, including distractors and tasks for which no skill should be chosen. The benchmark does not measure agent outcomes or poisoning resistance.                      |
+| Fixed result and scope choices     | A low result limit can omit the useful skill; a large one can reintroduce context clutter. Root-only search hides nested skills unless `--all` is used. Load selected instructions rather than every match.                                                   |
+| Stale or inaccessible records      | Added skills need indexing; moved files can leave unusable paths. Refresh the index after library changes and ensure the host can read the returned paths.                                                                                                    |
+| Host integration is still required | The finder cannot unload catalogs or instructions already injected by an agent host, nor force the agent to use discovery. Configure the host's routing deliberately.                                                                                         |
+| Local runtime and packaging costs  | Model download, storage, startup, and native runtime libraries add installation work. Each target platform needs a working native distribution; an offline search depends on already available model files.                                                   |
 
 Asymmetric encoding addresses the relevance gap between a task and a capability description. Selective loading addresses unnecessary context exposure. Trust, project policy, and permission checks remain responsibilities of the surrounding agent workflow.
 
