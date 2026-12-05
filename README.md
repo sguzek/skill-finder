@@ -1,51 +1,109 @@
 # skill-finder
 
-Find the skills an AI agent needs for its current task without loading the whole skills library into its context.
+`skill-finder` is a local search tool that sits between your AI agent and its skills. It lets the agent search one shared library for the task at hand, so you can keep useful skills available without managing a separate collection for every project.
 
-`skill-finder` is a local command-line utility written in Rust. It indexes skill descriptions, searches them by task or name, and returns the paths to the relevant `SKILL.md` files. The consuming agent reads the selected instructions when needed.
+## Why use skill-finder?
 
-## TL;DR
+A **skill** is a set of reusable instructions stored in a folder with a `SKILL.md` file. Agents such as Codex and Claude Code start with a list of installed skill names and descriptions. That list uses only a small share of the agent's context window, the space it has for your request, instructions, and other information.
 
-- **Problem:** a growing skills library creates a choice between loading too much guidance into the agent's context and manually maintaining a different skill selection for every project.
-- **Approach:** keep a shared library, search a compact index for the current task, inspect a small shortlist, and load only the instructions that fit. Keep mandatory project rules in the project's own router.
-- **Implemented:** incremental indexing, full rebuilds, semantic search, literal-name priority, filtered skill listing, and index statistics through one executable. Local search works offline after the initial model download and index build.
-- **Asymmetric encoding:** the request asks for a capability; the skill description explains a capability. The same embedding model processes these two roles differently: a retrieval instruction is added to the query, while the description is encoded without that instruction. This helps bridge wording such as “check this Rust change for thread safety” and a skill describing “concurrency and code review.” It is retrieval preparation, not encryption or two separate reasoning models.
-- **Why this choice:** finding a useful procedure is a request-to-description retrieval problem, rather than finding two sentences that say the same thing. Descriptions can be encoded once; each task needs only a query encoding and comparison against the index. The small local encoder offers a practical quality/resource tradeoff.
-- **Limit:** relevance is neither trust nor permission. Retrieval can miss a skill, return a distractor, or surface malicious instructions. It reduces unnecessary context exposure; it does not make loaded content safe or guarantee better agent decisions.
+- **Codex** gives the initial list up to **2% of the context window** by default and falls back to **8,000 characters** when the window size is unknown. As the list grows, Codex shortens descriptions and can leave some installed skills out of the list entirely. An omitted skill stays installed and may be missed when the agent looks for a skill for your task. [Codex skills documentation](https://learn.chatgpt.com/docs/build-skills)
+- **Claude Code** scales its list budget to **1% of the context window**. It keeps the names and can drop descriptions, which makes it harder to recognise when a skill applies. [Claude Code skills documentation](https://code.claude.com/docs/en/skills#skill-descriptions-are-cut-short)
 
-## The problem: context poisoning and manual skill management
+People publish useful skills for testing, reviewing code, writing documentation, and many other jobs. A single task usually needs only a small part of that collection. Keeping the built-in list short often means deciding which skills to install, link, or enable in each project or folder, then revisiting those choices when the work changes.
 
-A skill is reusable guidance: a workflow, a procedure, or instructions for using tools. As a library grows, making all of that guidance visible at once can work against the current task. Unrelated procedures compete with project rules, overlapping skills offer conflicting approaches, and repeated instructions consume context that could hold the actual requirements or evidence.
+## How it works
 
-Here, **context poisoning** includes accidental contamination by irrelevant, stale, or conflicting guidance. Deliberately malicious instructions are a separate, more serious case. A larger context window does not remove the need to choose useful context. Anthropic's [context engineering discussion](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents) describes the same pressure to retrieve relevant information when needed and keep the working context focused.
-
-Manually selecting skills per project limits this exposure, but creates ongoing work:
-
-- Copy, link, register, or remove skills when starting or changing a project.
-- Remember which capabilities exist and which names expose them.
-- Keep selections current as skills are added, renamed, or improved.
-- Avoid divergent copies and selections that outlive the task that justified them.
-- Anticipate every skill a project may need, even when its next task changes subject.
-
-A project can move from implementation to debugging, documentation, or release work in one session. A fixed selection either omits useful capabilities or accumulates skills “just in case.”
-
-## Proposed solution: retrieve guidance when it is needed
-
-Keep reusable skills in a shared library. Give the agent a small discovery workflow and let it search for the current task before reading a suitable skill's full instructions.
+Keep the skill folders in one shared library. Give the agent a small **bootstrap skill** that tells it how to ask `skill-finder` for a shortlist when it needs a skill. The finder searches an index of descriptions, and the agent opens the instructions for the match it chooses.
 
 ```mermaid
 flowchart LR
-    A[Current task] --> B[Search skill descriptions]
-    B --> C[Inspect a small shortlist]
-    C --> D[Read selected SKILL.md]
-    D --> E[Apply within project rules and permissions]
+    A[AI agent] -->|Describes the task| B[skill-finder]
+    B -->|Searches skill descriptions| I[Search index]
+    B -->|Returns a shortlist of file paths| A
+    A -->|Reads the chosen SKILL.md| L[Shared skills library]
 ```
 
-This moves optional skill selection from project setup to the point of use. Project instructions still define mandatory workflows, constraints, and permissions. A known, explicitly requested skill can be loaded directly; search fills the discovery gap when the right workflow is unclear.
+For example, ask your agent to review code for thread safety. It can search for that task, find a skill called `concurrency-review`, and open its instructions without you having to know the skill's name. The agent decides which result fits and follows your project rules and permissions.
 
-The executable supplies candidates. The agent remains responsible for judging fit, reading the selected file, resolving applicable instructions, and carrying out the task. The supplied [bootstrap skill](skills/skill-finder/SKILL.md) explains that workflow.
+## Where to keep the shared skills folder
 
-Installing the finder does not remove skill catalogs that a host already injects into its prompts. To reduce that initial context, the host's registration or routing setup must also use selective discovery. A project-specific allowlist remains useful where policy requires a restricted skill set.
+Choose a folder outside individual projects and outside each agent's own skills folder. For example, use `C:\Users\<you>\shared-skills` on Windows or `~/shared-skills` on Linux and macOS. You can also point the finder at an existing library. This folder is the **skills root**. Claude, Codex, and other agents can use the same library as long as each can run the finder and read the files it returns.
+
+```text
+shared-skills/
+├── concurrency-review/
+│   └── SKILL.md
+├── writing-release-notes/
+│   └── SKILL.md
+└── .codex/
+    └── concurrency-review/
+        └── SKILL.md
+```
+
+Skills directly under the root are shared by default. A folder such as `.codex` holds a version for one agent. Searching with `--agent codex` uses that agent's version when it shares a name with a global skill.
+
+### Set your preferred library location
+
+The installer records your choice when you pass `-SkillsRoot` on Windows or `--skills-root` on Linux and macOS. To set it yourself, edit the `skill-finder.toml` file beside the executable. In the `[skills]` section, set `root` to the full path of the folder you chose.
+
+```toml
+[skills]
+root = 'D:/shared-skills'
+```
+
+You can also set the `SKILL_ROOT` environment variable. For the current PowerShell session, use:
+
+```powershell
+$env:SKILL_ROOT = Join-Path $HOME 'shared-skills'
+```
+
+On Linux or macOS, use:
+
+```sh
+export SKILL_ROOT="$HOME/shared-skills"
+```
+
+If you use the environment variable, make it available to the agent that runs `skill-finder`. `SKILL_ROOT` takes precedence over the configuration beside the executable. The default index is `skill-finder.index.sqlite` in the shared folder. See the [configuration reference](#configuration-and-project-scope) for custom index paths.
+
+You can keep the skill files in a synced folder such as OneDrive. If you use the library on multiple computers, give each installation its own local index with the installer's `-IndexPath` or `--index-path` option. The index stores absolute file paths. See the [installation guide](INSTALL.md).
+
+## Quick start
+
+1. Create or choose your shared skills folder and install `skill-finder` for your platform. See the [installation guide](INSTALL.md).
+2. Set up discovery based on where your skills are today.
+   - **Already in the shared folder.** Run `skill-finder build --summary` and register the installed [bootstrap skill](skills/skill-finder/SKILL.md) with your agent. The first build downloads the local search model. Once the model and index are in place, local search works offline.
+   - **In an agent's own skills folder.** Follow [Move skills out of the default CLI folders](#move-skills-out-of-the-default-cli-folders) to move them into the shared library and set up discovery.
+3. Try a search in your terminal, then ask your agent to find a skill for the same task. The examples use `skill-finder` on your PATH. You can also use the executable path printed by the installer.
+
+```sh
+skill-finder search 'review code for thread safety' --top-n 3
+```
+
+Search returns skill names, descriptions, and paths to the files your agent can open.
+
+## Move skills out of the default CLI folders
+
+**`skill-finder migrate` moves selected skill folders out of the agent CLI's own skills directory and into a separate shared folder you choose.** For example, if you choose `~/shared-skills`, individual skills might move like this:
+
+| Agent | Before migration | After migration |
+| --- | --- | --- |
+| Codex | `~/.codex/skills/concurrency-review/` | `~/shared-skills/concurrency-review/` |
+| Claude Code | `~/.claude/skills/release-notes/` | `~/shared-skills/release-notes/` |
+| Gemini CLI | `~/.gemini/skills/test-planning/` | `~/shared-skills/test-planning/` |
+
+Each selected skill moves as a folder, including its `SKILL.md` and supporting files. Taking it out of the CLI's skills directory removes that copy from the CLI's own skill list. Migration installs the bootstrap skill in the affected CLI directory and updates the shared index, so the agent can search for the moved skill when a task needs it.
+
+Migration is useful when you want to reduce the catalog your agent starts with or maintain one copy of a skill used by several agents. If your skills already live in a shared library and you just want to search them, build the index and register the bootstrap directly. Linked and plugin-managed skills stay registered through the agent's own setup.
+
+Once you've [set the destination folder](#set-your-preferred-library-location), preview the move. The report shows the source and destination before any files move.
+
+```sh
+skill-finder migrate --agent "claude,codex" --dry-run
+```
+
+If the plan looks right, run the same command without `--dry-run`. Choose the skills to move in the checklist, then confirm. Identical copies are stored once in the shared root. When you move different versions of the same skill, each version goes in its agent's folder in the shared library, such as `.claude` or `.codex`.
+
+To check the result, run `skill-finder list --agent codex --verbose`. For a different agent, replace `codex` with its name. Then ask your agent to find one of the moved skills. If the agent's copy of `skill-finder` reports a missing local model, run `build --summary` with that copy to download it. See the [migration command reference](skill-finder-specification/migrate-contract.md) for name filters, JSON previews, and saved plans.
 
 ## What is implemented
 
@@ -58,7 +116,7 @@ One executable provides six commands:
 | `search` | Return relevant indexed names, descriptions, file paths, and similarity scores as JSON. |
 | `list` | Print indexed skill names, optionally filtered by scope, wildcard, or regular expression. |
 | `stats` | Show index description, skill count, build time, warnings, and diagnostic location. |
-| `migrate` | Move an agent's own skills (for example from `~/.claude/skills`) into the skills root and install the bootstrap skill in their place. Identical copies in several agents are stored once; copies that differ are kept per agent in `.claude`, `.codex` and similar folders of the root. Shown as a checklist, or selected with `--regex`; `--dry-run` previews every file movement and index action as staged text, and `--dry-run-json-report` gives the same plan as JSON for tools. Defined in the [migrate contract](skill-finder-specification/migrate-contract.md). |
+| `migrate` | Move selected agent skills into the shared library, install the bootstrap, and update the index. Preview the move with `--dry-run`. |
 
 Indexing discovers and validates `SKILL.md` files. Only the normalized frontmatter **description** is used for semantic encoding; the name is stored separately for literal matching, and the full instruction body is read later by the agent. A complete skill name in a query gets priority over semantic matches. Other candidates are ranked by cosine similarity, with stable name/path ordering for ties.
 
@@ -67,71 +125,6 @@ Search reads an existing index without rebuilding it or changing its contents. I
 The default local workflow uses a fixed BGE-small English embedding model. The agent's reasoning model can be different: it receives ordinary text and paths, not vectors it must interpret.
 
 The current implementation searches **one selected index per invocation**. Multiple catalogues and automatic catalogue selection are described in a [separate proposal](skill-finder-specification/catalogue-search-proposal.md); they are not implemented capabilities. Automatic installation of returned skills, trust verification, and permission enforcement are outside the finder.
-
-## Why asymmetric encoding?
-
-A request and a skill description have different jobs. A request expresses what needs to happen; a description explains when a procedure is useful. They can be relevant to each other without sharing a name or wording.
-
-For example:
-
-| Role | Example text |
-| --- | --- |
-| Request | “Review this Rust change for concurrency bugs.” |
-| Skill description | “Review code for thread safety, synchronization errors, and unsafe shared state.” |
-
-A name lookup can miss this relationship. Semantic retrieval compares representations of meaning, while asymmetric preparation tells the encoder which text is the search request and which text is the candidate passage.
-
-For the implemented local model, the preparation is:
-
-```text
-Query input:
-Represent this sentence for searching relevant passages: <task text>
-
-Document input:
-<normalized skill description>
-```
-
-Both inputs go through the **same model** into a compatible vector space. The asymmetry is in their roles and input preparation. The query instruction follows the model authors' [guidance for query-to-passage retrieval](https://huggingface.co/BAAI/bge-small-en-v1.5). Skill descriptions are encoded during indexing; a new task is encoded at search time and compared with those saved vectors.
-
-This approach was chosen to support task-oriented discovery without requiring users to remember skill names or reproduce a description's exact vocabulary. Keeping semantic input to descriptions also avoids embedding entire procedural documents full of examples and incidental text. The tradeoff is that a capability absent from the description may be invisible to search.
-
-The [project benchmark](skill-finder-specification/encoder-benchmark-information.md) provides a limited basis for the small model choice. BGE-small placed a labelled useful skill first for 22 of 24 development requests, compared with 21 for the MiniLM baseline. Larger models sometimes ranked better but took more processing time in that experiment. These results came from 153 frozen skill records and assistant-authored relevance labels; they are not an independent evaluation, an end-to-end CLI latency claim, or evidence that the query instruction itself caused the improvement. No controlled comparison here establishes that asymmetric encoding prevents context poisoning.
-
-## Quick start
-
-See [INSTALL.md](INSTALL.md) for prerequisites, runtime libraries, placement scripts, and manual installation. Build the executable for the operating system and CPU where it will run.
-
-Windows PowerShell:
-
-```powershell
-./src/skill-finder/build.ps1 build --release --locked
-
-$finder = '.\src\skill-finder\target\release\skill-finder.exe'
-$env:SKILL_ROOT = (Resolve-Path -LiteralPath './skills').Path
-& $finder build --discovery-depth 0 --summary
-& $finder search 'review Rust code for concurrency bugs' --top-n 3
-& $finder list '[AB]*' --root-only
-& $finder stats
-```
-
-Linux or macOS:
-
-```sh
-sh src/skill-finder/build.sh build --release --locked
-
-finder='./src/skill-finder/target/release/skill-finder'
-export SKILL_ROOT="$(pwd)/skills"
-"$finder" build --discovery-depth 0 --summary
-"$finder" search 'review Rust code for concurrency bugs' --top-n 3
-"$finder" list '[AB]*' --root-only
-"$finder" stats
-```
-
-Run these examples from the repository root. If you move the indexed skills, set `SKILL_ROOT` to the new location and run `rebuild` to refresh the absolute paths stored in the index.
-
-The first local build downloads the model files. Keep the installation's `models` folder beside the executable. The Windows GNU build needs the runtime DLLs described in the installation guide. Native Linux/macOS builds have not yet been verified in this project's Windows validation environment; the installation guide records the current platform limitations.
-
-Register the [bootstrap skill](skills/skill-finder/SKILL.md) with the consuming agent and ensure it can run the executable and read the returned file paths. Review the shortlist before loading instructions; loading every result would recreate the context problem.
 
 ## Everyday use
 
@@ -229,18 +222,70 @@ skill-finder list --all --verbose --index-path './team.sqlite'
 
 If an index is missing or stale, use `stats` and the diagnostic log under `<index-file>.state/` to identify the issue. Correct any rejected configuration setting before retrying. For a full list of flags and examples, run `skill-finder --help` or `skill-finder <command> --help`.
 
-## Migrate agent skills
+## Try it from a source checkout
 
-Preview migration before applying it. Migration moves original agent folders into the shared library and installs the bootstrap in their place.
+See [INSTALL.md](INSTALL.md) for prerequisites, runtime libraries, placement scripts, and manual installation. Build the executable for the operating system and CPU where it will run.
 
-```sh
-skill-finder migrate --agent claude,codex --skills-root './skills' --dry-run
-skill-finder migrate --agent codex --skills-root './skills' --dry-run-json-report
+Windows PowerShell:
+
+```powershell
+./src/skill-finder/build.ps1 build --release --locked
+
+$finder = '.\src\skill-finder\target\release\skill-finder.exe'
+$env:SKILL_ROOT = (Resolve-Path -LiteralPath './skills').Path
+& $finder build --discovery-depth 0 --summary
+& $finder search 'review Rust code for concurrency bugs' --top-n 3
+& $finder list '[AB]*' --root-only
+& $finder stats
 ```
 
-Omitting `--regex` gives an interactive checklist. The regex instead selects matching names, and `--exclude` inverts that selection. `--no-confirm` skips the final prompt. `--persist-plan [PATH]` saves the report and can be combined with a dry run. See the [migration contract](skill-finder-specification/migrate-contract.md) for report formats and examples.
+Linux or macOS:
 
-A skill shared identically across agents, or found in only one agent, becomes global. Different copies stay scoped to their respective agents. Use `--agent NAME` with `search`, `list`, or `stats` to include that agent's scope. In search and list, an agent's skill takes precedence over a global skill of the same name. Scoped search results carry an `agent` field.
+```sh
+sh src/skill-finder/build.sh build --release --locked
+
+finder='./src/skill-finder/target/release/skill-finder'
+export SKILL_ROOT="$(pwd)/skills"
+"$finder" build --discovery-depth 0 --summary
+"$finder" search 'review Rust code for concurrency bugs' --top-n 3
+"$finder" list '[AB]*' --root-only
+"$finder" stats
+```
+
+Run these examples from the repository root. If you move the indexed skills, set `SKILL_ROOT` to the new location and run `rebuild` to refresh the absolute paths stored in the index.
+
+The first local build downloads the model files. Keep the installation's `models` folder beside the executable. The Windows GNU build needs the runtime DLLs described in the installation guide. Native Linux/macOS builds have not yet been verified in this project's Windows validation environment; the installation guide records the current platform limitations.
+
+Register the [bootstrap skill](skills/skill-finder/SKILL.md) with the consuming agent and ensure it can run the executable and read the returned file paths. Review the shortlist before loading instructions; loading every result would recreate the context problem.
+
+## Why asymmetric encoding?
+
+A request and a skill description have different jobs. A request expresses what needs to happen; a description explains when a procedure is useful. They can be relevant to each other without sharing a name or wording.
+
+For example:
+
+| Role | Example text |
+| --- | --- |
+| Request | “Review this Rust change for concurrency bugs.” |
+| Skill description | “Review code for thread safety, synchronization errors, and unsafe shared state.” |
+
+A name lookup can miss this relationship. Semantic retrieval compares representations of meaning, while asymmetric preparation tells the encoder which text is the search request and which text is the candidate passage.
+
+For the implemented local model, the preparation is:
+
+```text
+Query input:
+Represent this sentence for searching relevant passages: <task text>
+
+Document input:
+<normalized skill description>
+```
+
+Both inputs go through the **same model** into a compatible vector space. The asymmetry is in their roles and input preparation. The query instruction follows the model authors' [guidance for query-to-passage retrieval](https://huggingface.co/BAAI/bge-small-en-v1.5). Skill descriptions are encoded during indexing; a new task is encoded at search time and compared with those saved vectors.
+
+This approach was chosen to support task-oriented discovery without requiring users to remember skill names or reproduce a description's exact vocabulary. Keeping semantic input to descriptions also avoids embedding entire procedural documents full of examples and incidental text. The tradeoff is that a capability absent from the description may be invisible to search.
+
+The [project benchmark](skill-finder-specification/encoder-benchmark-information.md) provides a limited basis for the small model choice. BGE-small placed a labelled useful skill first for 22 of 24 development requests, compared with 21 for the MiniLM baseline. Larger models sometimes ranked better but took more processing time in that experiment. These results came from 153 frozen skill records and assistant-authored relevance labels; they are not an independent evaluation, an end-to-end CLI latency claim, or evidence that the query instruction itself caused the improvement. No controlled comparison here establishes that asymmetric encoding prevents context poisoning.
 
 ## Potential weaknesses
 
