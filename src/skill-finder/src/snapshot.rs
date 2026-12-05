@@ -50,6 +50,8 @@ pub struct SkillRecord {
 /// A validated collection of skill records from a matching publication.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
+    /// Directory containing the selected index or legacy publication.
+    pub index_directory: PathBuf,
     /// All valid records, including nested and duplicate skills.
     pub records: Vec<SkillRecord>,
     /// Embedding-space identity from the validated publication.
@@ -184,6 +186,7 @@ fn load_publication(data_dir: &Path, identity: Option<&Value>) -> Result<Snapsho
     validate_records(&records).map_err(|()| invalid_records(data_dir))?;
     check_publication_counts(&manifest, parameters, &records, data_dir)?;
     Ok(Snapshot {
+        index_directory: data_dir.to_path_buf(),
         records,
         embedding_parameters: parameters.clone(),
         description: manifest
@@ -692,6 +695,7 @@ pub fn load_file(path: &Path) -> Result<Snapshot, String> {
     check_record_fields(&records, path)?;
     check_record_counts(&value, &records, parameters, path)?;
     Ok(Snapshot {
+        index_directory: index_directory(path),
         records,
         embedding_parameters: parameters.clone(),
         description: value
@@ -717,11 +721,16 @@ fn load_sqlite_file(path: &Path) -> Result<Snapshot, String> {
     let (records, embedding_parameters, database) = crate::database::open(path)?;
     let description = crate::database::read_description(&database, path)?;
     Ok(Snapshot {
+        index_directory: index_directory(path),
         records,
         embedding_parameters,
         description,
         database: Some(database),
     })
+}
+
+fn index_directory(index: &Path) -> PathBuf {
+    index.parent().unwrap_or(Path::new(".")).to_path_buf()
 }
 
 /// Reads and parses a standalone JSON index file. Any failure names the selected file.

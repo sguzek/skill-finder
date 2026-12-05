@@ -19,7 +19,7 @@ Before embedding, the text is assembled as defined in the [preprocessing module]
 
 ## Model file location and acquisition
 
-The local provider stores model files at `{executable_dir}/models/{sanitised_model_name}/`. Sanitisation has three steps in this order: replace every `/` with `_`; replace every `\` with `_`; remove every character not in `[A-Za-z0-9_.-]`. Examples: `sentence-transformers/all-MiniLM-L6-v2` becomes `sentence-transformers_all-MiniLM-L6-v2`; `model v2 (beta)` becomes `modelv2beta`. All operations use this rule to resolve the same cache path.
+The local provider stores model files at `{index_directory}/models/{sanitised_model_name}/`. Sanitisation has three steps in this order: replace every `/` with `_`; replace every `\` with `_`; remove every character not in `[A-Za-z0-9_.-]`. Examples: `sentence-transformers/all-MiniLM-L6-v2` becomes `sentence-transformers_all-MiniLM-L6-v2`; `model v2 (beta)` becomes `modelv2beta`. All operations use this rule to resolve the same cache path.
 
 The `fastembed` cache directory is set to the model folder. Acquisition downloads into `{model_folder}.partial/` and renames it to `{model_folder}` only after all files are written. A `.partial` folder found at startup is deleted and counts as "model not available". A model folder without a `.partial` sibling is complete. The finder never downloads a model.
 
@@ -35,7 +35,7 @@ For local `build` and `rebuild`, the application selects `BAAI/bge-small-en-v1.5
 
 Acquire only this supported export when the local cache is missing; reuse its completed artifacts offline afterward. Report acquisition start/completion and distinguish unavailable network/artifacts from an invalid configuration. Failures preserve the prior published index. Search never acquires a model or substitutes the default for a stored identity.
 
-Hold the selected destination's exclusive lock across acquisition and publication. Serialize shared acquisition with `{executable_dir}/models/.lock`, independently of the selected index. Retain existing managed-cache identity loading for older indexes without exposing model selection or arbitrary acquisition through the public CLI.
+Hold the selected destination's exclusive lock across acquisition and publication. Serialize shared acquisition with `{index_directory}/models/.lock` for all indexes in that directory. Retain existing managed-cache identity loading for older indexes without exposing model selection or arbitrary acquisition through the public CLI.
 
 ## Acceptance conditions
 

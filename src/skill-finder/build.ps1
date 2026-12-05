@@ -1,4 +1,4 @@
-# Uses the project-local portable GNU tools when present; changes only this process.
+# Build the standalone Windows x64 executable with a static CPU runtime.
 [string[]]$CargoArguments = if ($args.Count -gt 0) { @($args) } else { @('test') }
 # PowerShell consumes its end-of-parameters marker before invoking a script.
 if ($CargoArguments[0] -eq 'clippy' -and $CargoArguments -notcontains '--') {
@@ -14,39 +14,30 @@ if ($CargoArguments[0] -eq 'clippy' -and $CargoArguments -notcontains '--') {
 }
 
 $ErrorActionPreference = 'Stop'
-$savedPath = $env:PATH
 $savedFlags = $env:RUSTFLAGS
-$savedRuntime = $env:ORT_DYLIB_PATH
-$toolBin = Join-Path $PSScriptRoot '../../temp/toolchain/w64devkit/bin'
+$savedTarget = $env:CARGO_BUILD_TARGET
+$savedDynamicLink = $env:ORT_PREFER_DYNAMIC_LINK
 $buildExit = 1
 Push-Location $PSScriptRoot
 try {
-    if ($IsWindows -and (Test-Path -LiteralPath (Join-Path $toolBin 'gcc.exe'))) {
-        $env:PATH = "$toolBin;$env:PATH"
-        # Match Rust's bundled GNU unwinding libraries rather than the C compiler's ABI.
-        $env:RUSTFLAGS = "$savedFlags -C link-self-contained=yes".Trim()
-    }
-    $nativeDirectory = Join-Path $PSScriptRoot 'native'
-    $runtimePath = Join-Path $nativeDirectory 'onnxruntime.dll'
-    if ($IsWindows -and (Test-Path -LiteralPath $runtimePath)) {
-        $env:ORT_DYLIB_PATH = $runtimePath
-    }
-    & cargo @CargoArguments
-    $buildExit = $LASTEXITCODE
-    if ($buildExit -eq 0 -and $IsWindows -and (Test-Path -LiteralPath $runtimePath)) {
-        foreach ($profile in @('debug', 'release')) {
-            $outputDirectory = Join-Path $PSScriptRoot "target/$profile"
-            if (Test-Path -LiteralPath $outputDirectory) {
-                Copy-Item -LiteralPath $runtimePath -Destination $outputDirectory -Force
-                Copy-Item -LiteralPath (Join-Path $nativeDirectory 'onnxruntime_providers_shared.dll') -Destination $outputDirectory -Force
-            }
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        if (-not $env:ORT_LIB_PATH -or -not (Test-Path -LiteralPath $env:ORT_LIB_PATH -PathType Container)) {
+            throw 'Set ORT_LIB_PATH to the absolute path of the static ONNX Runtime x64 build. See INSTALL.md.'
         }
+        $env:CARGO_BUILD_TARGET = 'x86_64-pc-windows-msvc'
+        # Import the Windows system libraries used by the static ONNX archive.
+        $env:RUSTFLAGS = "$savedFlags -l iphlpapi -l winhttp -l user32 -C target-feature=+crt-static".Trim()
+        $env:ORT_PREFER_DYNAMIC_LINK = '0'
+        & cargo '+stable-x86_64-pc-windows-msvc' @CargoArguments
+    } else {
+        & cargo @CargoArguments
     }
+    $buildExit = $LASTEXITCODE
 }
 finally {
-    $env:PATH = $savedPath
     $env:RUSTFLAGS = $savedFlags
-    $env:ORT_DYLIB_PATH = $savedRuntime
+    $env:CARGO_BUILD_TARGET = $savedTarget
+    $env:ORT_PREFER_DYNAMIC_LINK = $savedDynamicLink
     Pop-Location
 }
 exit $buildExit

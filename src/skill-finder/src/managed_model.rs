@@ -101,11 +101,14 @@ fn use_direct_folder(base: &Path, direct: &Path) -> bool {
 /// List the complete cache folders whose descriptor names the identity.
 fn claiming_folders(base: &Path, identity: &str) -> Result<Vec<PathBuf>, String> {
     let mut matches = Vec::new();
-    for entry in fs::read_dir(base)
-        .map_err(|_| "Cannot read model cache. Check permissions on the models directory beside the executable.".to_owned())?
-    {
+    for entry in fs::read_dir(base).map_err(|_| {
+        "Cannot read model cache. Check permissions on the resolved models directory.".to_owned()
+    })? {
         let path = entry
-            .map_err(|_| "Cannot enumerate model cache. Check access to the models directory beside the executable.".to_owned())?
+            .map_err(|_| {
+                "Cannot enumerate model cache. Check access to the resolved models directory."
+                    .to_owned()
+            })?
             .path();
         if completed_folder(&path) && claims_identity(&path, identity) {
             matches.push(path);
@@ -155,9 +158,10 @@ pub fn descriptor(folder: &Path) -> Result<Descriptor, String> {
 }
 
 fn artifact(folder: &Path, name: &str) -> Result<Vec<u8>, String> {
-    let root = folder
-        .canonicalize()
-        .map_err(|_| "Cannot open managed model folder. Check access to the models directory beside the executable.".to_owned())?;
+    let root = folder.canonicalize().map_err(|_| {
+        "Cannot open managed model folder. Check access to the resolved models directory."
+            .to_owned()
+    })?;
     let file = folder.join(name).canonicalize().map_err(|_| format!("Missing model artifact {name}. Supply the complete ONNX/tokenizer bundle and retry with --rebuild."))?;
     if !file.starts_with(root) || !file.is_file() {
         return Err(format!(
@@ -502,7 +506,7 @@ mod tests {
         fs::write(root.path().join("models"), "not a folder").unwrap();
         assert_eq!(
             folder(root.path(), ID).unwrap_err(),
-            "Cannot read model cache. Check permissions on the models directory beside the executable."
+            "Cannot read model cache. Check permissions on the resolved models directory."
         );
     }
 

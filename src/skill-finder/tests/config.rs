@@ -367,6 +367,7 @@ fn index_identity_overrides_cache_prefix() {
     .unwrap();
     let loaded = Config::load(&binary, None).unwrap();
     let snapshot = skill_finder::snapshot::Snapshot {
+        index_directory: Default::default(),
         records: vec![],
         embedding_parameters: serde_json::json!({"provider":"local","model":"hf-owner_model-revision","preprocessing_version":2}),
         description: None,

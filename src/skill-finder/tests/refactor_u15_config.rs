@@ -421,6 +421,7 @@ fn snapshot_identity_selects_the_query_encoder() {
     // The automatic query encoder copies provider, endpoint, prefixes and parameters from the index.
     let base = Config::from_settings(&resolved("[embedding]\napi_key_env = 'KEY'\n")).unwrap();
     let snapshot = Snapshot {
+        index_directory: Default::default(),
         records: vec![],
         embedding_parameters: json!({
             "provider":"api","model":"m","endpoint":"https://e","dimensions":3,
@@ -459,6 +460,7 @@ fn snapshot_dimensions_fall_back_to_the_stored_vector_length() {
         agent: None,
     };
     let snapshot = Snapshot {
+        index_directory: Default::default(),
         records: vec![record],
         embedding_parameters: json!({"provider":"local","model":"m"}),
         description: None,
@@ -473,6 +475,7 @@ fn snapshot_query_parameters_that_are_not_an_object_ask_for_a_rebuild() {
     // The query-side parameters are checked as strictly as the document-side ones.
     let base = Config::from_settings(&resolved("")).unwrap();
     let snapshot = Snapshot {
+        index_directory: Default::default(),
         records: vec![],
         embedding_parameters: json!({"provider":"local","model":"m","query_parameters":"x"}),
         description: None,
@@ -489,6 +492,7 @@ fn snapshot_identity_with_bad_parameters_asks_for_a_rebuild() {
     // Malformed stored parameters and invalid dimensions are refused with the rebuild instruction or the value text.
     let base = Config::from_settings(&resolved("")).unwrap();
     let bad_parameters = Snapshot {
+        index_directory: Default::default(),
         records: vec![],
         embedding_parameters: json!({"provider":"local","model":"m","document_parameters":"x"}),
         description: None,
@@ -499,6 +503,7 @@ fn snapshot_identity_with_bad_parameters_asks_for_a_rebuild() {
         "The selected index has invalid embedding parameters. Rebuild it with a compatible skill-finder binary by running `skill-finder rebuild`."
     );
     let zero_dimensions = Snapshot {
+        index_directory: Default::default(),
         records: vec![],
         embedding_parameters: json!({"provider":"local","model":"m","dimensions":0}),
         description: None,

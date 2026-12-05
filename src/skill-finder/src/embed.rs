@@ -50,13 +50,25 @@ pub fn create(root: &Path, settings: &EmbeddingConfig) -> Result<Box<dyn Embedde
     create_with_sleeper(root, settings, Arc::new(thread::sleep))
 }
 
+/// Prefer models beside the selected index and allow read-only legacy cache reuse.
+pub(crate) fn create_for_index(
+    index_directory: &Path,
+    installation: &Path,
+    settings: &EmbeddingConfig,
+) -> Result<Box<dyn Embedder>, String> {
+    if settings.provider == "local" {
+        return create_local(index_directory, Some(installation), settings);
+    }
+    create(index_directory, settings)
+}
+
 pub(crate) fn create_with_sleeper(
     root: &Path,
     settings: &EmbeddingConfig,
     sleeper: Arc<dyn Fn(Duration) + Send + Sync>,
 ) -> Result<Box<dyn Embedder>, String> {
     match settings.provider.as_str() {
-        "local" => create_local(root, settings),
+        "local" => create_local(root, None, settings),
         "ollama" => create_ollama(settings, sleeper),
         "api" => create_api(settings, sleeper),
         _ => Err("The embedding provider is unsupported. Set embedding.provider to local, ollama, or api.".to_owned()),
@@ -69,8 +81,12 @@ fn non_blank(value: Option<&str>) -> Option<&str> {
 }
 
 /// Creates the local provider and applies the configured dimensions.
-fn create_local(root: &Path, settings: &EmbeddingConfig) -> Result<Box<dyn Embedder>, String> {
-    LocalEmbedder::new(root, &settings.model).map(|mut provider| {
+fn create_local(
+    root: &Path,
+    legacy: Option<&Path>,
+    settings: &EmbeddingConfig,
+) -> Result<Box<dyn Embedder>, String> {
+    LocalEmbedder::new(root, legacy, &settings.model).map(|mut provider| {
         provider.dimension = settings.options.dimensions;
         Box::new(provider) as _
     })
@@ -232,13 +248,11 @@ struct LocalEmbedder {
 }
 
 impl LocalEmbedder {
-    fn new(root: &Path, model: &str) -> Result<Self, String> {
-        let managed = crate::managed_model::folder(root, model)?;
-        if managed.join("model-bundle.json").exists()
-            && !PathBuf::from(format!("{}.partial", managed.display())).exists()
-        {
+    fn new(root: &Path, legacy: Option<&Path>, model: &str) -> Result<Self, String> {
+        let folder = select_model_folder(root, legacy, model)?;
+        if is_managed_bundle(&folder) {
             initialize_runtime()?;
-            return crate::managed_model::activate(&managed).map(|model| Self {
+            return crate::managed_model::activate(&folder).map(|model| Self {
                 model,
                 dimension: None,
             });
@@ -246,8 +260,6 @@ impl LocalEmbedder {
         let info = resolve_model(model).ok_or_else(|| {
             format!("The local model '{model}' is not supported by fastembed. Choose a supported ONNX model in embedding.model.")
         })?;
-        let folder =
-            registry_cache_folder(&root.join("models"), model, model_cache_path(root, model)?)?;
         if !folder.is_dir() {
             return Err(errors::missing_model(model, &folder));
         }
@@ -261,6 +273,30 @@ impl LocalEmbedder {
             dimension: None,
         })
     }
+}
+
+fn select_model_folder(root: &Path, legacy: Option<&Path>, model: &str) -> Result<PathBuf, String> {
+    let folder = local_model_folder(root, model)?;
+    if let Some(legacy) = legacy.filter(|legacy| *legacy != root && !folder.exists()) {
+        let legacy_folder = local_model_folder(legacy, model)?;
+        if legacy_folder.is_dir() {
+            return Ok(legacy_folder);
+        }
+    }
+    Ok(folder)
+}
+
+fn local_model_folder(root: &Path, model: &str) -> Result<PathBuf, String> {
+    let managed = crate::managed_model::folder(root, model)?;
+    if is_managed_bundle(&managed) {
+        return Ok(managed);
+    }
+    registry_cache_folder(&root.join("models"), model, model_cache_path(root, model)?)
+}
+
+fn is_managed_bundle(folder: &Path) -> bool {
+    folder.join("model-bundle.json").exists()
+        && !PathBuf::from(format!("{}.partial", folder.display())).exists()
 }
 
 /// Finds the registry entry for a configured model name, with case-insensitive aliases.
@@ -486,9 +522,9 @@ fn silent_ort_logger() -> ort::logging::LoggerFunction {
 impl Embedder for LocalEmbedder {
     fn embed(&mut self, text: &str) -> Result<Vec<f32>, String> {
         let vectors = self.model.embed([text], None)
-            .map_err(|_| "The local model failed to embed the query. Check the cached model files in the models directory beside the executable.".to_owned())?;
+            .map_err(|_| "The local model failed to embed the query. Check the cached model files in the model cache for the selected index.".to_owned())?;
         let vector = vectors.into_iter().next()
-            .ok_or_else(|| "The local model returned no embedding. Check the cached model files in the models directory beside the executable.".to_owned())?;
+            .ok_or_else(|| "The local model returned no embedding. Check the cached model files in the model cache for the selected index.".to_owned())?;
         checked_vector(vector, &mut self.dimension, "local")
     }
 
@@ -498,7 +534,7 @@ impl Embedder for LocalEmbedder {
             .encode(text, true)
             .map(|encoding| encoding.get_tokens().to_vec())
             .map_err(|_| {
-                "The local tokenizer could not process the query. Check the cached model files in the models directory beside the executable."
+                "The local tokenizer could not process the query. Check the cached model files in the model cache for the selected index."
                     .to_owned()
             })
     }

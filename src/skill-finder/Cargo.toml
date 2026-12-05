@@ -19,16 +19,20 @@ reqwest = { version = "0.12", features = ["blocking", "json"] }
 ort = { version = "=2.0.0-rc.13", default-features = false }
 rusqlite = { version = "=0.32.1", features = ["bundled", "bundled-full"] }
 sqlite-vec = "=0.1.9"
+# Interactive checklist for `migrate`; already in the lock file through other crates.
+console = "0.16"
 
-[target.'cfg(not(all(windows, target_env = "gnu")))'.dependencies]
+[target.'cfg(not(windows))'.dependencies]
 fastembed = { version = "5.17", default-features = false, features = ["hf-hub-native-tls", "ort-download-binaries-native-tls"] }
+
+# Link the CPU runtime supplied by the Windows release build. The prebuilt
+# download enables DirectML and uses the dynamic Visual C++ runtime.
+[target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
+fastembed = { version = "5.17", default-features = false, features = ["hf-hub-native-tls"] }
 
 [target.'cfg(all(windows, target_env = "gnu"))'.dependencies]
 fastembed = { version = "5.17", default-features = false, features = ["hf-hub-native-tls", "ort-load-dynamic"] }
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dynamic"] }
-
-# Interactive checklist for `migrate`; already in the lock file through other crates.
-console = "0.16"
 
 [dev-dependencies]
 tempfile = "3"

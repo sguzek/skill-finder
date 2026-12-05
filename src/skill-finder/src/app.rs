@@ -241,7 +241,11 @@ fn execute_search(
     if snapshot.records.is_empty() && !request.debug {
         return success_response(serde_json::json!([]), None);
     }
-    let mut embedder = embed::create(&config.installation_root, &config.embedding)?;
+    let mut embedder = embed::create_for_index(
+        &snapshot.index_directory,
+        &config.installation_root,
+        &config.embedding,
+    )?;
     let normalized_query = config
         .embedding
         .query_input(&preprocess::normalize(&request.query));
@@ -343,8 +347,12 @@ fn execute_batch(
             .for_snapshot(&snapshot)
             .map_err(|error| batch_error(first_auto.unwrap_or_default() + 1, &error))?;
         Some(
-            embed::create(&selected.installation_root, &selected.embedding)
-                .map_err(|error| batch_error(first_auto.unwrap_or_default() + 1, &error))?,
+            embed::create_for_index(
+                &snapshot.index_directory,
+                &selected.installation_root,
+                &selected.embedding,
+            )
+            .map_err(|error| batch_error(first_auto.unwrap_or_default() + 1, &error))?,
         )
     } else {
         None
@@ -830,6 +838,7 @@ mod refactor_tests {
         parameters: serde_json::Value,
     ) -> snapshot::Snapshot {
         snapshot::Snapshot {
+            index_directory: Default::default(),
             records,
             embedding_parameters: parameters,
             description: None,

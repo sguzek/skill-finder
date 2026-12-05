@@ -10,4 +10,4 @@ Resolve `--config`, `SKILL_ROOT`, adjacent configuration and root inference usin
 
 ## Acceptance conditions
 
-An indexer-only setting does not change finder behavior. Root selection changes the root-derived default index under the shared precedence; an explicit index file and the installation model cache retain their locations. Invalid consumed settings produce a specific error. A valid index whose encoder differs from the configuration's build defaults remains searchable under the [encoder-selection acceptance cases](index-selection-contract.md#acceptance).
+An indexer-only setting does not change finder behavior. Root selection changes the root-derived default index under the shared precedence; an explicit index file and its model cache retain their locations. Invalid consumed settings produce a specific error. A valid index whose encoder differs from the configuration's build defaults remains searchable under the [encoder-selection acceptance cases](index-selection-contract.md#acceptance).

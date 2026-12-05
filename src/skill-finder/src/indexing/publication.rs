@@ -430,7 +430,7 @@ pub fn publish_file(index: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Serialize writes to the model cache shared by outputs in one installation.
+/// Serialize model cache writes for indexes in the same directory.
 pub fn model_lock(root: &Path) -> Result<IndexLock, String> {
     IndexLock::acquire(&root.join("models"), Duration::from_secs(30))
 }

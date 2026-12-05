@@ -14,7 +14,7 @@ pub struct Resolved {
     pub index_path: PathBuf,
     /// Whether the index file was selected explicitly by CLI or configuration.
     pub explicit_index: bool,
-    /// Directory containing the executable, used for application-owned storage.
+    /// Directory containing the executable and the adjacent configuration.
     pub installation_root: PathBuf,
     /// Whether the skills root came from binary-directory inference.
     pub inferred_root: bool,

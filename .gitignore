@@ -1,9 +1,10 @@
 /temp/
+/skills/models/
+/skills/skill-finder.index.sqlite
+/skills/skill-finder.index.sqlite.state/
 /skills/skill-finder/scripts/*
 !/skills/skill-finder/scripts/README.md
 !/skills/skill-finder/scripts/skill-finder.exe
-!/skills/skill-finder/scripts/onnxruntime.dll
-!/skills/skill-finder/scripts/onnxruntime_providers_shared.dll
 !/skills/skill-finder/scripts/onnxruntime-LICENSE.txt
 !/skills/skill-finder/scripts/onnxruntime-ThirdPartyNotices.txt
 /src/*/target/

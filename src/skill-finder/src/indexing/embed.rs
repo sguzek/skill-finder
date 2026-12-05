@@ -415,10 +415,10 @@ impl LocalEmbedder {
         let folder =
             registry_cache_folder(&models_root, model, model_cache_path(&models_root, model)?)?;
         let partial = suffixed_path(&folder, ".partial");
-        fs::create_dir_all(&models_root).map_err(|_| "The local model cache folder cannot be created. Check access to the models directory beside the executable.".to_owned())?;
+        fs::create_dir_all(&models_root).map_err(|_| "The local model cache folder cannot be created. Check access to the models directory beside the selected index.".to_owned())?;
         if partial.exists() {
             ensure_child(&models_root, &partial)?;
-            fs::remove_dir_all(&partial).map_err(|_| "An incomplete local model cache could not be removed. Check access to the models directory beside the executable.".to_owned())?;
+            fs::remove_dir_all(&partial).map_err(|_| "An incomplete local model cache could not be removed. Check access to the models directory beside the selected index.".to_owned())?;
         }
         if folder.exists() {
             return validate_cache(&folder, model).map(|model| Self {
@@ -426,16 +426,16 @@ impl LocalEmbedder {
                 dimension: None,
             });
         }
-        fs::create_dir_all(&partial).map_err(|_| "The local model cache folder cannot be created. Check access to the models directory beside the executable.".to_owned())?;
+        fs::create_dir_all(&partial).map_err(|_| "The local model cache folder cannot be created. Check access to the models directory beside the selected index.".to_owned())?;
         println!("Download starting: {model} (Qdrant/bge-small-en-v1.5-onnx-Q)");
         debug("acquiring application-owned local model into partial cache");
         let options = TextInitOptions::new(embedding_model.clone())
             .with_cache_dir(partial.clone())
             .with_show_download_progress(false);
         let model_obj = TextEmbedding::try_new(options)
-            .map_err(|_| format!("The local model '{model}' could not be loaded or acquired. Check network access and the models directory beside the executable."))?;
+            .map_err(|_| format!("The local model '{model}' could not be loaded or acquired. Check network access and the models directory beside the selected index."))?;
         drop(model_obj);
-        fs::rename(&partial, &folder).map_err(|_| "The downloaded local model could not be finalized. Check access to the models directory beside the executable.".to_owned())?;
+        fs::rename(&partial, &folder).map_err(|_| "The downloaded local model could not be finalized. Check access to the models directory beside the selected index.".to_owned())?;
         let model_obj = validate_cache(&folder, model)?;
         println!("Download completed: {model}; cache: {}", folder.display());
         Ok(Self {
@@ -515,12 +515,12 @@ impl Embedder for LocalEmbedder {
         }
         match self.model.embed(texts, None) {
             Ok(vectors) => vectors.into_iter().map(|vector| checked_vector(vector, &mut self.dimension, "local")).collect(),
-            Err(_) => texts.iter().map(|_| Err("The local model failed to embed a batch. Check the cached model files in the models directory beside the executable.".into())).collect(),
+            Err(_) => texts.iter().map(|_| Err("The local model failed to embed a batch. Check the cached model files in the models directory beside the selected index.".into())).collect(),
         }
     }
     fn embed(&mut self, text: &str) -> Result<Vec<f32>, String> {
-        let vectors = self.model.embed([text], None).map_err(|_| "The local model failed to embed text. Check the cached model files in the models directory beside the executable.".to_owned())?;
-        checked_vector(vectors.into_iter().next().ok_or_else(|| "The local model returned no embedding. Check the cached model files in the models directory beside the executable.".to_owned())?, &mut self.dimension, "local")
+        let vectors = self.model.embed([text], None).map_err(|_| "The local model failed to embed text. Check the cached model files in the models directory beside the selected index.".to_owned())?;
+        checked_vector(vectors.into_iter().next().ok_or_else(|| "The local model returned no embedding. Check the cached model files in the models directory beside the selected index.".to_owned())?, &mut self.dimension, "local")
     }
 }
 
@@ -820,22 +820,18 @@ fn extended_path(path: &Path) -> PathBuf {
 
 fn ensure_child(parent: &Path, child: &Path) -> Result<(), String> {
     if child.parent() != Some(parent) {
-        return Err("The local model cache path is outside the models directory beside the executable. Check the configured model identifier.".to_owned());
+        return Err("The local model cache path is outside the models directory beside the selected index. Check the configured model identifier.".to_owned());
     }
     Ok(())
 }
 
-/// Create a provider with adapter temporary files scoped to the selected output file.
-pub fn create_at(
-    root: &Path,
-    output: &Path,
-    config: &EmbeddingConfig,
-) -> Result<Box<dyn Embedder>, String> {
+/// Scope the model cache and adapter temporary files to the selected index.
+pub fn create_at(output: &Path, config: &EmbeddingConfig) -> Result<Box<dyn Embedder>, String> {
     if config.provider == "cli" {
         return cli::CliEmbedder::new_at(&crate::indexing::publication::state_dir(output), config)
             .map(|provider| Box::new(provider) as _);
     }
-    create(root, config)
+    create(output.parent().unwrap_or(Path::new(".")), config)
 }
 
 #[cfg(test)]

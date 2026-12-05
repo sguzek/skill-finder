@@ -33,11 +33,12 @@ fn settings(provider: &str, endpoint: &str) -> EmbeddingConfig {
 fn finder_local_provider_reports_missing_model_without_creating_cache() {
     // The finder must direct model acquisition to the indexer and leave its root untouched.
     let root = tempfile::tempdir().unwrap();
-    let before = std::fs::read_dir(root.path()).unwrap().count();
-    let error = embed::create(root.path(), &settings("local", ""))
+    let installation = tempfile::tempdir().unwrap();
+    let error = embed::create_for_index(root.path(), installation.path(), &settings("local", ""))
         .err()
         .expect("model is absent");
-    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), before);
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(installation.path()).unwrap().count(), 0);
     assert!(error.contains("skill-finder build"));
     assert!(error.contains("all-MiniLM-L6-v2"));
     let model_path = root.path().join("models").join("all-MiniLM-L6-v2");

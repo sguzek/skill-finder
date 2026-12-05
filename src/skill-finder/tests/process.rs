@@ -661,6 +661,38 @@ fn selected_model_availability_ignores_stale_config() {
 }
 
 #[test]
+fn search_uses_the_selected_index_model_directory() {
+    // A selected index supplies the model location for single and batch searches.
+    let fixture = Fixture::new();
+    let index_dir = fixture.directory.path().join("selected");
+    fs::create_dir(&index_dir).unwrap();
+    let index = publish_file(
+        &fixture,
+        "selected/index.json",
+        serde_json::json!({"provider":"local","model":"all-MiniLM-L6-v2","preprocessing_version":2}),
+        "selected",
+    );
+    for request in [r#"{"query":"test"}"#, r#"[{"query":"test"}]"#] {
+        let response = json(&fixture.run(
+            request,
+            &["search", "--index-path", index.to_str().unwrap()],
+        ));
+        assert!(
+            response["error"].as_str().unwrap().contains(
+                &index_dir
+                    .join("models")
+                    .join("all-MiniLM-L6-v2")
+                    .display()
+                    .to_string()
+            ),
+            "{response}"
+        );
+    }
+    assert!(!index_dir.join("models").exists());
+    assert!(!fixture.model_cache().exists());
+}
+
+#[test]
 fn unavailable_local_model_is_handled_without_downloading_or_mutating_the_index() {
     // A compatible index alone cannot authorize the finder to acquire a model.
     let fixture = Fixture::new();
@@ -675,7 +707,12 @@ fn unavailable_local_model_is_handled_without_downloading_or_mutating_the_index(
         json(&output)["error"],
         skill_finder::errors::missing_model(
             "all-MiniLM-L6-v2",
-            &fixture.model_cache().join("all-MiniLM-L6-v2")
+            &fixture
+                .root
+                .join(".index")
+                .join("data")
+                .join("models")
+                .join("all-MiniLM-L6-v2")
         )
     );
     for (path, bytes) in before {
@@ -1200,7 +1237,11 @@ fn human_command_honors_startup_file_selector() {
         response["error"],
         skill_finder::errors::missing_model(
             "all-MiniLM-L6-v2",
-            &fixture.model_cache().join("all-MiniLM-L6-v2")
+            &selected
+                .parent()
+                .unwrap()
+                .join("models")
+                .join("all-MiniLM-L6-v2")
         )
     );
 }

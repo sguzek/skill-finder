@@ -329,6 +329,7 @@ fn add_generated_exclusions(
     for path in [
         resolved.binary_dir.clone(),
         resolved.installation_root.join("models"),
+        index_path.parent().unwrap_or(Path::new(".")).join("models"),
     ] {
         add_path_exclusion(excludes, root, &path, true);
     }
@@ -832,7 +833,7 @@ impl EmbeddingConfig {
 }
 
 impl Config {
-    /// Absolute target file, independent of the shared model cache location.
+    /// Absolute target file. Its directory also contains the model cache.
     pub fn index_path(&self) -> PathBuf {
         self.output
             .clone()

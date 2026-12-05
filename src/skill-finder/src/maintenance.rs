@@ -42,8 +42,7 @@ pub fn build(
             config.skills.root.display()
         );
     }
-    let root = config.installation_root.clone();
-    let mut embedder = LazyEmbedder::new(&root, &data, config.embedding.clone());
+    let mut embedder = LazyEmbedder::new(&data, config.embedding.clone());
     logging::debug("starting build");
     let mut stats = RebuildStats::default();
     let result =
@@ -242,16 +241,14 @@ fn plural_suffix(amount: i64) -> &'static str {
 }
 
 struct LazyEmbedder {
-    root: PathBuf,
     output: PathBuf,
     settings: indexing::config::EmbeddingConfig,
     inner: Option<Box<dyn Embedder>>,
 }
 
 impl LazyEmbedder {
-    fn new(root: &Path, output: &Path, settings: indexing::config::EmbeddingConfig) -> Self {
+    fn new(output: &Path, settings: indexing::config::EmbeddingConfig) -> Self {
         Self {
-            root: root.to_path_buf(),
             output: output.to_path_buf(),
             settings,
             inner: None,
@@ -270,7 +267,7 @@ impl Embedder for LazyEmbedder {
 
     fn embed_batch(&mut self, texts: &[String]) -> Vec<Result<Vec<f32>, String>> {
         if self.inner.is_none() {
-            match embed::create_at(&self.root, &self.output, &self.settings) {
+            match embed::create_at(&self.output, &self.settings) {
                 Ok(provider) => self.inner = Some(provider),
                 Err(error) => return texts.iter().map(|_| Err(error.clone())).collect(),
             }
@@ -283,7 +280,7 @@ impl Embedder for LazyEmbedder {
 
     fn embed(&mut self, text: &str) -> Result<Vec<f32>, String> {
         if self.inner.is_none() {
-            self.inner = Some(embed::create_at(&self.root, &self.output, &self.settings)?);
+            self.inner = Some(embed::create_at(&self.output, &self.settings)?);
         }
         self.inner
             .as_mut()

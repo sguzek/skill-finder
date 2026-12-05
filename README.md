@@ -224,7 +224,7 @@ skill-finder list --all --verbose --index-path './team.sqlite'
 
 `build` incrementally updates an index. `rebuild` processes every discovered skill and preserves a usable prior database if publication fails. The default discovery depth is 1. Use 0 for unlimited depth and repeat `--exclude-path` for multiple globs. A new index defaults to `Global repository of all skills installed at <actual indexed source root>`. Changing only its description does not re-embed skills.
 
-`stats` shows the description, count, build time, warnings, and diagnostic location. Search with `--debug` also shows the index description. Search and list read the selected index without rewriting it. Search uses one index per invocation and does not acquire a missing model. Keep the model cache beside the executable. An implicit read can fall back to the previous `skill-index.sqlite` name when the new default is absent.
+`stats` shows the description, count, build time, warnings, and diagnostic location. Search with `--debug` also shows the index description. Search and list read the selected index without rewriting it. Search uses one index per invocation and does not acquire a missing model. The local model cache is `models/` beside the selected index. An implicit read can fall back to the previous `skill-index.sqlite` name when the new default is absent.
 
 If an index is missing or stale, use `stats` and the diagnostic log under `<index-file>.state/` to identify the issue. Correct any rejected configuration setting before retrying. For a full list of flags and examples, run `skill-finder --help` or `skill-finder <command> --help`.
 
@@ -232,12 +232,10 @@ If an index is missing or stale, use `stats` and the diagnostic log under `<inde
 
 See [INSTALL.md](INSTALL.md) for prerequisites, runtime libraries, placement scripts, and manual installation. Build the executable for the operating system and CPU where it will run.
 
-Windows PowerShell:
+Windows PowerShell, using the bundled executable:
 
 ```powershell
-./src/skill-finder/build.ps1 build --release --locked
-
-$finder = '.\src\skill-finder\target\release\skill-finder.exe'
+$finder = './skills/skill-finder/scripts/skill-finder.exe'
 $env:SKILL_ROOT = (Resolve-Path -LiteralPath './skills').Path
 & $finder build --discovery-depth 0 --summary
 & $finder search 'review Rust code for concurrency bugs' --top-n 3
@@ -260,7 +258,7 @@ export SKILL_ROOT="$(pwd)/skills"
 
 Run these examples from the repository root. If you move the indexed skills, set `SKILL_ROOT` to the new location and run `rebuild` to refresh the absolute paths stored in the index.
 
-The first local build downloads the model files. Keep the installation's `models` folder beside the executable. The Windows GNU build needs the runtime DLLs described in the installation guide. Native Linux/macOS builds have not yet been verified in this project's Windows validation environment; the installation guide records the current platform limitations.
+The first local build downloads the model files. The model lives in `models/` beside the selected index. The Windows x64 executable contains its native runtime. Native Linux/macOS builds have not yet been verified in this project's Windows validation environment; the installation guide records the current platform limitations.
 
 Register the [bootstrap skill](skills/skill-finder/SKILL.md) with the consuming agent and ensure it can run the executable and read the returned file paths. Review the shortlist before loading instructions; loading every result would recreate the context problem.
 

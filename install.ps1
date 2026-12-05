@@ -8,7 +8,6 @@ param(
     [string]$SkillsRoot,
     [string]$IndexPath,
     [string]$ExecutablePath,
-    [string]$RuntimeDirectory,
     [string]$SkillDirectory,
     [switch]$ReplaceConfig
 )
@@ -49,23 +48,16 @@ if(-not $IndexPath) { $IndexPath=Join-Path $SkillsRoot 'skill-finder.index.sqlit
 $IndexPath=AbsolutePath $IndexPath
 if(-not $SkillDirectory) { $SkillDirectory=Join-Path $InstallRoot 'skills\skill-finder' }
 $SkillDirectory=AbsolutePath $SkillDirectory
-$release=Join-Path $PSScriptRoot 'src\skill-finder\target\release'
+$release=Join-Path $PSScriptRoot 'src\skill-finder\target\x86_64-pc-windows-msvc\release'
+$distribution=Join-Path $PSScriptRoot 'skills\skill-finder\scripts'
 if(-not $ExecutablePath) {
     $ExecutablePath=Join-Path $release 'skill-finder.exe'
-    if(-not(Test-Path -LiteralPath $ExecutablePath)) { $ExecutablePath=Join-Path $PSScriptRoot 'skills\skill-finder\scripts\skill-finder.exe' }
+    if(-not(Test-Path -LiteralPath $ExecutablePath)) { $ExecutablePath=Join-Path $distribution 'skill-finder.exe' }
 }
 $ExecutablePath=AbsolutePath $ExecutablePath
 if(-not(Test-Path -LiteralPath $ExecutablePath -PathType Leaf)) { throw "Cannot find executable $ExecutablePath. Build the active crate or supply -ExecutablePath." }
-if(-not $RuntimeDirectory) { $RuntimeDirectory=Split-Path -Parent $ExecutablePath }
-$RuntimeDirectory=AbsolutePath $RuntimeDirectory
-$dlls=@('onnxruntime.dll','onnxruntime_providers_shared.dll')
-foreach($name in $dlls) {
-    if(-not(Test-Path -LiteralPath (Join-Path $RuntimeDirectory $name) -PathType Leaf)) {
-        throw "Required runtime file $name is missing from $RuntimeDirectory. Supply -RuntimeDirectory with the matching build runtime."
-    }
-}
 $runtimeNotices=@(@('onnxruntime-LICENSE.txt','onnxruntime-ThirdPartyNotices.txt') | Where-Object {
-    Test-Path -LiteralPath (Join-Path $RuntimeDirectory $_) -PathType Leaf
+    Test-Path -LiteralPath (Join-Path $distribution $_) -PathType Leaf
 })
 $template=Join-Path $PSScriptRoot 'skills\skill-finder\SKILL.md'
 if(-not(Test-Path -LiteralPath $template -PathType Leaf)) { throw "Bootstrap template $template is missing. Use a complete checkout." }
@@ -76,11 +68,11 @@ if($ReplaceConfig -and (Test-Path -LiteralPath $local)) { throw "Local overlay $
 $skillFile=Join-Path $SkillDirectory 'SKILL.md'
 $skillLicense=Join-Path $SkillDirectory 'LICENSE'
 $projectLicense=Join-Path $PSScriptRoot 'LICENSE'
-foreach($path in @((Join-Path $application 'skill-finder.exe'),$config,$skillFile,$skillLicense)+@(($dlls + $runtimeNotices) | ForEach-Object { Join-Path $application $_ })) { AssertPlainFile $path }
+foreach($path in @((Join-Path $application 'skill-finder.exe'),$config,$skillFile,$skillLicense)+@($runtimeNotices | ForEach-Object { Join-Path $application $_ })) { AssertPlainFile $path }
 $script:Backup=Join-Path $InstallRoot ('backups\'+(Get-Date -Format 'yyyyMMddTHHmmssfffffff')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Path $InstallRoot,$application -Force | Out-Null
 InstallFile $ExecutablePath (Join-Path $application 'skill-finder.exe') 'skill-finder.exe'
-foreach($name in ($dlls + $runtimeNotices)) { InstallFile (Join-Path $RuntimeDirectory $name) (Join-Path $application $name) $name }
+foreach($name in $runtimeNotices) { InstallFile (Join-Path $distribution $name) (Join-Path $application $name) $name }
 if($ReplaceConfig -or -not(Test-Path -LiteralPath $config)) {
     PreserveFile $config 'skill-finder.toml'
     $rootToml=ConvertTo-Json -InputObject ($SkillsRoot.Replace('\','/')) -Compress
