@@ -395,6 +395,8 @@ Move the skills of one or more agents from their own skill folders into the skil
 
 Without --regex or --dry-run, migrate shows a checklist and needs a terminal: arrow keys move, Space ticks, a ticks all, Enter confirms, Escape or q cancels. Without --no-confirm it then asks before it changes anything. Redirected input is never read. A skills root must be set with --skills-root, skills.root, SKILL_ROOT or an existing index. Use --dry-run first to preview every step.
 
+Links are not migrated, on purpose. A symbolic link, junction or file link in an agent folder is left in place and listed as not moved, because another tool owns its target and moving it would break that tool. Plugin-managed skills are skipped for the same reason. Tools that call skill-finder should expect such skills to stay in the agent folder, and should not report them as failures.
+
 ";
 const STATS_HELP: &str = "Usage: skill-finder stats [options]\n\nShow the selected index's human description, skill count, build time, age, warnings and diagnostic location.\n\n";
 
