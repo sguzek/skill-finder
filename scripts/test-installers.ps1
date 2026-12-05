@@ -7,10 +7,13 @@ $library=Join-Path $fixture 'skills library'
 $release=Join-Path $repo 'src\skill-finder\target\release'
 New-Item -ItemType Directory -Path $library -Force | Out-Null
 $installer=Join-Path $repo 'install.ps1'
-& $installer -InstallRoot $install -SkillsRoot $library -ExecutablePath (Join-Path $repo 'dist\windows-x86_64\skill-finder.exe') -RuntimeDirectory $release
+& $installer -InstallRoot $install -SkillsRoot $library -ExecutablePath (Join-Path $release 'skill-finder.exe') -RuntimeDirectory $release
 foreach($name in @('skill-finder.exe','onnxruntime.dll','onnxruntime_providers_shared.dll','skill-finder.toml','skills\skill-finder\SKILL.md')) {
     if(-not(Test-Path -LiteralPath (Join-Path $install $name))) { throw "Missing installed file: $name" }
 }
+$bootstrap = Get-Content -LiteralPath (Join-Path $install 'skills\skill-finder\SKILL.md') -Raw
+$installedPath = Join-Path $install 'skill-finder.exe'
+if(-not $bootstrap.Contains("Installed executable: $installedPath")) { throw 'Bootstrap executable location was not set.' }
 if((Get-FileHash -LiteralPath "$install\skill-finder.exe").Hash -ne (Get-FileHash -LiteralPath "$release\skill-finder.exe").Hash) { throw 'Executable hash differs.' }
 & "$install\skill-finder.exe" --help | Out-Null
 if($LASTEXITCODE -ne 0) { throw 'Installed help failed.' }

@@ -419,7 +419,7 @@ For a read-only skills library, choose a writable --index-path.
 
 const MIGRATE_EXAMPLES: &str = r#"PowerShell examples:
   skill-finder migrate --agent claude,codex --dry-run
-  skill-finder migrate --agent claude --skills-root "D:\skills"
+  skill-finder migrate --agent claude --skills-root "./skills"
   skill-finder migrate --agent codex --regex "^(rust|python)-" `
     --no-confirm
   skill-finder migrate --agent claude --dry-run-json-report
@@ -436,9 +436,9 @@ const EXAMPLES: &str = r#"PowerShell examples:
   skill-finder list --regex "^(?!al).*"
   skill-finder search --agent claude "code review"
   skill-finder migrate --agent claude,codex --dry-run
-  skill-finder stats --index-path "D:\indexes\skills.sqlite"
-  skill-finder build --skills-root "D:\team-skills" `
-    --index-path "D:\indexes\team.sqlite"
+  skill-finder stats --index-path "./skills.sqlite"
+  skill-finder build --skills-root "./team-skills" `
+    --index-path "./team.sqlite"
   skill-finder build --description "Platform team skills"
   skill-finder search --debug "rust testing"
   '[{"query":"code review"},{"query":"python"}]' |

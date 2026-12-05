@@ -44,7 +44,7 @@ If the agent folder is the skills root, lies inside it, or contains it, the comm
 
 `migrate` needs an established skills root. A root is established when at least one of these supplies it: `--skills-root`, a `skills.root` value in the selected configuration, `SKILL_ROOT`, or an existing selected index file. The executable-directory fallback does not count, because moving a user's skills into the installation folder by accident is hard to undo.
 
-On a fresh run, with no configuration, no environment variable and no index, `--skills-root PATH` is therefore required. Without it the command exits with code 2 before reading any agent folder: `No skills root is set. Run again with --skills-root PATH, for example: skill-finder migrate --agent claude --skills-root D:\skills`.
+On a fresh run, with no configuration, no environment variable and no index, `--skills-root PATH` is therefore required. Without it the command exits with code 2 before reading any agent folder: `No skills root is set. Run again with --skills-root PATH, for example: skill-finder migrate --agent claude --skills-root ./skills`.
 
 When `--skills-root` is the only source of the root, it also selects the default index `<PATH>/skill-finder.index.sqlite` for the closing build. `migrate` writes no root setting to configuration. After a successful run it prints the setting to persist (`skills.root = '<PATH>'`, or the `SKILL_ROOT` form), so later `search` and `build` commands select the same root. This is the only case in which `--skills-root` influences index selection; for `build` and `rebuild` it still does not.
 
@@ -149,32 +149,32 @@ Worked example (the paths are examples):
 ```text
 DRY RUN - nothing will be changed.
 Command: skill-finder migrate --agent claude,codex --dry-run
-Skills root: D:\skills    Index: D:\skills\skill-finder.index.sqlite
+Skills root: /workspace/skills    Index: /workspace/skills/skill-finder.index.sqlite
 
 Stage 1 of 7 - Selection (all skills; no --regex)
-  claude  C:\Users\ann\.claude\skills   14 candidates, 14 selected
-  codex   C:\Users\ann\.codex\skills     9 candidates,  9 selected
+  claude  /home/ann/.claude/skills   14 candidates, 14 selected
+  codex   /home/ann/.codex/skills     9 candidates,  9 selected
           home redirected by CODEX_HOME
 
 Stage 2 of 7 - Move to the global root (18 skills)
-  From C:\Users\ann\.claude\skills
-    To D:\skills
+  From /home/ann/.claude/skills
+    To /workspace/skills
       pdf-forms
       rust-review
       ... (10 more)
-  From C:\Users\ann\.codex\skills
-    To D:\skills
+  From /home/ann/.codex/skills
+    To /workspace/skills
       sql-tuning
       ... (3 more)
 
 Stage 3 of 7 - Move to agent scopes (1 skill)
   review: differs between claude and codex (SKILL.md, scripts/run.ps1)
-    C:\Users\ann\.claude\skills\review -> D:\skills\.claude\review
-    C:\Users\ann\.codex\skills\review  -> D:\skills\.codex\review
+    /home/ann/.claude/skills/review -> /workspace/skills/.claude/review
+    /home/ann/.codex/skills/review  -> /workspace/skills/.codex/review
 
 Stage 4 of 7 - Remove (2 skills)
   Identical copy kept in the global root:
-    From C:\Users\ann\.codex\skills
+    From /home/ann/.codex/skills
       notes
       timesheet
 
@@ -182,19 +182,19 @@ Stage 5 of 7 - Not moved (4 skills)
   conflict (the root holds a different skill of this name):
     deploy-helper
   link or junction (owned elsewhere):
-    From C:\Users\ann\.codex\skills
-      shared-lint -> D:\skills\shared-lint (already in the root)
+    From /home/ann/.codex/skills
+      shared-lint -> /workspace/skills/shared-lint (already in the root)
   plugin-managed:
     openai-docs  (plugin: openai; keep it registered in Codex)
   bootstrap:
     skill-finder
 
 Stage 6 of 7 - Other changes
-  Create scope folder D:\skills\.claude
-  Create scope folder D:\skills\.codex
-  Install bootstrap in C:\Users\ann\.claude\skills\skill-finder (new)
-  Install bootstrap in C:\Users\ann\.codex\skills\skill-finder
-    (replaces a different copy; backup in D:\...\backups\20261203-101500)
+  Create scope folder /workspace/skills/.claude
+  Create scope folder /workspace/skills/.codex
+  Install bootstrap in /home/ann/.claude/skills/skill-finder (new)
+  Install bootstrap in /home/ann/.codex/skills/skill-finder
+    (replaces a different copy; backup in /workspace/installation/backups/20261203-101500)
 
 Stage 7 of 7 - Index (incremental; no model download)
   Add 19 skills (global 18, .claude 1, .codex 1)   Update 0   Remove 0

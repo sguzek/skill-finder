@@ -488,7 +488,7 @@ fn no_established_root_is_exit_2_with_the_documented_message_and_touches_nothing
     assert_eq!(error.exit_code, 2);
     assert_eq!(
         error.message,
-        "No skills root is set. Run again with --skills-root PATH, for example: skill-finder migrate --agent claude --skills-root D:\\skills"
+        "No skills root is set. Run again with --skills-root PATH, for example: skill-finder migrate --agent claude --skills-root ./skills"
     );
     assert_eq!(before, snapshot(world.tmp.path()));
 }

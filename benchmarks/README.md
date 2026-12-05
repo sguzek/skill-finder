@@ -11,7 +11,7 @@ python -m pip install -r benchmarks/requirements.txt
 python -m unittest discover -s benchmarks -p 'test_*.py'
 
 python benchmarks/encoder_benchmark.py snapshot `
-  --index-dir 'D:/path/to/skills/.index/data' `
+  --index-dir './skills/.index/data' `
   --output temp/encoder-benchmark/corpus.json
 
 python benchmarks/encoder_benchmark.py run `
@@ -21,7 +21,7 @@ python benchmarks/encoder_benchmark.py run `
 
 The snapshot accepts a standalone schema-3 JSON file through `--index-dir`, including a copied file with any filename and no companion manifest. When given a directory, it prefers `index.json`; if that file is absent, it accepts the legacy schema-1/2 `skills.json` and `manifest.json` pair and verifies its checksum. An invalid selected file fails without falling back to legacy data. All formats must have a matching nonempty record count, unique paths, and prepared text; schema 3 also requires absolute forward-slash source paths. It copies exact indexed `embedding_text` rather than rereading potentially changed skill files. The frozen corpus retains the existing `manifest` metadata and `records` layout; its `source_index_sha256` fingerprints the complete schema-3 source file or legacy `skills.json` bytes. Existing snapshots and JSON reports are never overwritten. Use a new output filename for each run. Frozen skill text, downloaded models, and reports stay in ignored project `temp/encoder-benchmark/`; downloads contain public model artifacts, while skill text is encoded locally.
 
-To reuse the existing MiniLM cache without modifying it, add `--seed-minilm-cache 'D:/path/to/skills/.index/models/all-MiniLM-L6-v2'`. This copies the Hugging Face model repository into the experiment cache. Subsequent runs can use `--offline`. Otherwise FastEmbed may download missing models. Use `--models sentence-transformers/all-MiniLM-L6-v2` for a baseline-only run. The default suite uses three models, four CPU threads, and cutoff 10; `--threads` and `--k` override the latter settings.
+To reuse the existing MiniLM cache without modifying it, add `--seed-minilm-cache './skills/.index/models/all-MiniLM-L6-v2'`. This copies the Hugging Face model repository into the experiment cache. Subsequent runs can use `--offline`. Otherwise FastEmbed may download missing models. Use `--models sentence-transformers/all-MiniLM-L6-v2` for a baseline-only run. The default suite uses three models, four CPU threads, and cutoff 10; `--threads` and `--k` override the latter settings.
 
 Run the expanded suite with:
 

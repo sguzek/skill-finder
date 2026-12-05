@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const BACKTRACK_LIMIT: usize = 1_000_000;
-const NO_ROOT: &str = "No skills root is set. Run again with --skills-root PATH, for example: skill-finder migrate --agent claude --skills-root D:\\skills";
+const NO_ROOT: &str = "No skills root is set. Run again with --skills-root PATH, for example: skill-finder migrate --agent claude --skills-root ./skills";
 
 /// Name selection by `--regex` and `--exclude`.
 pub struct Selector {

@@ -16,16 +16,14 @@ Direct Cargo equivalent on every platform: change to `src/skill-finder` and run 
 
 The locked non-Windows dependencies enable ONNX Runtime archive acquisition during compilation. Their archive table includes Linux GNU x64/ARM64 and Apple Silicon; it has no Intel macOS archive. Intel macOS and other unsupported archive targets require a compatible locally built ONNX Runtime, selected with `ORT_LIB_PATH` before Cargo runs. This is a separate native dependency build, not a guarantee of support for every target. Native Linux/macOS application builds have not been executed in the Windows validation environment; the shell installers have fixture-based placement checks.
 
-`dist/windows-x86_64/skill-finder.exe` contains the verified Windows x64 GNU executable. The required `onnxruntime.dll` and `onnxruntime_providers_shared.dll` are separate runtime dependencies; they are not bundled in that executable or committed alongside it. Supply the matching runtime directory when installing this artifact. The project-local Windows wrapper copies these DLLs beside a build when they are present in `src/skill-finder/native/`.
+The Windows GNU build requires matching `onnxruntime.dll` and `onnxruntime_providers_shared.dll` files beside the executable. Supply `-RuntimeDirectory` when the matching DLLs are in a separate directory. The project-local Windows wrapper copies these DLLs beside a build when they are present in `src/skill-finder/native/`.
 
 ## Scripted placement
 
-After a Windows build with matching DLLs beside it:
+Run the Windows example from the repository root after building the executable and placing the matching DLLs beside it.
 
 ```powershell
-./install.ps1 -InstallRoot 'D:/tools/skill-finder' -SkillsRoot 'D:/skills'
-# Or place the checked-in executable using a separately available matching runtime:
-./install.ps1 -InstallRoot 'D:/tools/skill-finder' -SkillsRoot 'D:/skills' -ExecutablePath './dist/windows-x86_64/skill-finder.exe' -RuntimeDirectory 'D:/matching-onnx-runtime'
+./install.ps1 -InstallRoot (Join-Path $HOME 'tools/skill-finder') -SkillsRoot (Resolve-Path -LiteralPath './skills').Path
 ```
 
 After a native Linux/macOS build:
@@ -61,8 +59,8 @@ The release files are in `src\skill-finder\target\release`. For Windows GNU buil
 Choose a writable application directory and a readable library. The executable directory is the application/installation root. Copy the executable and runtime DLLs directly into it:
 
 ```powershell
-$installRoot = 'D:\path\to\skill-finder-install'
-$library = 'D:\path\to\skills-library'
+$installRoot = Join-Path $HOME 'tools/skill-finder'
+$env:SKILL_ROOT = (Resolve-Path -LiteralPath './skills').Path
 New-Item -ItemType Directory -Path $installRoot -Force | Out-Null
 Copy-Item '.\src\skill-finder\target\release\skill-finder.exe' $installRoot
 Copy-Item '.\src\skill-finder\target\release\onnxruntime.dll' $installRoot
@@ -70,19 +68,16 @@ Copy-Item '.\src\skill-finder\target\release\onnxruntime_providers_shared.dll' $
 $finder = Join-Path $installRoot 'skill-finder.exe'
 ```
 
-If an installation already exists, inspect and preserve its executable, configuration and index before copying files. The executable's directory contains `skill-finder.toml` and optional `skill-finder.local.toml`; the latter overrides matching settings in the main file. For a separate library and a writable index under the application root, create `skill-finder.toml` with:
+If an installation already exists, inspect and preserve its executable, configuration and index before copying files. The executable's directory contains `skill-finder.toml` and optional `skill-finder.local.toml`; the latter overrides matching settings in the main file. For a writable index under the application root, create `skill-finder.toml` with the following setting. Clear `SKILL_ROOT` before using this layout because that variable selects the library's default index. To keep a separate library in this layout, set `[skills].root` to its resolved absolute path.
 
 ```toml
-[skills]
-root = 'D:/path/to/skills-library'
-
 [index]
 path = 'index/skill-finder.index.sqlite'
 ```
 
 The relative `index.path` is resolved from the configuration file's directory. This layout puts the database at `<application root>/index/skill-finder.index.sqlite` and model files at `<executable directory>/models`. With no explicit index path, the default is `<skills root>/skill-finder.index.sqlite`.
 
-To select a library for one session instead, set `SKILL_ROOT` to its absolute path. Root selection uses an explicit `--config` root, `SKILL_ROOT`, adjacent main/local settings, then the executable directory. Index selection uses CLI `--index-path` first; without it, the first applicable explicit-config index/root, `SKILL_ROOT` default, adjacent index/root, or executable-directory default wins. A higher-priority root supplies its default index before a lower-priority index setting. `--config PATH` selects one required explicit file and does not load a local overlay beside it. Use `--index-path PATH` for an exact writable database file, especially when the library is read-only. Use only `--index-path` for this selector.
+To select a library for one session, resolve its path at runtime as in the PowerShell example. If the library moves, update any configured absolute paths and rebuild its index to refresh the stored skill locations. Root selection uses an explicit `--config` root, `SKILL_ROOT`, adjacent main/local settings, then the executable directory. Index selection uses CLI `--index-path` first; without it, the first applicable explicit-config index/root, `SKILL_ROOT` default, adjacent index/root, or executable-directory default wins. A higher-priority root supplies its default index before a lower-priority index setting. `--config PATH` selects one required explicit file and does not load a local overlay beside it. Use `--index-path PATH` for an exact writable database file, especially when the library is read-only. Use only `--index-path` for this selector.
 
 Do not put API credentials in TOML or command arguments. Configure the name of the credential environment variable, then put the key in that environment variable. See the [provider contract](skill-finder-specification/embedding-provider-contract.md).
 

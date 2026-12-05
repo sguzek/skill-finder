@@ -180,7 +180,7 @@ An unknown name in `migrate` is an argument error (exit code 2) that lists the c
 ## Windows notes
 
 - The profile is `%USERPROFILE%`; home folders are used as written. `%APPDATA%` and `%LOCALAPPDATA%` locations (Goose configuration, extra Crush folders, Reasonix) are not in the seed, because their skill paths are not vendor-confirmed. A user may add them to `[agents.home]` only if they lie under the profile.
-- Windsurf's machine-wide folder `C:\ProgramData\Windsurf\skills` and Codex's `/etc/codex/skills` are administrator folders and are never migrated.
+- Windsurf's machine-wide folder `%ProgramData%\Windsurf\skills` and Codex's `/etc/codex/skills` are administrator folders and are never migrated.
 - A junction counts as a link wherever a symbolic link is mentioned.
 
 ## Sources and confidence

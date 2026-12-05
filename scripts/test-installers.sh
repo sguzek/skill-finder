@@ -26,6 +26,7 @@ for FIXTURE_HOST in Linux Darwin; do
     test -f "$install/skill-finder.toml"
     test -f "$install/skills/skill-finder/SKILL.md"
     test "$(head -n 1 "$install/skills/skill-finder/SKILL.md")" = '---'
+    grep -Fx "Installed executable: $install/skill-finder" "$install/skills/skill-finder/SKILL.md" >/dev/null
     "$install/skill-finder" --help >/dev/null
     printf '\n# preserve this setting\n' >> "$install/skill-finder.toml"
     cp "$install/skill-finder.toml" "$fixture/config.before"

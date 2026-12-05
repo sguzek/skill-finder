@@ -127,7 +127,7 @@ The indexer rejects exclusion patterns that escape the skills root. Invalid sett
 - Given conflicting CLI, explicit-file, environment and adjacent-file destinations, all operations select the CLI `--index-path` file.
 - Without that option, `index.path` or `skills.root` supplied by `--config` wins over `SKILL_ROOT` and adjacent-file settings. A file supplying neither path nor root leaves index selection to the next applicable tier.
 - Without a relevant explicit-file setting, `SKILL_ROOT` wins even when adjacent configuration supplies an `index.path` or another root.
-- With no higher-tier selector, adjacent `index.path` overrides its root-derived default. With no root or path setting at all, a binary at `D:/skills/skill-finder.exe` selects `D:/skills/skill-finder.index.sqlite`; indexing and search select the same file.
+- With no higher-tier selector, adjacent `index.path` overrides its root-derived default. With no root or path setting at all, a binary at `{installation}/skill-finder.exe` selects `{installation}/skill-finder.index.sqlite`; indexing and search select the same file.
 - Changing the working directory changes resolution of relative CLI paths only; it does not change executable-derived defaults or paths relative to an already selected configuration file.
 - Both equals and separate-value option forms select identical settings, including when the finder consumes redirected JSON. An invalid explicit config or selected index produces an error without fallback or file creation by the finder.
 

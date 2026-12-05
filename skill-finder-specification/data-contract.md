@@ -1,6 +1,6 @@
 # Shared index data contract
 
-The indexer publishes a complete index file; the finder reads it without modifying it. File selection, schema version, atomic publication, and legacy compatibility are authoritative in the [index selection contract](index-selection-contract.md). Generated data and model files are excluded from source control. Published skill paths are full absolute paths to `SKILL.md` and use forward slashes on every platform, for example `D:/skills/rust-testing/SKILL.md`. Discovery and exclusion matching continue to use paths relative to `skills_root` internally.
+The indexer publishes a complete index file; the finder reads it without modifying it. File selection, schema version, atomic publication, and legacy compatibility are authoritative in the [index selection contract](index-selection-contract.md). Generated data and model files are excluded from source control. Published skill paths are full absolute paths to `SKILL.md` and use forward slashes on every platform, for example `/workspace/skills/rust-testing/SKILL.md`. Discovery and exclusion matching continue to use paths relative to `skills_root` internally.
 
 ## Published object
 
@@ -37,11 +37,11 @@ The following diagnostic export illustrates logical values for one skill; it is 
   },
   "built_at": "2026-11-12T12:00:00Z",
   "skill_count": 1,
-  "file_md5": {"D:/skills/review/SKILL.md": "d41d8cd98f00b204e9800998ecf8427e"},
+  "file_md5": {"/workspace/skills/review/SKILL.md": "d41d8cd98f00b204e9800998ecf8427e"},
   "skills": [{
     "name": "review",
     "description": "Review code",
-    "file": "D:/skills/review/SKILL.md",
+    "file": "/workspace/skills/review/SKILL.md",
     "embedding_text": "review code",
     "embedding": [0.6, 0.8],
     "nested": false,

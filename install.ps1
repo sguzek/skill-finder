@@ -94,9 +94,10 @@ max_results_default = 5
 } else { Write-Output "Preserved configuration: $config" }
 PreserveFile $skillFile 'bootstrap-SKILL.md'
 $text=Get-Content -LiteralPath $template -Raw -Encoding UTF8
-$text=$text.Replace('D:/path/to/skill-finder-install',($InstallRoot.Replace('\','/')).Replace("'","''")).Replace(' # Replace with the installation root.','')
+$installedExecutable = Join-Path $InstallRoot 'skill-finder.exe'
+$text = $text.Replace('# Skill Finder', "# Skill Finder`n`nInstalled executable: $installedExecutable")
 [IO.File]::WriteAllText($skillFile,$text,[Text.UTF8Encoding]::new($false))
-Write-Output "Installed executable: $(Join-Path $InstallRoot 'skill-finder.exe')"
+Write-Output "Installed executable: $installedExecutable"
 Write-Output "Bootstrap: $skillFile (register this directory with your agent)"
 if(Test-Path -LiteralPath $script:Backup) { Write-Output "Replaced files backed up at: $script:Backup" }
 Write-Output 'No index or model data was changed. Run the installed build --summary, stats, and search commands to finish setup.'

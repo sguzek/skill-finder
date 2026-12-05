@@ -107,7 +107,7 @@ Windows PowerShell:
 ./src/skill-finder/build.ps1 build --release --locked
 
 $finder = '.\src\skill-finder\target\release\skill-finder.exe'
-$env:SKILL_ROOT = 'D:\path\to\skills-library'
+$env:SKILL_ROOT = (Resolve-Path -LiteralPath './skills').Path
 & $finder build --discovery-depth 0 --summary
 & $finder search 'review Rust code for concurrency bugs' --top-n 3
 & $finder list '[AB]*' --root-only
@@ -120,14 +120,16 @@ Linux or macOS:
 sh src/skill-finder/build.sh build --release --locked
 
 finder='./src/skill-finder/target/release/skill-finder'
-export SKILL_ROOT='/path/to/skills-library'
+export SKILL_ROOT="$(pwd)/skills"
 "$finder" build --discovery-depth 0 --summary
 "$finder" search 'review Rust code for concurrency bugs' --top-n 3
 "$finder" list '[AB]*' --root-only
 "$finder" stats
 ```
 
-The first local build downloads the model files. Keep the installation's `models` folder beside the executable. The Windows distribution executable needs the runtime DLLs described in the installation guide. Native Linux/macOS builds have not yet been verified in this project's Windows validation environment; the installation guide records the current platform limitations.
+Run these examples from the repository root. If you move the indexed skills, set `SKILL_ROOT` to the new location and run `rebuild` to refresh the absolute paths stored in the index.
+
+The first local build downloads the model files. Keep the installation's `models` folder beside the executable. The Windows GNU build needs the runtime DLLs described in the installation guide. Native Linux/macOS builds have not yet been verified in this project's Windows validation environment; the installation guide records the current platform limitations.
 
 Register the [bootstrap skill](skills/skill-finder/SKILL.md) with the consuming agent and ensure it can run the executable and read the returned file paths. Review the shortlist before loading instructions; loading every result would recreate the context problem.
 
@@ -164,6 +166,28 @@ Successful responses contain `results`, whose entries include `name`, `descripti
 
 Without a command or options, query text selects search. With options, use an explicit command. Commands and long options accept unique prefixes: `b`, `r`, `se`, `l`, `st`, and `m` select the six commands; `s` is ambiguous. Use full names in scripts.
 
+For an exact name lookup, send the full registered name. Case and canonically equivalent Unicode spellings match. A literal match can rank ahead of a higher semantic score.
+
+```sh
+printf '%s\n' '{"query":"rust-testing","top_n":1}' | skill-finder search --all
+skill-finder list --regex '^[AB]'
+skill-finder list --root-only --regex '^(rust|python)-'
+```
+
+Search defaults to root skills while list defaults to both root and nested skills. Pass `--all` on the command line when sending JSON. Verbose list output includes the skill name, description, type, absolute file path, and agent. Listing is exhaustive for the selected scope and filters, including duplicate names at distinct files. An empty list is successful. A regex that exceeds the evaluation limit fails before printing rows.
+
+For PowerShell, replace the executable path with the installed location or use `skill-finder` on PATH:
+
+```powershell
+$finder = Join-Path $HOME 'tools/skill-finder/skill-finder.exe'
+& $finder search 'review Rust for thread safety' --top-n 3
+'{"query":"rust-testing","top_n":1}' | & $finder search --all
+'[{"query":"rust-testing","top_n":1},{"query":"review Rust code","top_n":3}]' | & $finder search
+'{"query":"code review","top_n":3}' | & $finder search --index-path './team.sqlite'
+```
+
+For JSON requests, put `top_n` and `debug` in the request. A batch supplies one merged `results` list. A failed batch entry fails the whole batch and identifies its one-based position.
+
 ## Configuration and project scope
 
 By default, the executable reads adjacent `skill-finder.toml` and optional `skill-finder.local.toml`; local values override matching main-file settings. `--config PATH` selects an explicit file without loading a local overlay beside that path. Keep credentials in environment variables.
@@ -188,6 +212,35 @@ Use configured exclusions or build-time `--exclude-path GLOB` to narrow an index
 - `--description TEXT` sets the index's scope note. Omission preserves an existing note; `--description=` clears it.
 
 A read-only library can use a separate writable index. Search returns the absolute skill paths recorded at indexing time; moving a library requires refreshing those records.
+
+## Maintain an index
+
+```sh
+skill-finder build --summary
+skill-finder rebuild --summary --description 'Approved engineering skills'
+skill-finder build --skills-root './team-skills' --index-path './team.sqlite' --discovery-depth 0 --exclude-path 'drafts/**'
+skill-finder stats --index-path './team.sqlite'
+skill-finder list --all --verbose --index-path './team.sqlite'
+```
+
+`build` incrementally updates an index. `rebuild` processes every discovered skill and preserves a usable prior database if publication fails. The default discovery depth is 1. Use 0 for unlimited depth and repeat `--exclude-path` for multiple globs. A new index defaults to `Global repository of all skills installed at <actual indexed source root>`. Changing only its description does not re-embed skills.
+
+`stats` shows the description, count, build time, warnings, and diagnostic location. Search with `--debug` also shows the index description. Search and list read the selected index without rewriting it. Search uses one index per invocation and does not acquire a missing model. Keep the model cache beside the executable. An implicit read can fall back to the previous `skill-index.sqlite` name when the new default is absent.
+
+If an index is missing or stale, use `stats` and the diagnostic log under `<index-file>.state/` to identify the issue. Correct any rejected configuration setting before retrying. For a full list of flags and examples, run `skill-finder --help` or `skill-finder <command> --help`.
+
+## Migrate agent skills
+
+Preview migration before applying it. Migration moves original agent folders into the shared library and installs the bootstrap in their place.
+
+```sh
+skill-finder migrate --agent claude,codex --skills-root './skills' --dry-run
+skill-finder migrate --agent codex --skills-root './skills' --dry-run-json-report
+```
+
+Omitting `--regex` gives an interactive checklist. The regex instead selects matching names, and `--exclude` inverts that selection. `--no-confirm` skips the final prompt. `--persist-plan [PATH]` saves the report and can be combined with a dry run. See the [migration contract](skill-finder-specification/migrate-contract.md) for report formats and examples.
+
+A skill shared identically across agents, or found in only one agent, becomes global. Different copies stay scoped to their respective agents. Use `--agent NAME` with `search`, `list`, or `stats` to include that agent's scope. In search and list, an agent's skill takes precedence over a global skill of the same name. Scoped search results carry an `agent` field.
 
 ## Potential weaknesses
 
