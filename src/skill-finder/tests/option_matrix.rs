@@ -184,7 +184,8 @@ fn every_no_cell_exits_with_two_an_actionable_message_and_no_side_effect() {
             if accepted || row.option == "--exclude" && *command == "build" {
                 continue;
             }
-            let output = Command::new(binary).env("SKILL_FINDER_LANG", "en")
+            let output = Command::new(binary)
+                .env("SKILL_FINDER_LANG", "en")
                 .args(arguments(command, &row))
                 .current_dir(directory.path())
                 .env_remove("SKILL_ROOT")

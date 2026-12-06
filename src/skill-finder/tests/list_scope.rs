@@ -72,7 +72,8 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str], input: &[u8]) -> Output {
-        let mut process = Command::new(&self.binary).env("SKILL_FINDER_LANG", "en")
+        let mut process = Command::new(&self.binary)
+            .env("SKILL_FINDER_LANG", "en")
             .args(args)
             .env_remove("SKILL_ROOT")
             .stdin(Stdio::piped())

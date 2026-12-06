@@ -14,10 +14,16 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let directory = TempDir::new().unwrap();
-        let binary = directory.path().join(format!("skill-finder{}", std::env::consts::EXE_SUFFIX));
+        let binary = directory
+            .path()
+            .join(format!("skill-finder{}", std::env::consts::EXE_SUFFIX));
         fs::copy(env!("CARGO_BIN_EXE_skill-finder"), &binary).unwrap();
         let missing_index = directory.path().join("missing.sqlite");
-        Self { _directory: directory, binary, missing_index }
+        Self {
+            _directory: directory,
+            binary,
+            missing_index,
+        }
     }
 
     /// Runs `list` against an index that does not exist; `language` is the

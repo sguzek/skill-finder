@@ -44,13 +44,17 @@ fn override_dir() -> Option<PathBuf> {
 }
 
 fn current() -> Arc<Localizer> {
-    let existing = CURRENT.read().unwrap_or_else(PoisonError::into_inner).clone();
+    let existing = CURRENT
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     existing.unwrap_or_else(default_localizer)
 }
 
 fn default_localizer() -> Arc<Localizer> {
     let mut slot = CURRENT.write().unwrap_or_else(PoisonError::into_inner);
-    slot.get_or_insert_with(|| Arc::new(Localizer::new("en", None))).clone()
+    slot.get_or_insert_with(|| Arc::new(Localizer::new("en", None)))
+        .clone()
 }
 
 /// `t!(id, name = value, ...)` renders a message with named arguments.

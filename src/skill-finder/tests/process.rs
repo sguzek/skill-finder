@@ -358,7 +358,10 @@ fn piped_stdin_wins_over_command_arguments() {
     let fixture = Fixture::new();
     let output = fixture.run("{}", &["search", "some command query", "--top-n", "100"]);
     assert!(output.status.success());
-    assert_eq!(json(&output)["error"], skill_finder::errors::missing_query());
+    assert_eq!(
+        json(&output)["error"],
+        skill_finder::errors::missing_query()
+    );
 }
 
 #[test]

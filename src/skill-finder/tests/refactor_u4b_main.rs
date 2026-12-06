@@ -1,7 +1,8 @@
 use std::process::{Command, Output, Stdio};
 
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_skill-finder")).env("SKILL_FINDER_LANG", "en")
+    Command::new(env!("CARGO_BIN_EXE_skill-finder"))
+        .env("SKILL_FINDER_LANG", "en")
         .args(args)
         .stdin(Stdio::null())
         .output()

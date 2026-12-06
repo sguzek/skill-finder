@@ -34,7 +34,11 @@ pub fn detect_with(
     os: Option<&str>,
     available: impl Fn(&str) -> bool,
 ) -> Detected {
-    if let Some(explicit) = [flag, env, config].into_iter().flatten().find(|v| usable(v)) {
+    if let Some(explicit) = [flag, env, config]
+        .into_iter()
+        .flatten()
+        .find(|v| usable(v))
+    {
         return explicit_choice(explicit, &available);
     }
     let code = os
@@ -42,15 +46,24 @@ pub fn detect_with(
         .map(base_code)
         .filter(|code| available(code))
         .unwrap_or_else(|| ENGLISH.to_string());
-    Detected { code, unsupported: None }
+    Detected {
+        code,
+        unsupported: None,
+    }
 }
 
 fn explicit_choice(value: &str, available: &impl Fn(&str) -> bool) -> Detected {
     let code = base_code(value);
     if available(&code) {
-        return Detected { code, unsupported: None };
+        return Detected {
+            code,
+            unsupported: None,
+        };
     }
-    Detected { code: ENGLISH.to_string(), unsupported: Some(value.to_string()) }
+    Detected {
+        code: ENGLISH.to_string(),
+        unsupported: Some(value.to_string()),
+    }
 }
 
 /// `auto`, `C`, `POSIX` and empty text mean "no preference".
@@ -75,7 +88,8 @@ fn system_locale() -> Option<String> {
     const LOCALE_NAME_MAX_LENGTH: usize = 85;
     let mut buffer = [0u16; LOCALE_NAME_MAX_LENGTH];
     // SAFETY: the buffer is writable and its length is passed in UTF-16 units.
-    let length = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), LOCALE_NAME_MAX_LENGTH as i32) };
+    let length =
+        unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), LOCALE_NAME_MAX_LENGTH as i32) };
     let length = usize::try_from(length).ok()?.checked_sub(1)?;
     String::from_utf16(buffer.get(..length)?).ok()
 }

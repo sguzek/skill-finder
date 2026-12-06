@@ -347,7 +347,10 @@ fn bare_and_search_forms_match_json_for_defaults_and_count_errors() {
 #[test]
 fn no_arguments_uses_canonical_command_query_error() {
     // Invoking the executable without arguments keeps the documented missing-query response.
-    assert_eq!(parse_command(&[], 5).unwrap_err(), errors::no_command_query());
+    assert_eq!(
+        parse_command(&[], 5).unwrap_err(),
+        errors::no_command_query()
+    );
 }
 
 #[test]

@@ -55,13 +55,26 @@ pub fn index_file(path: &Path) -> String {
 }
 /// Formats unsupported SQLite application schema.
 pub fn selected_database_schema(path: &Path, version: i64) -> String {
-    t!(msg::ERR_SELECTED_DATABASE_SCHEMA, path = path.display(), version = version)
+    t!(
+        msg::ERR_SELECTED_DATABASE_SCHEMA,
+        path = path.display(),
+        version = version
+    )
 }
 pub fn capability(path: &Path, capability: &str) -> String {
-    t!(msg::ERR_CAPABILITY, path = path.display(), capability = capability)
+    t!(
+        msg::ERR_CAPABILITY,
+        path = path.display(),
+        capability = capability
+    )
 }
 pub fn vector_version(path: &Path, required: &str, available: &str) -> String {
-    t!(msg::ERR_VECTOR_VERSION, path = path.display(), required = required, available = available)
+    t!(
+        msg::ERR_VECTOR_VERSION,
+        path = path.display(),
+        required = required,
+        available = available
+    )
 }
 pub fn recovery(path: &Path) -> String {
     t!(msg::ERR_RECOVERY, path = path.display())
@@ -95,7 +108,12 @@ pub fn rebuild_missing_source(name: &str, path: &str) -> String {
 
 /// Explains why a recorded source no longer meets skill validation.
 pub fn rebuild_invalid_source(name: &str, path: &str, reason: &str) -> String {
-    t!(msg::ERR_REBUILD_INVALID_SOURCE, name = name, path = path, reason = reason)
+    t!(
+        msg::ERR_REBUILD_INVALID_SOURCE,
+        name = name,
+        path = path,
+        reason = reason
+    )
 }
 
 /// Explains why a rebuild could not publish any skill.
@@ -130,8 +148,17 @@ mod tests {
     #[test]
     fn lock_messages_keep_their_english_text() {
         let p = Path::new(r"C:\x\a.sqlite");
-        assert_eq!(index_lock_busy(p), r"Another skill-finder build is already running on this index (lock file C:\x\a.sqlite). Nothing was changed. Wait for it to finish, then run again.");
-        assert_eq!(model_lock_busy(p), r"Another skill-finder build is downloading the model (lock file C:\x\a.sqlite). Nothing was changed. Wait for it to finish, then run again.");
-        assert_eq!(unsupported_lock(p), r"The file system at C:\x\a.sqlite does not support file locks, so skill-finder cannot build here. Use --index-path to select a folder on a local disk.");
+        assert_eq!(
+            index_lock_busy(p),
+            r"Another skill-finder build is already running on this index (lock file C:\x\a.sqlite). Nothing was changed. Wait for it to finish, then run again."
+        );
+        assert_eq!(
+            model_lock_busy(p),
+            r"Another skill-finder build is downloading the model (lock file C:\x\a.sqlite). Nothing was changed. Wait for it to finish, then run again."
+        );
+        assert_eq!(
+            unsupported_lock(p),
+            r"The file system at C:\x\a.sqlite does not support file locks, so skill-finder cannot build here. Use --index-path to select a folder on a local disk."
+        );
     }
 }

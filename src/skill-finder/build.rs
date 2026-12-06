@@ -31,8 +31,12 @@ fn language_of(file_name: &str) -> Option<&str> {
 
 fn catalogue_files() -> Vec<Catalogue> {
     let root = Path::new(&env::var("CARGO_MANIFEST_DIR").expect("manifest dir")).join(LOCALES);
-    let entries = fs::read_dir(&root).unwrap_or_else(|e| panic!("cannot read {}: {e}", root.display()));
-    let mut files: Vec<Catalogue> = entries.filter_map(Result::ok).filter_map(|e| catalogue(&e.path())).collect();
+    let entries =
+        fs::read_dir(&root).unwrap_or_else(|e| panic!("cannot read {}: {e}", root.display()));
+    let mut files: Vec<Catalogue> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| catalogue(&e.path()))
+        .collect();
     files.sort_by(|a, b| a.file_name.cmp(&b.file_name));
     files
 }
@@ -40,7 +44,11 @@ fn catalogue_files() -> Vec<Catalogue> {
 fn catalogue(path: &Path) -> Option<Catalogue> {
     let file_name = path.file_name()?.to_str()?.to_string();
     let language = language_of(&file_name)?.to_string();
-    Some(Catalogue { language, file_name, path: path.to_path_buf() })
+    Some(Catalogue {
+        language,
+        file_name,
+        path: path.to_path_buf(),
+    })
 }
 
 /// Returns the identifier when the line starts a message: `^[a-z][a-z0-9-]*\s*=`.
@@ -55,7 +63,8 @@ fn message_id(line: &str) -> Option<&str> {
 fn english_ids(files: &[Catalogue]) -> BTreeMap<String, String> {
     let mut ids = BTreeMap::new();
     for file in files.iter().filter(|f| f.language == "en") {
-        let text = fs::read_to_string(&file.path).unwrap_or_else(|e| panic!("cannot read {}: {e}", file.file_name));
+        let text = fs::read_to_string(&file.path)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", file.file_name));
         record_ids(&mut ids, &file.file_name, &text);
     }
     ids
@@ -82,7 +91,10 @@ fn catalogue_list(files: &[Catalogue]) -> String {
     let mut code = String::from("pub static CATALOGS: &[(&str, &str, &str)] = &[\n");
     for file in files {
         let path = file.path.to_string_lossy();
-        let line = format!("    ({:?}, {:?}, include_str!({path:?})),\n", file.language, file.file_name);
+        let line = format!(
+            "    ({:?}, {:?}, include_str!({path:?})),\n",
+            file.language, file.file_name
+        );
         code.push_str(&line);
     }
     code.push_str("];\n");

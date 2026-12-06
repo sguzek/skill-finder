@@ -27,7 +27,8 @@ fn run(world: &World, args: &[&str]) -> Output {
     };
     let bin = world.install.join(name);
     fs::copy(env!("CARGO_BIN_EXE_skill-finder"), &bin).unwrap();
-    Command::new(bin).env("SKILL_FINDER_LANG", "en")
+    Command::new(bin)
+        .env("SKILL_FINDER_LANG", "en")
         .args(["migrate", "--config"])
         .arg(config)
         .arg("--skills-root")

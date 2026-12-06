@@ -4,7 +4,12 @@ fn only_en_and_pl(code: &str) -> bool {
     matches!(code, "en" | "pl")
 }
 
-fn chosen(flag: Option<&str>, env: Option<&str>, config: Option<&str>, os: Option<&str>) -> Detected {
+fn chosen(
+    flag: Option<&str>,
+    env: Option<&str>,
+    config: Option<&str>,
+    os: Option<&str>,
+) -> Detected {
     detect_with(flag, env, config, os, only_en_and_pl)
 }
 
@@ -21,7 +26,10 @@ fn flag_beats_every_other_source() {
 
 #[test]
 fn environment_beats_config_and_os() {
-    assert_eq!(code(&chosen(None, Some("pl"), Some("en"), Some("en"))), "pl");
+    assert_eq!(
+        code(&chosen(None, Some("pl"), Some("en"), Some("en"))),
+        "pl"
+    );
 }
 
 #[test]
@@ -97,8 +105,14 @@ fn table(text: &str) -> toml::Value {
 #[test]
 fn config_language_is_read_from_the_output_table() {
     use skill_finder::config::output_language;
-    assert_eq!(output_language(&table("[output]\nlanguage = \"pl\"")), Ok(Some("pl".into())));
-    assert_eq!(output_language(&table("[output]\nmax_results_default = 3")), Ok(None));
+    assert_eq!(
+        output_language(&table("[output]\nlanguage = \"pl\"")),
+        Ok(Some("pl".into()))
+    );
+    assert_eq!(
+        output_language(&table("[output]\nmax_results_default = 3")),
+        Ok(None)
+    );
     assert_eq!(output_language(&table("")), Ok(None));
 }
 
@@ -106,5 +120,8 @@ fn config_language_is_read_from_the_output_table() {
 fn config_language_must_be_a_string() {
     use skill_finder::config::output_language;
     let error = output_language(&table("[output]\nlanguage = 3")).unwrap_err();
-    assert!(error.starts_with("output.language must be a string."), "{error}");
+    assert!(
+        error.starts_with("output.language must be a string."),
+        "{error}"
+    );
 }

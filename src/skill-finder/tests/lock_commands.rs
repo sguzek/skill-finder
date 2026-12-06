@@ -33,7 +33,8 @@ impl Run {
     }
 
     fn command(&self, operation: &str) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_skill-finder")).env("SKILL_FINDER_LANG", "en")
+        Command::new(env!("CARGO_BIN_EXE_skill-finder"))
+            .env("SKILL_FINDER_LANG", "en")
             .arg(operation)
             .arg("--config")
             .arg(&self.config)

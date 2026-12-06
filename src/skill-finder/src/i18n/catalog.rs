@@ -26,7 +26,10 @@ impl Localizer {
     /// `*.<lang>.ftl` replace or extend the embedded messages.
     pub fn new(lang: &str, override_dir: Option<&Path>) -> Self {
         let code = normalize(lang);
-        Self { primary: build_bundle(&code, override_dir), english: build_bundle(ENGLISH, override_dir) }
+        Self {
+            primary: build_bundle(&code, override_dir),
+            english: build_bundle(ENGLISH, override_dir),
+        }
     }
 
     /// Renders message `id`; falls back to English, then to `id` itself.
@@ -60,18 +63,26 @@ pub(super) fn has_language(code: &str, override_dir: Option<&Path>) -> bool {
 
 fn has_override_file(code: &str, dir: &Path) -> bool {
     let suffix = format!(".{code}.ftl");
-    let Ok(entries) = fs::read_dir(dir) else { return false };
-    entries.filter_map(Result::ok).any(|entry| entry.file_name().to_string_lossy().ends_with(&suffix))
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries
+        .filter_map(Result::ok)
+        .any(|entry| entry.file_name().to_string_lossy().ends_with(&suffix))
 }
 
 fn language_id(code: &str) -> LanguageIdentifier {
-    code.parse().unwrap_or_else(|_| ENGLISH.parse().expect("valid language"))
+    code.parse()
+        .unwrap_or_else(|_| ENGLISH.parse().expect("valid language"))
 }
 
 fn build_bundle(code: &str, override_dir: Option<&Path>) -> Bundle {
     let mut bundle = FluentBundle::new_concurrent(vec![language_id(code)]);
     bundle.set_use_isolating(false);
-    for (_, _, text) in embedded::CATALOGS.iter().filter(|(lang, _, _)| *lang == code) {
+    for (_, _, text) in embedded::CATALOGS
+        .iter()
+        .filter(|(lang, _, _)| *lang == code)
+    {
         add_source(&mut bundle, text);
     }
     if let Some(dir) = override_dir {
@@ -91,10 +102,14 @@ fn add_source(bundle: &mut Bundle, text: &str) {
 
 fn add_override_files(bundle: &mut Bundle, code: &str, dir: &Path) {
     let suffix = format!(".{code}.ftl");
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     let mut paths: Vec<_> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
     paths.sort();
-    let matching = paths.iter().filter(|p| p.to_string_lossy().ends_with(&suffix));
+    let matching = paths
+        .iter()
+        .filter(|p| p.to_string_lossy().ends_with(&suffix));
     for text in matching.filter_map(|p| fs::read_to_string(p).ok()) {
         add_source(bundle, &text);
     }
@@ -118,5 +133,9 @@ fn fluent_value(arg: &Arg) -> FluentValue<'_> {
 fn format_in(bundle: &Bundle, id: &str, args: &FluentArgs<'_>) -> Option<String> {
     let pattern = bundle.get_message(id)?.value()?;
     let mut errors = Vec::new();
-    Some(bundle.format_pattern(pattern, Some(args), &mut errors).into_owned())
+    Some(
+        bundle
+            .format_pattern(pattern, Some(args), &mut errors)
+            .into_owned(),
+    )
 }
