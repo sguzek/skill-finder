@@ -5,7 +5,11 @@ fn plural_messages_follow_the_original_wording() {
     let cases = [
         (msg::MIGRATE_SKILL_COUNT, "skill", "skills"),
         (msg::MIGRATE_REPORT_TEXT_MOVE_COUNT, "move", "moves"),
-        (msg::MIGRATE_REPORT_TEXT_REMOVAL_COUNT, "removal", "removals"),
+        (
+            msg::MIGRATE_REPORT_TEXT_REMOVAL_COUNT,
+            "removal",
+            "removals",
+        ),
     ];
     for (id, one, many) in cases {
         for count in [0usize, 1, 2, 5, 1234] {
