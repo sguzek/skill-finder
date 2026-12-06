@@ -1,5 +1,6 @@
 //! Locking and atomic publication of the selected SQLite index.
 
+use crate::i18n::{msg, t};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
@@ -84,22 +85,25 @@ fn lock_is_unsupported(error: &io::Error) -> bool {
 }
 
 fn path_error(path: &Path, error: io::Error) -> String {
-    format!(
-        "{}: {error}. Check that the path is accessible and writable and that disk space is available, then retry the command.",
-        path.display()
+    t!(
+        msg::INDEXING_PUBLICATION_PATH_ERROR,
+        path = path.display(),
+        error = error.to_string()
     )
 }
 
 fn replacement_error(file: &str, error: &io::Error) -> String {
     #[cfg(windows)]
     if is_file_sharing_error(error) {
-        return format!(
-            "Cannot replace {file} because another program has it open, probably skill-finder. Close that program, then run: skill-finder build. The previous index was kept."
-        );
+        return t!(msg::INDEXING_PUBLICATION_FILE_IN_USE, file = file);
     }
     #[cfg(not(windows))]
     let _ = file;
-    format!("Cannot replace {file}: {error}. The previous index was kept.")
+    t!(
+        msg::INDEXING_PUBLICATION_REPLACE_FAILED,
+        file = file,
+        error = error.to_string()
+    )
 }
 
 #[cfg(windows)]

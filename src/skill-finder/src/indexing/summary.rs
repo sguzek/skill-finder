@@ -1,4 +1,5 @@
 //! Current-run embedding measurements; never persisted in the published index.
+use crate::i18n::{msg, t};
 use std::time::Duration;
 
 /// Measurements for changed skills and reused records in one rebuild.
@@ -30,25 +31,32 @@ impl RebuildStats {
 
     /// Render the encoder and timings for this run.
     pub fn render(&self) -> String {
-        let dimension = self
-            .vector_length
-            .map_or_else(|| "n/a".into(), |value| value.to_string());
-        format!(
-            "Summary:\n  Model: {}\n  Vector length: {dimension}\n  Attempted skills: {}\n  Reused skills: {}\n  Indexing time per skill (batch-amortized, ms): {}\n",
-            crate::granite::MODEL,
-            self.attempted,
-            self.reused,
-            self.timing()
+        let dimension = self.vector_length.map_or_else(
+            || t!(msg::INDEXING_SUMMARY_NOT_AVAILABLE),
+            |value| value.to_string(),
+        );
+        t!(
+            msg::INDEXING_SUMMARY_BLOCK,
+            model = crate::granite::MODEL,
+            dimension = dimension,
+            attempted = self.attempted,
+            reused = self.reused,
+            timing = self.timing()
         )
     }
 
     fn timing(&self) -> String {
         match (self.minimum_ms, self.maximum_ms) {
-            (Some(minimum), Some(maximum)) => format!(
-                "min={minimum:.3}, max={maximum:.3}, average={:.3}",
-                self.elapsed.as_secs_f64() * 1000.0 / self.attempted as f64
+            (Some(minimum), Some(maximum)) => t!(
+                msg::INDEXING_SUMMARY_TIMING,
+                minimum = format!("{minimum:.3}"),
+                maximum = format!("{maximum:.3}"),
+                average = format!(
+                    "{:.3}",
+                    self.elapsed.as_secs_f64() * 1000.0 / self.attempted as f64
+                )
             ),
-            _ => "n/a (no skills embedded)".into(),
+            _ => t!(msg::INDEXING_SUMMARY_NO_SKILLS_EMBEDDED),
         }
     }
 }

@@ -7,6 +7,8 @@ use std::{
 
 use fastembed::TextEmbedding;
 
+use crate::i18n::{msg, t};
+
 use crate::{
     granite,
     indexing::{
@@ -95,42 +97,53 @@ fn clear_partial_cache(partial: &Path) -> Result<(), String> {
     match fs::remove_dir_all(partial) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!(
-            "The incomplete local model cache at {} could not be removed: {error}. Check access to the models directory beside the selected index.",
-            partial.display()
+        Err(error) => Err(t!(
+            msg::INDEXING_EMBED_PARTIAL_CACHE_FAILED,
+            path = partial.display(),
+            error = error.to_string()
         )),
     }
 }
 
 fn acquire_model(folder: &Path, partial: &Path) -> Result<TextEmbedding, String> {
     fs::create_dir_all(partial).map_err(|error| {
-        format!(
-            "The model download directory at {} could not be created: {error}. Check access to the models directory beside the selected index.",
-            partial.display()
+        t!(
+            msg::INDEXING_EMBED_DOWNLOAD_DIR_FAILED,
+            path = partial.display(),
+            error = error.to_string()
         )
     })?;
     println!(
-        "Download starting: {} ({})",
-        granite::MODEL,
-        granite::REPOSITORY
+        "{}",
+        t!(
+            msg::INDEXING_EMBED_DOWNLOAD_STARTING,
+            model = granite::MODEL,
+            repository = granite::REPOSITORY
+        )
     );
     granite::acquire(partial)?;
     let model = granite::load(partial)?;
     fs::rename(partial, folder).map_err(|error| {
-        format!(
-            "The model download could not be moved to {}: {error}. Check access to the models directory beside the selected index.",
-            folder.display()
+        t!(
+            msg::INDEXING_EMBED_DOWNLOAD_MOVE_FAILED,
+            path = folder.display(),
+            error = error.to_string()
         )
     })?;
     println!(
-        "Download completed: {}; cache: {}",
-        granite::MODEL,
-        folder.display()
+        "{}",
+        t!(
+            msg::INDEXING_EMBED_DOWNLOAD_COMPLETED,
+            model = granite::MODEL,
+            path = folder.display()
+        )
     );
     Ok(model)
 }
 
-const EMBEDDING_FAILURE: &str = "The local model could not embed the skill descriptions. Check the cached model files in the models directory beside the selected index.";
+fn embedding_failure() -> String {
+    t!(msg::INDEXING_EMBED_FAILURE)
+}
 
 struct LocalEmbedder(TextEmbedding);
 
@@ -139,7 +152,7 @@ impl Embedder for LocalEmbedder {
         granite::embed(&mut self.0, &[text])
             .ok()
             .and_then(|vectors| vectors.into_iter().next())
-            .ok_or_else(|| EMBEDDING_FAILURE.to_owned())
+            .ok_or_else(embedding_failure)
     }
 
     fn embed_batch(&mut self, texts: &[String]) -> Vec<Result<Vec<f32>, String>> {
@@ -148,10 +161,7 @@ impl Embedder for LocalEmbedder {
         }
         match granite::embed(&mut self.0, texts) {
             Ok(vectors) => vectors.into_iter().map(Ok).collect(),
-            Err(()) => texts
-                .iter()
-                .map(|_| Err(EMBEDDING_FAILURE.to_owned()))
-                .collect(),
+            Err(()) => texts.iter().map(|_| Err(embedding_failure())).collect(),
         }
     }
 }

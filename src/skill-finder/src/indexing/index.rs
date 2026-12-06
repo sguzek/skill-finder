@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::granite::{BATCH_SIZE, DIMENSIONS};
+use crate::i18n::{msg, t};
 use crate::indexing::config::Config;
 use crate::indexing::discovery::{
     DiscoveredSkill, Discovery, SkillCheck, describe_validation, discover, read_recorded_skill,
@@ -89,7 +90,7 @@ pub fn build_with_stats(
     *stats = RebuildStats::default();
     let result = run_build(config, embedder, stats);
     if let Err(error) = &result {
-        println!("Failed: {error}");
+        println!("{}", t!(msg::INDEXING_INDEX_FAILED, error = error.as_str()));
     }
     result
 }
@@ -121,7 +122,7 @@ fn finish_reembedding(
     };
     finish_build(logger, Ok(build))?;
     if let Some(scopes) = scopes {
-        println!("Scopes: {scopes}");
+        println!("{}", t!(msg::INDEXING_INDEX_SCOPES, scopes = scopes));
     }
     Ok(())
 }
@@ -156,7 +157,14 @@ fn reembed_locked(
     if refresh.pending.is_empty() {
         embedder.ensure_available()?;
     }
-    println!("Embedding: {0}/{0} skills", refresh.records.len());
+    println!(
+        "{}",
+        t!(
+            msg::INDEXING_INDEX_EMBEDDING_PROGRESS,
+            done = refresh.records.len(),
+            total = refresh.records.len()
+        )
+    );
     let scopes = rebuild_scopes(&refresh.records);
     let nested = refresh
         .records
@@ -274,10 +282,19 @@ fn rebuild_scopes(records: &[SkillRecord]) -> Option<String> {
     (counts.len() > 1).then(|| {
         counts
             .into_iter()
-            .map(|(agent, count)| format!("{} {count}", agent.unwrap_or("global")))
+            .map(|(agent, count)| scope_entry(agent, count))
             .collect::<Vec<_>>()
             .join(", ")
     })
+}
+
+fn scope_entry(agent: Option<&str>, count: usize) -> String {
+    let scope = agent.map_or_else(|| t!(msg::INDEXING_INDEX_SCOPE_GLOBAL), str::to_owned);
+    t!(
+        msg::INDEXING_INDEX_SCOPE_ENTRY,
+        scope = scope,
+        count = count
+    )
 }
 
 fn run_build(
@@ -318,8 +335,14 @@ fn finish_build(
     match result {
         Ok(build) => {
             println!(
-                "Done: {} indexed, {} broken, {} nested, {} duplicate",
-                build.manifest.skill_count, build.broken, build.nested, build.duplicate
+                "{}",
+                t!(
+                    msg::INDEXING_INDEX_DONE,
+                    indexed = build.manifest.skill_count,
+                    broken = build.broken,
+                    nested = build.nested,
+                    duplicate = build.duplicate
+                )
             );
             if let Some(warning) =
                 completion_warning(logger.write("INFO", None, "BUILD COMPLETE"), &logger.path())
@@ -339,9 +362,10 @@ fn finish_build(
 /// The warning shown when a build is published but its completion record cannot be written.
 fn completion_warning(outcome: Result<(), String>, log: &Path) -> Option<String> {
     outcome.err().map(|error| {
-        format!(
-            "Warning: the index was published, but completion diagnostics could not be written to {}: {error}. Close programs using the log, then check it again.",
-            log.display()
+        t!(
+            msg::INDEXING_INDEX_COMPLETION_WARNING,
+            path = log.display(),
+            error = error.as_str()
         )
     })
 }
@@ -373,9 +397,12 @@ fn build_locked(
         embedder.ensure_available()?;
     }
     println!(
-        "Embedding: {}/{} skills",
-        records.len(),
-        discovery.skills.len()
+        "{}",
+        t!(
+            msg::INDEXING_INDEX_EMBEDDING_PROGRESS,
+            done = records.len(),
+            total = discovery.skills.len()
+        )
     );
     let description = choose_description(config, old.as_ref().map(|(manifest, _)| manifest));
     let manifest = publish_snapshot(data, records, identity, description, &prior_ids, &reused)?;
@@ -428,12 +455,18 @@ fn discover_skills(config: &Config, logger: &Logger) -> Result<Discovery, String
         discovery.skills.len(),
         discovery.broken.len()
     ));
-    println!("Discovery: {} skills found", discovery.skills.len());
+    println!(
+        "{}",
+        t!(
+            msg::INDEXING_INDEX_DISCOVERY_FOUND,
+            count = discovery.skills.len()
+        )
+    );
     if discovery.skills.is_empty() {
-        return Err(format!(
-            "No valid skills were found under {}. Possible causes: the folder is empty, every SKILL.md is invalid, or exclude_paths hides them. Inspect the validation details in {}. The previous index was kept.",
-            config.skills.root.display(),
-            logger.path().display()
+        return Err(t!(
+            msg::INDEXING_INDEX_NO_VALID_SKILLS,
+            root = config.skills.root.display(),
+            log = logger.path().display()
         ));
     }
     Ok(discovery)
@@ -557,11 +590,13 @@ fn embedding_failure(
     }
     let (path, reason) = &failures[0];
     let reason = reason.trim_end_matches('.');
-    Ok(format!(
-        "{} of {} skills could not be embedded, so nothing was published and the previous index was kept. The first failure was {path}: {reason}. Read {} for every failure, then run: skill-finder build",
-        failures.len(),
-        total,
-        logger.path().display()
+    Ok(t!(
+        msg::INDEXING_INDEX_EMBEDDING_FAILURES,
+        failed = failures.len(),
+        total = total,
+        path = path.as_str(),
+        reason = reason,
+        log = logger.path().display()
     ))
 }
 
@@ -581,7 +616,12 @@ fn embed_pending(
         let responses = embedder.embed_batch(&texts);
         stats.record_batch(started.elapsed(), texts.len());
         if responses.len() != chunk.len() {
-            failures.extend(chunk.iter().map(|index| (records[*index].file.clone(), "The embedding batch returned the wrong number of vectors. Check the local model files and run skill-finder build.".into())));
+            failures.extend(chunk.iter().map(|index| {
+                (
+                    records[*index].file.clone(),
+                    t!(msg::INDEXING_INDEX_WRONG_VECTOR_COUNT),
+                )
+            }));
             continue;
         }
         for (index, response) in chunk.iter().zip(responses) {
@@ -608,7 +648,10 @@ fn validate_embedded(
         if record.embedding.len() != DIMENSIONS
             || record.embedding.iter().any(|value| !value.is_finite())
         {
-            failures.push((record.file.clone(), format!("The encoder must return {DIMENSIONS} finite values for each skill. Check the local model files.")));
+            failures.push((
+                record.file.clone(),
+                t!(msg::INDEXING_INDEX_BAD_VECTOR, dimensions = DIMENSIONS),
+            ));
         }
     }
     failures
@@ -664,7 +707,7 @@ fn snapshot_for_build(path: &Path, logger: &Logger) -> Result<Option<Snapshot>, 
             logger.write(
                 "WARN",
                 None,
-                &format!("{reason} Building the index from source skills."),
+                &t!(msg::INDEXING_INDEX_INVALID_SNAPSHOT, reason = reason),
             )?;
             Ok(None)
         }
