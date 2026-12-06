@@ -2,6 +2,7 @@
 
 use super::plan::*;
 use super::{MigrateEnv, MigrateError, classify, paths, plan_build, registry};
+use crate::i18n::{msg, t};
 use crate::settings::Resolved;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -180,7 +181,10 @@ impl<'a> State<'a> {
         self.tmp_owner.insert(tmp.clone(), index);
         if let Err(error) = copy_dir(Path::new(source), Path::new(tmp)) {
             let _ = remove_dir(Path::new(tmp));
-            self.fail(index, &format!("copy failed: {error}"));
+            self.fail(
+                index,
+                &t!(msg::MIGRATE_EXECUTE_COPY_FAILED, error = error.to_string()),
+            );
         }
     }
 
@@ -205,7 +209,7 @@ impl<'a> State<'a> {
             return;
         }
         discard_failed_copy(&self.tmp_owner, dest);
-        self.fail(index, "the digests do not match");
+        self.fail(index, &t!(msg::MIGRATE_EXECUTE_DIGEST_MISMATCH));
     }
 
     fn rename(&mut self, action: &FsAction) {
@@ -230,7 +234,13 @@ impl<'a> State<'a> {
         }
         if let Err(error) = fs::rename(source, dest) {
             let _ = remove_dir(Path::new(source));
-            self.fail(index, &format!("rename failed: {error}"));
+            self.fail(
+                index,
+                &t!(
+                    msg::MIGRATE_EXECUTE_RENAME_FAILED,
+                    error = error.to_string()
+                ),
+            );
         }
     }
 
@@ -247,7 +257,13 @@ impl<'a> State<'a> {
             Ok(()) => {
                 self.done.insert(index);
             }
-            Err(error) => self.fail(index, &format!("the source could not be removed: {error}")),
+            Err(error) => self.fail(
+                index,
+                &t!(
+                    msg::MIGRATE_EXECUTE_REMOVE_FAILED,
+                    error = error.to_string()
+                ),
+            ),
         }
     }
 
@@ -358,7 +374,7 @@ fn rebuild_before_moves(plan: &MigratePlan, resolved: &Resolved) -> Result<(), M
         Ok(0) => Ok(()),
         Ok(_) => Err(MigrateError::new(
             1,
-            "The index rebuild failed. Fix the rebuild error above and run migrate again.",
+            t!(msg::MIGRATE_EXECUTE_REBUILD_FAILED),
         )),
         Err(message) => Err(MigrateError::new(1, message)),
     }
@@ -374,9 +390,9 @@ fn check_bootstrap_source(plan: &MigratePlan, env: &dyn MigrateEnv) -> Result<()
     if needs_install && !source.is_dir() {
         return Err(MigrateError::new(
             1,
-            format!(
-                "The bootstrap source {} is missing. Reinstall skill-finder and run migrate again. Nothing was changed.",
-                paths::display(&source)
+            t!(
+                msg::MIGRATE_EXECUTE_BOOTSTRAP_MISSING,
+                path = paths::display(&source)
             ),
         ));
     }

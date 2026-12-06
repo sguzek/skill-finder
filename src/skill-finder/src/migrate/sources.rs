@@ -1,6 +1,7 @@
 //! Resolution and validation of directories selected with --skill-source.
 
 use super::{MigrateEnv, MigrateError, paths};
+use crate::i18n::{msg, t};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -30,18 +31,18 @@ fn resolve_one(value: &Path, env: &dyn MigrateEnv) -> Result<PathBuf, MigrateErr
     {
         return Err(MigrateError::new(
             2,
-            format!(
-                "The --skill-source path {} selects the skill-finder bootstrap. Select the containing skills directory.",
-                paths::display(&folder)
+            t!(
+                msg::MIGRATE_SOURCES_BOOTSTRAP,
+                path = paths::display(&folder)
             ),
         ));
     }
     if administrator_folder(&folder, env) {
         return Err(MigrateError::new(
             2,
-            format!(
-                "The --skill-source path {} selects an administrator skills folder. Supply an existing readable user skill directory.",
-                paths::display(&folder)
+            t!(
+                msg::MIGRATE_SOURCES_ADMINISTRATOR,
+                path = paths::display(&folder)
             ),
         ));
     }
@@ -52,10 +53,7 @@ fn resolve_one(value: &Path, env: &dyn MigrateEnv) -> Result<PathBuf, MigrateErr
 fn invalid_source(path: &Path) -> MigrateError {
     MigrateError::new(
         2,
-        format!(
-            "Cannot use --skill-source {}. Supply an existing readable skill directory.",
-            paths::display(path)
-        ),
+        t!(msg::MIGRATE_SOURCES_INVALID, path = paths::display(path)),
     )
 }
 
@@ -103,10 +101,10 @@ fn reject_overlap(folder: &Path, root: &Path, earlier: &[PathBuf]) -> Result<(),
     if let Some(other) = other {
         return Err(MigrateError::new(
             2,
-            format!(
-                "The --skill-source folder {} overlaps {}. Choose separate source and destination folders.",
-                paths::display(folder),
-                paths::display(other)
+            t!(
+                msg::MIGRATE_SOURCES_OVERLAP,
+                path = paths::display(folder),
+                other = paths::display(other)
             ),
         ));
     }

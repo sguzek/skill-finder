@@ -1,6 +1,7 @@
 //! Agent registry: default seed, configuration reading, redirects, discovery and resolution.
 
 use super::{MigrateEnv, MigrateError, classify, paths};
+use crate::i18n::{msg, t};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -146,9 +147,9 @@ pub fn configured(values: &toml::Value) -> Result<Vec<AgentSpec>, String> {
 
 /// One spec per entry of `[agents.home]`, in the order of the table.
 fn home_specs(home: &toml::Value) -> Result<Vec<AgentSpec>, String> {
-    let table = home.as_table().ok_or(
-        "agents.home must be a table. Correct that section in the selected configuration file.",
-    )?;
+    let table = home
+        .as_table()
+        .ok_or_else(|| t!(msg::MIGRATE_REGISTRY_HOME_NOT_TABLE))?;
     table
         .iter()
         .map(|(name, value)| home_spec(name, value))
@@ -158,11 +159,9 @@ fn home_specs(home: &toml::Value) -> Result<Vec<AgentSpec>, String> {
 /// The spec of one `[agents.home]` entry. The folder value is checked before the name.
 fn home_spec(name: &str, value: &toml::Value) -> Result<AgentSpec, String> {
     let text = value.as_str().filter(|text| valid_home(text));
-    let text = text.ok_or_else(|| format!("agents.home.{name} must be a relative folder without `..`. Correct that key in the selected configuration file."))?;
+    let text = text.ok_or_else(|| t!(msg::MIGRATE_REGISTRY_HOME_FOLDER, name = name))?;
     if !valid_name(name) {
-        return Err(format!(
-            "agents.home.{name} is not a valid agent name. Use lowercase letters, digits and hyphens."
-        ));
+        return Err(t!(msg::MIGRATE_REGISTRY_HOME_NAME, name = name));
     }
     Ok(AgentSpec {
         name: name.to_owned(),
@@ -174,8 +173,9 @@ fn home_spec(name: &str, value: &toml::Value) -> Result<AgentSpec, String> {
 fn redirect_without_home(agents: Option<&toml::Value>) -> Option<String> {
     let redirect = agents?.get("redirect")?.as_table()?;
     let key = redirect.keys().next()?;
-    Some(format!(
-        "agents.redirect.{key} has no matching key in agents.home. Add the agent to [agents.home]."
+    Some(t!(
+        msg::MIGRATE_REGISTRY_REDIRECT_NO_HOME,
+        name = key.as_str()
     ))
 }
 
@@ -183,16 +183,16 @@ fn apply_redirects(specs: &mut [AgentSpec], redirect: Option<&toml::Value>) -> R
     let Some(redirect) = redirect else {
         return Ok(());
     };
-    let table = redirect.as_table().ok_or(
-        "agents.redirect must be a table. Correct that section in the selected configuration file.",
-    )?;
+    let table = redirect
+        .as_table()
+        .ok_or_else(|| t!(msg::MIGRATE_REGISTRY_REDIRECT_NOT_TABLE))?;
     for (name, value) in table {
         let text = value.as_str().filter(|text| !text.is_empty());
-        let text = text.ok_or_else(|| {
-            format!("agents.redirect.{name} must be a nonempty text value. Correct that key.")
-        })?;
+        let text =
+            text.ok_or_else(|| t!(msg::MIGRATE_REGISTRY_REDIRECT_EMPTY, name = name.as_str()))?;
         let spec = specs.iter_mut().find(|spec| &spec.name == name);
-        let spec = spec.ok_or_else(|| format!("agents.redirect.{name} has no matching key in agents.home. Add the agent to [agents.home]."))?;
+        let spec =
+            spec.ok_or_else(|| t!(msg::MIGRATE_REGISTRY_REDIRECT_NO_HOME, name = name.as_str()))?;
         spec.redirect = Some(text.to_owned());
     }
     Ok(())
@@ -241,12 +241,8 @@ fn resolve_redirected(spec: &AgentSpec, variable: String, given: PathBuf) -> Age
 
 /// The user profile folder. Without it no default agent folder can be found.
 fn profile_dir(env: &dyn MigrateEnv) -> Result<PathBuf, MigrateError> {
-    env.profile_dir().ok_or_else(|| {
-        MigrateError::new(
-            1,
-            "Cannot determine the user profile folder. Set USERPROFILE (or HOME) and run again.",
-        )
-    })
+    env.profile_dir()
+        .ok_or_else(|| MigrateError::new(1, t!(msg::MIGRATE_REGISTRY_NO_PROFILE)))
 }
 
 fn finish(
@@ -498,24 +494,25 @@ fn discover_for(
         return Ok(found);
     };
     let found_names: Vec<String> = found.iter().map(|(name, _)| name.clone()).collect();
-    let mut message = format!(
-        "Unknown agent '{first}'. Configured agents: {}. Discovered in this run: {}.",
-        join_or_none(&configured),
-        join_or_none(&found_names)
-    );
+    let mut parts = vec![t!(
+        msg::MIGRATE_REGISTRY_UNKNOWN_AGENT,
+        first = first.as_str(),
+        configured = join_or_none(&configured),
+        found = join_or_none(&found_names)
+    )];
     if !ambiguous.is_empty() {
-        message.push_str(&format!(
-            " Found in two places and not used: {}.",
-            ambiguous.join(", ")
+        parts.push(t!(
+            msg::MIGRATE_REGISTRY_UNKNOWN_AGENT_AMBIGUOUS,
+            list = ambiguous.join(", ")
         ));
     }
-    message.push_str(" Add the agent to [agents.home] in the configuration to use it.");
-    Err(MigrateError::new(2, message))
+    parts.push(t!(msg::MIGRATE_REGISTRY_UNKNOWN_AGENT_HINT));
+    Err(MigrateError::new(2, parts.join(" ")))
 }
 
 fn join_or_none(names: &[String]) -> String {
     if names.is_empty() {
-        return "none".to_owned();
+        return t!(msg::MIGRATE_REGISTRY_NONE);
     }
     names.join(", ")
 }
@@ -554,14 +551,23 @@ fn read_existing_config(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("Cannot read {}: {error}", path.display())),
+        Err(error) => Err(t!(
+            msg::MIGRATE_REGISTRY_READ_FAILED,
+            path = path,
+            error = error.to_string()
+        )),
     }
 }
 
 /// True when the configuration text defines `[agents.home]`. A parse error names the file.
 fn config_has_agents_home(path: &Path, text: &str) -> Result<bool, String> {
-    let parsed = toml::from_str::<toml::Value>(text)
-        .map_err(|error| format!("Cannot parse {}: {}", path.display(), error.message()))?;
+    let parsed = toml::from_str::<toml::Value>(text).map_err(|error| {
+        t!(
+            msg::MIGRATE_REGISTRY_PARSE_FAILED,
+            path = path,
+            error = error.message()
+        )
+    })?;
     Ok(has_agents_home(&parsed))
 }
 
@@ -590,7 +596,11 @@ fn atomic_write(path: &Path, text: &str) -> Result<(), String> {
         .and_then(|()| fs::rename(&temporary, path));
     result.map_err(|error| {
         let _ = fs::remove_file(&temporary);
-        format!("Cannot write {}: {error}", path.display())
+        t!(
+            msg::MIGRATE_REGISTRY_WRITE_FAILED,
+            path = path,
+            error = error.to_string()
+        )
     })
 }
 

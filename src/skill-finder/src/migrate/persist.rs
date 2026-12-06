@@ -1,6 +1,7 @@
 //! `--persist-plan`: where the plan file goes, its format, and writing it safely.
 
 use super::{MigrateError, MigratePlan, paths, render_text};
+use crate::i18n::{msg, t};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -35,9 +36,9 @@ impl From<PersistError> for MigrateError {
 fn missing_folder(folder: &Path) -> PersistError {
     PersistError {
         exit_code: 2,
-        message: format!(
-            "Output folder {} does not exist. Create it or choose another --persist-plan location.",
-            paths::display(folder)
+        message: t!(
+            msg::MIGRATE_PERSIST_MISSING_FOLDER,
+            path = paths::display(folder)
         ),
     }
 }
@@ -45,9 +46,9 @@ fn missing_folder(folder: &Path) -> PersistError {
 fn not_writeable(file: &Path) -> PersistError {
     PersistError {
         exit_code: 1,
-        message: format!(
-            "Output location {} is not writeable. Choose another location with --persist-plan PATH.",
-            paths::display(file)
+        message: t!(
+            msg::MIGRATE_PERSIST_NOT_WRITEABLE,
+            path = paths::display(file)
         ),
     }
 }
