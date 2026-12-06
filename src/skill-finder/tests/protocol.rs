@@ -157,7 +157,7 @@ fn rejects_missing_and_non_string_query() {
     // Missing queries use the catalogue message and invalid query types do not leak values.
     assert_eq!(
         parse_json(r#"{"top_n":2}"#, 5).unwrap_err(),
-        errors::MISSING_QUERY
+        errors::missing_query()
     );
     let error = parse_json(r#"{"query":["private query"]}"#, 5).unwrap_err();
     assert!(error.contains("query"));
@@ -169,11 +169,11 @@ fn rejects_empty_and_punctuation_only_queries_after_normalization() {
     // Formatting-only and punctuation-only requests cannot reach semantic search.
     assert_eq!(
         parse_json(r#"{"query":"  ** _  "}"#, 5).unwrap_err(),
-        errors::EMPTY_QUERY
+        errors::empty_query()
     );
     assert_eq!(
         parse_json(r#"{"query":"... --- !!!"}"#, 5).unwrap_err(),
-        errors::EMPTY_QUERY
+        errors::empty_query()
     );
 }
 
@@ -347,7 +347,7 @@ fn bare_and_search_forms_match_json_for_defaults_and_count_errors() {
 #[test]
 fn no_arguments_uses_canonical_command_query_error() {
     // Invoking the executable without arguments keeps the documented missing-query response.
-    assert_eq!(parse_command(&[], 5).unwrap_err(), errors::NO_COMMAND_QUERY);
+    assert_eq!(parse_command(&[], 5).unwrap_err(), errors::no_command_query());
 }
 
 #[test]
@@ -356,7 +356,7 @@ fn missing_search_query_uses_canonical_command_message() {
     let args = vec!["search".into()];
     assert_eq!(
         parse_command(&args, 5).unwrap_err(),
-        errors::NO_COMMAND_QUERY
+        errors::no_command_query()
     );
 }
 

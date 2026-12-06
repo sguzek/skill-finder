@@ -50,7 +50,7 @@ pub fn parse_json_batch(input: &str, default: usize) -> Result<RequestBatch, Str
         return Err(errors::invalid_top_level());
     };
     if entries.is_empty() {
-        return Err(errors::EMPTY_BATCH.to_owned());
+        return Err(errors::empty_batch());
     }
     let requests = entries
         .iter()
@@ -85,7 +85,7 @@ fn parse_object(
 /// Reads the required `query` field, which must be a string.
 fn required_query(fields: &serde_json::Map<String, Value>) -> Result<&str, String> {
     let Some(query) = fields.get("query") else {
-        return Err(errors::MISSING_QUERY.to_owned());
+        return Err(errors::missing_query());
     };
     let Some(query) = query.as_str() else {
         return Err("The \"query\" field must be a string. Send a text query, for example {\"query\": \"code review\"}.".to_owned());
@@ -111,14 +111,14 @@ pub fn parse_command(args: &[String], default: usize) -> Result<Request, String>
         .requests
         .into_iter()
         .next()
-        .ok_or_else(|| errors::NO_COMMAND_QUERY.to_owned())
+        .ok_or_else(errors::no_command_query)
 }
 
 /// Parses command arguments as one or more independent literal query strings.
 pub fn parse_command_batch(args: &[String], default: usize) -> Result<RequestBatch, String> {
     let (queries, top_n, debug) = parse_command_arguments(command_arguments(args), default)?;
     if queries.is_empty() {
-        return Err(errors::NO_COMMAND_QUERY.to_owned());
+        return Err(errors::no_command_query());
     }
     let batch = queries.len() > 1;
     let requests = queries
@@ -211,7 +211,7 @@ fn validate_query(query: &str) -> Result<(), String> {
     if normalized.chars().any(char::is_alphanumeric) {
         Ok(())
     } else {
-        Err(errors::EMPTY_QUERY.to_owned())
+        Err(errors::empty_query())
     }
 }
 
@@ -429,36 +429,36 @@ mod refactor_tests {
     #[test]
     fn search_word_alone_reports_missing_command_query() {
         let error = parse_command_batch(&words(&["search"]), 10).unwrap_err();
-        assert_eq!(error, errors::NO_COMMAND_QUERY);
+        assert_eq!(error, errors::no_command_query());
     }
 
     #[test]
     fn no_command_words_report_missing_command_query() {
         let error = parse_command_batch(&[], 10).unwrap_err();
-        assert_eq!(error, errors::NO_COMMAND_QUERY);
+        assert_eq!(error, errors::no_command_query());
     }
 
     #[test]
     fn invalid_single_command_query_has_no_batch_prefix() {
         let error = parse_command_batch(&words(&["!!!"]), 10).unwrap_err();
-        assert_eq!(error, errors::EMPTY_QUERY);
+        assert_eq!(error, errors::empty_query());
     }
 
     #[test]
     fn invalid_second_command_query_is_named_as_batch_entry_two() {
         let error = parse_command_batch(&words(&["code", "!!!"]), 10).unwrap_err();
-        assert_eq!(error, format!("Batch entry 2: {}", errors::EMPTY_QUERY));
+        assert_eq!(error, format!("Batch entry 2: {}", errors::empty_query()));
     }
 
     #[test]
     fn first_invalid_command_query_is_reported_before_later_ones() {
         let error = parse_command_batch(&words(&["!!!", "$$$"]), 10).unwrap_err();
-        assert_eq!(error, format!("Batch entry 1: {}", errors::EMPTY_QUERY));
+        assert_eq!(error, format!("Batch entry 1: {}", errors::empty_query()));
     }
 
     #[test]
     fn json_request_without_query_reports_missing_query() {
-        assert_eq!(json_error(r#"{"top_n":3}"#), errors::MISSING_QUERY);
+        assert_eq!(json_error(r#"{"top_n":3}"#), errors::missing_query());
     }
 
     #[test]
@@ -488,14 +488,14 @@ mod refactor_tests {
 
     #[test]
     fn json_query_without_letters_or_digits_is_rejected() {
-        assert_eq!(json_error(r#"{"query":"!!!"}"#), errors::EMPTY_QUERY);
+        assert_eq!(json_error(r#"{"query":"!!!"}"#), errors::empty_query());
     }
 
     #[test]
     fn json_query_is_checked_before_the_tool_field() {
         assert_eq!(
             json_error(r#"{"query":"!!!","tool":"other"}"#),
-            errors::EMPTY_QUERY
+            errors::empty_query()
         );
     }
 
@@ -505,7 +505,7 @@ mod refactor_tests {
             serde_json::from_str::<serde_json::Map<String, Value>>(r#"{"query":"code"}"#).unwrap();
         assert_eq!(required_query(&fields), Ok("code"));
         let missing = serde_json::Map::new();
-        assert_eq!(required_query(&missing).unwrap_err(), errors::MISSING_QUERY);
+        assert_eq!(required_query(&missing).unwrap_err(), errors::missing_query());
     }
     #[test]
     fn helper_command_arguments_drops_only_the_leading_search_word() {
@@ -525,11 +525,11 @@ mod refactor_tests {
     fn helper_check_command_query_names_batch_entries_one_based() {
         assert_eq!(
             check_command_query("!!!", 1, true).unwrap_err(),
-            format!("Batch entry 2: {}", errors::EMPTY_QUERY)
+            format!("Batch entry 2: {}", errors::empty_query())
         );
         assert_eq!(
             check_command_query("!!!", 0, false).unwrap_err(),
-            errors::EMPTY_QUERY
+            errors::empty_query()
         );
     }
 

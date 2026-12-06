@@ -231,7 +231,7 @@ fn refresh_recorded(
         refresh.records.push(record);
     }
     if refresh.records.is_empty() {
-        return Err(crate::errors::NO_VALID_REBUILD_SKILLS.into());
+        return Err(crate::errors::no_valid_rebuild_skills());
     }
     Ok(refresh)
 }

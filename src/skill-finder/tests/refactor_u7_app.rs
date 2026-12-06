@@ -100,7 +100,7 @@ fn a_punctuation_only_command_search_pretty_prints_its_debug_error() {
         Config::load_selected(&binary_in(root.path()), root.path().to_str(), None).unwrap();
     let args = owned(&["search", "!!!", "--debug"]);
     let outcome = app::execute_at(&config, Input::Command(&args), None);
-    assert_error_format(outcome, 0, skill_finder::errors::EMPTY_QUERY, true);
+    assert_error_format(outcome, 0, &skill_finder::errors::empty_query(), true);
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn a_command_search_without_a_query_pretty_prints_its_debug_error() {
         Config::load_selected(&binary_in(root.path()), root.path().to_str(), None).unwrap();
     let args = owned(&["search", "--debug"]);
     let outcome = app::execute_at(&config, Input::Command(&args), None);
-    assert_error_format(outcome, 0, skill_finder::errors::NO_COMMAND_QUERY, true);
+    assert_error_format(outcome, 0, &skill_finder::errors::no_command_query(), true);
 }
 
 #[test]
@@ -125,7 +125,7 @@ fn invalid_searches_keep_errors_compact_when_debug_flag_is_not_applied() {
         Input::Json(r#"{"query":"!!!","debug":true}"#),
         None,
     );
-    assert_error_format(redirected, 0, skill_finder::errors::EMPTY_QUERY, false);
+    assert_error_format(redirected, 0, &skill_finder::errors::empty_query(), false);
     for args in [
         &["search", "alpha", "--debug", "--debug"][..],
         &["search", "alpha", "--top-n", "--debug"][..],

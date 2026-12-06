@@ -357,7 +357,7 @@ fn piped_stdin_wins_over_command_arguments() {
     let fixture = Fixture::new();
     let output = fixture.run("{}", &["search", "some command query", "--top-n", "100"]);
     assert!(output.status.success());
-    assert_eq!(json(&output)["error"], skill_finder::errors::MISSING_QUERY);
+    assert_eq!(json(&output)["error"], skill_finder::errors::missing_query());
 }
 
 #[test]
@@ -366,7 +366,7 @@ fn punctuation_only_query_fails_before_index_or_model_access() {
     let fixture = Fixture::new();
     let output = fixture.run(r#"{"query":"... !!!"}"#, &[]);
     assert!(output.status.success());
-    assert_eq!(json(&output)["error"], skill_finder::errors::EMPTY_QUERY);
+    assert_eq!(json(&output)["error"], skill_finder::errors::empty_query());
     assert!(!fixture.root.join("skill-finder.index.sqlite").exists());
 }
 
@@ -704,7 +704,7 @@ fn stdin_batch_reports_the_first_invalid_entry_before_loading_the_index() {
     assert!(output.status.success());
     assert_eq!(
         json(&output),
-        value!({"error":format!("Batch entry 2: {}", errors::EMPTY_QUERY)})
+        value!({"error":format!("Batch entry 2: {}", errors::empty_query())})
     );
 }
 
