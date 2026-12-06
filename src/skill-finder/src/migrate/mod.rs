@@ -13,6 +13,7 @@ pub mod registry;
 pub mod report_text;
 mod sources;
 
+use crate::i18n::{msg, t};
 use crate::settings::Resolved;
 use std::path::PathBuf;
 
@@ -51,7 +52,7 @@ pub struct MigrateRequest {
 
 pub(crate) fn validate_selectors(agents: &[String], sources: &[PathBuf]) -> Result<(), String> {
     if agents.is_empty() == sources.is_empty() {
-        return Err("Migrate needs either --agent NAME[,NAME...] or one or more --skill-source PATH options. Choose one source selection, for example: skill-finder migrate --agent claude --dry-run.".into());
+        return Err(t!(msg::MIGRATE_MOD_SELECTOR_REQUIRED));
     }
     Ok(())
 }

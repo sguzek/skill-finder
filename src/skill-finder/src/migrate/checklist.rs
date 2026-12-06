@@ -4,6 +4,7 @@ use super::classify::Status;
 use super::plan::SkillClass;
 use super::plan_build::Prepared;
 use super::{ChecklistRow, MigrateError};
+use crate::i18n::{msg, t};
 use std::collections::BTreeMap;
 
 /// One row per unique or identical group, one row per holder of a differing group.
@@ -35,20 +36,29 @@ fn group_rows(
             name,
             agents.clone(),
             SkillClass::Unique,
-            format!("only in {}", agents[0]),
+            t!(msg::MIGRATE_CHECKLIST_ONLY_IN, agent = agents[0].as_str()),
         )];
     }
     if holders.iter().all(|(_, d)| *d == holders[0].1) {
-        let label = format!("identical in {}", agents.join(", "));
+        let label = t!(
+            msg::MIGRATE_CHECKLIST_IDENTICAL_IN,
+            agents = agents.join(", ")
+        );
         return vec![row(name, agents, SkillClass::Identical, label)];
     }
     agents
         .iter()
         .map(|agent| {
             let label = if explicit {
-                format!("the copy in {agent} differs from the other sources")
+                t!(
+                    msg::MIGRATE_CHECKLIST_DIFFERS_EXPLICIT,
+                    agent = agent.as_str()
+                )
             } else {
-                format!("{agent}'s copy differs from the other agents")
+                t!(
+                    msg::MIGRATE_CHECKLIST_DIFFERS_AGENTS,
+                    agent = agent.as_str()
+                )
             };
             row(name, vec![agent.clone()], SkillClass::Differing, label)
         })

@@ -1,6 +1,7 @@
 //! Text reports: the seven-stage dry-run report and the grouped output of a real run.
 
 use super::plan::*;
+use crate::i18n::{msg, t};
 use std::collections::BTreeMap;
 
 const WIDTH: usize = 78;
@@ -45,6 +46,10 @@ impl Out {
     fn blank(&mut self) {
         self.text.push('\n');
     }
+
+    fn none(&mut self) {
+        self.line(2, &t!(msg::MIGRATE_REPORT_TEXT_NONE));
+    }
 }
 
 /// Position after which a line can break, within `room` characters.
@@ -52,10 +57,6 @@ fn break_at(chars: &[char], room: usize) -> Option<usize> {
     let limit = room.min(chars.len().saturating_sub(1));
     let is_break = |c: char| matches!(c, '\\' | '/' | ' ');
     (1..=limit).rev().find(|i| is_break(chars[*i - 1]))
-}
-
-fn plural(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 fn skill_folder<'a>(plan: &'a MigratePlan, skill: &'a SkillPlan) -> &'a str {
@@ -90,23 +91,53 @@ fn by_source<'a>(
 
 fn stage_title(out: &mut Out, number: usize, title: &str) {
     out.blank();
-    out.line(0, &format!("Stage {number} of 7 - {title}"));
+    out.line(
+        0,
+        &t!(
+            msg::MIGRATE_REPORT_TEXT_STAGE_HEADING,
+            number = number,
+            title = title
+        ),
+    );
 }
 
 fn selection_text(selection: &Selection) -> String {
     let pattern = selection.regex.clone().unwrap_or_default();
     match selection.mode {
-        SelectionMode::All => "all skills; no --regex".to_owned(),
-        SelectionMode::Regex => format!("names matching \"{pattern}\""),
-        SelectionMode::RegexExclude => format!("names not matching \"{pattern}\""),
+        SelectionMode::All => t!(msg::MIGRATE_REPORT_TEXT_SELECTION_ALL),
+        SelectionMode::Regex => t!(msg::MIGRATE_REPORT_TEXT_SELECTION_REGEX, pattern = pattern),
+        SelectionMode::RegexExclude => t!(
+            msg::MIGRATE_REPORT_TEXT_SELECTION_REGEX_EXCLUDE,
+            pattern = pattern
+        ),
     }
 }
 
+fn source_counts(candidates: usize, selected: usize, skipped: usize) -> String {
+    t!(
+        msg::MIGRATE_REPORT_TEXT_SOURCE_COUNTS,
+        candidates = candidates,
+        selected = selected,
+        skipped = skipped
+    )
+}
+
+fn skills_folder_line(out: &mut Out, folder: &str) {
+    out.line(
+        10,
+        &t!(msg::MIGRATE_REPORT_TEXT_SKILLS_FOLDER, folder = folder),
+    );
+}
+
 fn stage_selection(out: &mut Out, plan: &MigratePlan) {
+    let selection = selection_text(&plan.selection);
     stage_title(
         out,
         1,
-        &format!("Selection ({})", selection_text(&plan.selection)),
+        &t!(
+            msg::MIGRATE_REPORT_TEXT_SELECTION_TITLE,
+            selection = selection
+        ),
     );
     for agent in &plan.agents {
         agent_selection_lines(out, agent);
@@ -114,15 +145,12 @@ fn stage_selection(out: &mut Out, plan: &MigratePlan) {
     for source in &plan.sources {
         out.line(
             2,
-            &format!(
-                "{} candidates, {} selected, {} skipped",
-                source.candidates, source.selected, source.skipped
-            ),
+            &source_counts(source.candidates, source.selected, source.skipped),
         );
-        out.line(10, &format!("skills {}", source.skill_folder));
+        skills_folder_line(out, &source.skill_folder);
     }
     if plan.agents.is_empty() && plan.sources.is_empty() {
-        out.line(2, "none");
+        out.none();
     }
 }
 
@@ -133,22 +161,40 @@ fn agent_selection_lines(out: &mut Out, agent: &AgentPlan) {
     } else {
         skipped_note(agent)
     };
-    let counts = format!(
-        "{} candidates, {} selected, {} skipped",
-        agent.candidates, agent.selected, agent.skipped
+    let counts = source_counts(agent.candidates, agent.selected, agent.skipped);
+    out.line(
+        2,
+        &t!(
+            msg::MIGRATE_REPORT_TEXT_AGENT_LINE,
+            name = agent.name.as_str(),
+            counts = counts,
+            note = note
+        ),
     );
-    out.line(2, &format!("{}  {}{}", agent.name, counts, note));
-    out.line(10, &format!("skills {}", agent.skill_folder));
+    skills_folder_line(out, &agent.skill_folder);
     if let Some(variable) = &agent.redirect_variable {
-        out.line(10, &format!("home redirected by {variable}"));
+        out.line(
+            10,
+            &t!(
+                msg::MIGRATE_REPORT_TEXT_HOME_REDIRECTED,
+                variable = variable.as_str()
+            ),
+        );
     }
 }
 
 fn skipped_note(agent: &AgentPlan) -> String {
     match &agent.redirect_variable {
-        Some(variable) => format!("home folder redirected by {variable} and missing; skipped"),
-        None => "folder not usable; skipped (see warnings)".to_owned(),
+        Some(variable) => t!(
+            msg::MIGRATE_REPORT_TEXT_SKIPPED_REDIRECT_MISSING,
+            variable = variable.as_str()
+        ),
+        None => t!(msg::MIGRATE_REPORT_TEXT_SKIPPED_NOT_USABLE),
     }
+}
+
+fn from_line(out: &mut Out, indent: usize, folder: &str) {
+    out.line(indent, &t!(msg::MIGRATE_REPORT_TEXT_FROM, folder = folder));
 }
 
 fn stage_move_global(out: &mut Out, plan: &MigratePlan) {
@@ -157,17 +203,20 @@ fn stage_move_global(out: &mut Out, plan: &MigratePlan) {
     stage_title(
         out,
         2,
-        &format!(
-            "Move to the global root ({})",
-            plural(count, "skill", "skills")
-        ),
+        &t!(msg::MIGRATE_REPORT_TEXT_MOVE_GLOBAL_TITLE, count = count),
     );
     if groups.is_empty() {
-        return out.line(2, "none");
+        return out.none();
     }
     for (folder, skills) in groups {
-        out.line(2, &format!("From {folder}"));
-        out.line(4, &format!("To {}", plan.skills_root));
+        from_line(out, 2, &folder);
+        out.line(
+            4,
+            &t!(
+                msg::MIGRATE_REPORT_TEXT_TO,
+                root = plan.skills_root.as_str()
+            ),
+        );
         skills.iter().for_each(|s| out.line(6, &s.name));
     }
 }
@@ -177,13 +226,13 @@ fn stage_move_scope(out: &mut Out, plan: &MigratePlan) {
     stage_title(
         out,
         3,
-        &format!(
-            "Move to agent scopes ({})",
-            plural(names.len(), "skill", "skills")
+        &t!(
+            msg::MIGRATE_REPORT_TEXT_MOVE_SCOPE_TITLE,
+            count = names.len()
         ),
     );
     if names.is_empty() {
-        return out.line(2, "none");
+        return out.none();
     }
     for name in names {
         scope_group_lines(out, plan, name);
@@ -205,6 +254,19 @@ fn scope_skill_names(plan: &MigratePlan) -> Vec<&str> {
     names
 }
 
+/// The agent names joined into one phrase.
+fn joined_agents(agents: &[&str]) -> String {
+    let mut parts = agents.iter();
+    let first = parts.next().map(|a| (*a).to_owned()).unwrap_or_default();
+    parts.fold(first, |left, right| {
+        t!(
+            msg::MIGRATE_REPORT_TEXT_AGENTS_JOINED,
+            left = left,
+            right = *right
+        )
+    })
+}
+
 /// The heading for one skill that differs between agents, then one line per agent copy.
 fn scope_group_lines(out: &mut Out, plan: &MigratePlan, name: &str) {
     let copies: Vec<&SkillPlan> = plan
@@ -220,15 +282,20 @@ fn scope_group_lines(out: &mut Out, plan: &MigratePlan, name: &str) {
         .replace("differs: ", "");
     out.line(
         2,
-        &format!("{name}: differs between {} ({files})", agents.join(" and ")),
+        &t!(
+            msg::MIGRATE_REPORT_TEXT_SCOPE_DIFFERS,
+            name = name,
+            agents = joined_agents(&agents),
+            files = files
+        ),
     );
     for copy in copies {
         out.line(
             4,
-            &format!(
-                "{} -> {}",
-                copy.holder(),
-                copy.destination.clone().unwrap_or_default()
+            &t!(
+                msg::MIGRATE_REPORT_TEXT_COPY_DESTINATION,
+                holder = copy.holder(),
+                destination = copy.destination.clone().unwrap_or_default()
             ),
         );
     }
@@ -240,45 +307,65 @@ fn stage_remove(out: &mut Out, plan: &MigratePlan) {
     stage_title(
         out,
         4,
-        &format!("Remove ({})", plural(count, "skill", "skills")),
+        &t!(msg::MIGRATE_REPORT_TEXT_REMOVE_TITLE, count = count),
     );
     if groups.is_empty() {
-        return out.line(2, "none");
+        return out.none();
     }
     let text = if plan.sources.is_empty() {
-        "Identical copy kept in the root; the agent copy is removed after a verified match:"
+        t!(msg::MIGRATE_REPORT_TEXT_REMOVE_INTRO_AGENT)
     } else {
-        "Identical copy kept in the root; the source copy is removed after a verified match:"
+        t!(msg::MIGRATE_REPORT_TEXT_REMOVE_INTRO_SOURCE)
     };
-    out.line(2, text);
+    out.line(2, &text);
     for (folder, skills) in groups {
-        out.line(4, &format!("From {folder}"));
+        from_line(out, 4, &folder);
         skills.iter().for_each(|s| out.line(6, &s.name));
     }
 }
 
-fn not_moved_groups(explicit: bool) -> [(&'static str, &'static str, Disposition); 6] {
+fn not_moved_groups(explicit: bool) -> [(String, &'static str, Disposition); 6] {
     let conflict = if explicit {
-        "conflict (different copies of the same name)"
+        t!(msg::MIGRATE_REPORT_TEXT_GROUP_CONFLICT_EXPLICIT)
     } else {
-        "conflict (the root holds a different skill of this name; nothing is overwritten)"
+        t!(msg::MIGRATE_REPORT_TEXT_GROUP_CONFLICT_ROOT)
     };
     [
         (conflict, "conflict", Disposition::SkipConflict),
         (
-            "link or junction (the agent keeps advertising it until its owner removes the link)",
+            t!(msg::MIGRATE_REPORT_TEXT_GROUP_LINK),
             "link",
             Disposition::SkipLink,
         ),
         (
-            "plugin-managed (registration belongs to the agent and the plugin)",
+            t!(msg::MIGRATE_REPORT_TEXT_GROUP_PLUGIN),
             "plugin",
             Disposition::SkipPlugin,
         ),
-        ("invalid", "invalid", Disposition::SkipInvalid),
-        ("bootstrap", "bootstrap", Disposition::SkipBootstrap),
-        ("not selected", "unselected", Disposition::SkipUnselected),
+        (
+            t!(msg::MIGRATE_REPORT_TEXT_GROUP_INVALID),
+            "invalid",
+            Disposition::SkipInvalid,
+        ),
+        (
+            t!(msg::MIGRATE_REPORT_TEXT_GROUP_BOOTSTRAP),
+            "bootstrap",
+            Disposition::SkipBootstrap,
+        ),
+        (
+            t!(msg::MIGRATE_REPORT_TEXT_GROUP_UNSELECTED),
+            "unselected",
+            Disposition::SkipUnselected,
+        ),
     ]
+}
+
+fn skill_with_reason(skill: &SkillPlan, reason: &str) -> String {
+    t!(
+        msg::MIGRATE_REPORT_TEXT_SKILL_REASON,
+        name = skill.name.as_str(),
+        reason = reason
+    )
 }
 
 fn not_moved_line(skill: &SkillPlan) -> String {
@@ -286,11 +373,9 @@ fn not_moved_line(skill: &SkillPlan) -> String {
     match skill.disposition {
         Disposition::SkipLink => link_line(skill, &reason),
         Disposition::SkipPlugin => plugin_line(skill),
-        Disposition::SkipInvalid | Disposition::SkipUnselected => {
-            format!("{}  ({reason})", skill.name)
-        }
+        Disposition::SkipInvalid | Disposition::SkipUnselected => skill_with_reason(skill, &reason),
         Disposition::SkipBootstrap if skill.name != "skill-finder" => reason,
-        Disposition::SkipConflict if skill.agent.is_none() => format!("{}  ({reason})", skill.name),
+        Disposition::SkipConflict if skill.agent.is_none() => skill_with_reason(skill, &reason),
         _ => skill.name.clone(),
     }
 }
@@ -298,22 +383,37 @@ fn not_moved_line(skill: &SkillPlan) -> String {
 /// A link line: the owner the link points at, when it is known.
 fn link_line(skill: &SkillPlan, reason: &str) -> String {
     match &skill.owner {
-        Some(owner) => format!("{} -> {owner} ({reason})", skill.name),
-        None => format!("{} ({reason})", skill.name),
+        Some(owner) => t!(
+            msg::MIGRATE_REPORT_TEXT_LINK_OWNER,
+            name = skill.name.as_str(),
+            owner = owner.as_str(),
+            reason = reason
+        ),
+        None => t!(
+            msg::MIGRATE_REPORT_TEXT_LINK_PLAIN,
+            name = skill.name.as_str(),
+            reason = reason
+        ),
     }
 }
 
 /// A plugin line: the plugin name when known, and the agent that keeps it registered.
 fn plugin_line(skill: &SkillPlan) -> String {
-    let keeper = skill.agent.as_deref().unwrap_or("its owning application");
+    let keeper = skill
+        .agent
+        .clone()
+        .unwrap_or_else(|| t!(msg::MIGRATE_REPORT_TEXT_OWNING_APPLICATION));
     match &skill.owner {
-        Some(owner) => format!(
-            "{}  (plugin: {owner}; keep it registered in {})",
-            skill.name, keeper
+        Some(owner) => t!(
+            msg::MIGRATE_REPORT_TEXT_PLUGIN_OWNER,
+            name = skill.name.as_str(),
+            owner = owner.as_str(),
+            keeper = keeper
         ),
-        None => format!(
-            "{}  (plugin package; keep it registered in {})",
-            skill.name, keeper
+        None => t!(
+            msg::MIGRATE_REPORT_TEXT_PLUGIN_PACKAGE,
+            name = skill.name.as_str(),
+            keeper = keeper
         ),
     }
 }
@@ -323,26 +423,29 @@ fn stage_not_moved(out: &mut Out, plan: &MigratePlan) {
     stage_title(
         out,
         5,
-        &format!("Not moved ({})", plural(count, "skill", "skills")),
+        &t!(msg::MIGRATE_REPORT_TEXT_NOT_MOVED_TITLE, count = count),
     );
     if count == 0 {
-        return out.line(2, "none");
+        return out.none();
     }
     for (title, _, disposition) in not_moved_groups(!plan.sources.is_empty()) {
         let groups = by_source(plan, &[disposition]);
         if groups.is_empty() {
             continue;
         }
-        out.line(2, &format!("{title}:"));
+        out.line(
+            2,
+            &t!(msg::MIGRATE_REPORT_TEXT_GROUP_HEADING, title = title),
+        );
         for (folder, skills) in groups {
-            out.line(4, &format!("From {folder}"));
+            from_line(out, 4, &folder);
             skills.iter().for_each(|s| out.line(6, &not_moved_line(s)));
         }
     }
 }
 
 fn stage_other(out: &mut Out, plan: &MigratePlan) {
-    stage_title(out, 6, "Other changes");
+    stage_title(out, 6, &t!(msg::MIGRATE_REPORT_TEXT_OTHER_TITLE));
     let mut any = false;
     for action in &plan.fs_actions {
         if let Some(text) = other_text(plan, action) {
@@ -351,7 +454,7 @@ fn stage_other(out: &mut Out, plan: &MigratePlan) {
         }
     }
     if !any {
-        out.line(2, "none");
+        out.none();
     }
 }
 
@@ -360,7 +463,7 @@ fn other_text(plan: &MigratePlan, action: &FsAction) -> Option<String> {
     let source = action.source.clone().unwrap_or_default();
     match action.op {
         FsOp::CreateDir => Some(create_dir_text(plan, &dest)),
-        FsOp::SeedConfig => Some(format!("Write the default agent list to {dest}")),
+        FsOp::SeedConfig => Some(t!(msg::MIGRATE_REPORT_TEXT_SEED_CONFIG, destination = dest)),
         FsOp::InstallBootstrap => Some(install_text(plan, &dest)),
         FsOp::Remove => leftover_text(action, &source),
         _ => None,
@@ -370,16 +473,25 @@ fn other_text(plan: &MigratePlan, action: &FsAction) -> Option<String> {
 /// A created folder is a scope folder when an agent names it; otherwise it is the skills root.
 fn create_dir_text(plan: &MigratePlan, dest: &str) -> String {
     if plan.agents.iter().any(|a| a.scope_folder == dest) {
-        format!("Create scope folder {dest}")
+        t!(
+            msg::MIGRATE_REPORT_TEXT_CREATE_SCOPE_FOLDER,
+            destination = dest
+        )
     } else {
-        format!("Create skills root {dest}")
+        t!(
+            msg::MIGRATE_REPORT_TEXT_CREATE_SKILLS_ROOT,
+            destination = dest
+        )
     }
 }
 
 /// A removal without a digest of a `.migrating-` folder is a leftover from an earlier run.
 fn leftover_text(action: &FsAction, source: &str) -> Option<String> {
     if action.digest.is_none() && source.contains(".migrating-") {
-        Some(format!("Remove leftover temporary folder {source}"))
+        Some(t!(
+            msg::MIGRATE_REPORT_TEXT_REMOVE_LEFTOVER,
+            source = source
+        ))
     } else {
         None
     }
@@ -391,11 +503,12 @@ fn install_text(plan: &MigratePlan, dest: &str) -> String {
         .iter()
         .find(|a| a.op == FsOp::Backup && a.source.as_deref() == Some(dest));
     match backup {
-        Some(backup) => format!(
-            "Install bootstrap in {dest} (replaces a different copy; backup in {})",
-            backup.destination.clone().unwrap_or_default()
+        Some(backup) => t!(
+            msg::MIGRATE_REPORT_TEXT_INSTALL_REPLACES,
+            destination = dest,
+            backup = backup.destination.clone().unwrap_or_default()
         ),
-        None => format!("Install bootstrap in {dest} (new)"),
+        None => t!(msg::MIGRATE_REPORT_TEXT_INSTALL_NEW, destination = dest),
     }
 }
 
@@ -408,79 +521,130 @@ fn scope_counts(entries: &[IndexEntry]) -> String {
             .map_or_else(|| "global".to_owned(), |a| format!(".{a}"));
         *counts.entry(key).or_default() += 1;
     }
-    let parts: Vec<String> = counts.iter().map(|(k, v)| format!("{k} {v}")).collect();
+    let parts: Vec<String> = counts
+        .iter()
+        .map(|(k, v)| {
+            let scope = if k == "global" {
+                t!(msg::MIGRATE_REPORT_TEXT_SCOPE_GLOBAL)
+            } else {
+                k.clone()
+            };
+            t!(
+                msg::MIGRATE_REPORT_TEXT_SCOPE_COUNT,
+                scope = scope,
+                count = *v
+            )
+        })
+        .collect();
     if parts.is_empty() {
         String::new()
     } else {
-        format!(" ({})", parts.join(", "))
+        t!(
+            msg::MIGRATE_REPORT_TEXT_SCOPE_COUNTS,
+            parts = parts.join(", ")
+        )
     }
 }
 
 fn stage_index(out: &mut Out, plan: &MigratePlan) {
     let index = &plan.index;
-    stage_title(out, 7, &format!("Index ({})", index_mode(index)));
+    stage_title(
+        out,
+        7,
+        &t!(
+            msg::MIGRATE_REPORT_TEXT_INDEX_TITLE,
+            mode = index_mode(index)
+        ),
+    );
     if index.action == IndexAction::None {
-        out.line(2, "none");
+        out.none();
         index_status_line(out, index);
-        return out.line(2, &format!("Index path: {}", plan.index_path));
+        return index_path_line(out, plan);
     }
     out.line(2, &index_counts_line(index));
     index_status_line(out, index);
-    out.line(2, &format!("Index path: {}", plan.index_path));
-    let model = index.model.clone().unwrap_or_else(|| "unknown".to_owned());
-    out.line(2, &format!("Model: {model}"));
+    index_path_line(out, plan);
+    let model = index
+        .model
+        .clone()
+        .unwrap_or_else(|| t!(msg::MIGRATE_REPORT_TEXT_MODEL_UNKNOWN));
+    out.line(2, &t!(msg::MIGRATE_REPORT_TEXT_MODEL, model = model));
     index_entry_lines(out, index);
+}
+
+fn index_path_line(out: &mut Out, plan: &MigratePlan) {
+    out.line(
+        2,
+        &t!(
+            msg::MIGRATE_REPORT_TEXT_INDEX_PATH,
+            path = plan.index_path.as_str()
+        ),
+    );
 }
 
 fn index_status_line(out: &mut Out, index: &IndexPlan) {
     match index.availability() {
-        IndexAvailability::Missing => out.line(2, "Index missing: yes"),
-        IndexAvailability::Ready => out.line(2, "Index missing: no"),
+        IndexAvailability::Missing => out.line(2, &t!(msg::MIGRATE_REPORT_TEXT_INDEX_MISSING_YES)),
+        IndexAvailability::Ready => out.line(2, &t!(msg::MIGRATE_REPORT_TEXT_INDEX_MISSING_NO)),
         IndexAvailability::Unusable => {
             let reason = index.reason.as_deref().unwrap_or_default();
-            out.line(2, &format!(
-                "Index file exists but cannot be used: {reason} The build will create a new one from all skills."
-            ));
+            out.line(
+                2,
+                &t!(msg::MIGRATE_REPORT_TEXT_INDEX_UNUSABLE, reason = reason),
+            );
         }
     }
     if index.rebuild_first {
-        out.line(2, &format!(
-            "{DIFFERENT_ENCODER} A real run will ask to rebuild it first, or rebuild it at once with --force-rebuild."
-        ));
+        out.line(
+            2,
+            &t!(
+                msg::MIGRATE_REPORT_TEXT_INDEX_REBUILD_FIRST,
+                encoder = DIFFERENT_ENCODER
+            ),
+        );
     }
 }
 
 /// The mode shown in the stage heading.
-fn index_mode(index: &IndexPlan) -> &'static str {
+fn index_mode(index: &IndexPlan) -> String {
     if index.action == IndexAction::IncrementalBuild {
-        "incremental; no model download"
+        t!(msg::MIGRATE_REPORT_TEXT_INDEX_MODE_INCREMENTAL)
     } else {
-        "no build; nothing moves"
+        t!(msg::MIGRATE_REPORT_TEXT_INDEX_MODE_NONE)
     }
 }
 
 /// The add, update and remove counts, each with its split by agent scope.
 fn index_counts_line(index: &IndexPlan) -> String {
-    let add = format!("Add {}{}", index.add.len(), scope_counts(&index.add));
-    let update = format!(
-        "Update {}{}",
-        index.update.len(),
-        scope_counts(&index.update)
+    let add = t!(
+        msg::MIGRATE_REPORT_TEXT_INDEX_ADD_COUNT,
+        count = index.add.len(),
+        scopes = scope_counts(&index.add)
     );
-    let remove = format!(
-        "Remove {}{}",
-        index.remove.len(),
-        scope_counts(&index.remove)
+    let update = t!(
+        msg::MIGRATE_REPORT_TEXT_INDEX_UPDATE_COUNT,
+        count = index.update.len(),
+        scopes = scope_counts(&index.update)
     );
-    format!("{add}   {update}   {remove}")
+    let remove = t!(
+        msg::MIGRATE_REPORT_TEXT_INDEX_REMOVE_COUNT,
+        count = index.remove.len(),
+        scopes = scope_counts(&index.remove)
+    );
+    t!(
+        msg::MIGRATE_REPORT_TEXT_INDEX_COUNTS,
+        add = add,
+        update = update,
+        remove = remove
+    )
 }
 
 /// One indented line per planned index entry, labelled Add, Update or Remove.
 fn index_entry_lines(out: &mut Out, index: &IndexPlan) {
     for (label, entries) in [
-        ("Add", &index.add),
-        ("Update", &index.update),
-        ("Remove", &index.remove),
+        (msg::MIGRATE_REPORT_TEXT_INDEX_ADD_ENTRY, &index.add),
+        (msg::MIGRATE_REPORT_TEXT_INDEX_UPDATE_ENTRY, &index.update),
+        (msg::MIGRATE_REPORT_TEXT_INDEX_REMOVE_ENTRY, &index.remove),
     ] {
         entries.iter().for_each(|e| {
             let agent = e
@@ -488,7 +652,7 @@ fn index_entry_lines(out: &mut Out, index: &IndexPlan) {
                 .as_ref()
                 .map(|a| format!(" (.{a})"))
                 .unwrap_or_default();
-            out.line(4, &format!("{label} {}{agent}", e.name));
+            out.line(4, &t!(label, name = e.name.as_str(), agent = agent));
         });
     }
 }
@@ -498,27 +662,61 @@ fn summary(out: &mut Out, plan: &MigratePlan) {
     out.blank();
     out.line(
         0,
-        &format!(
-            "Summary: {} to global, {} to agent scopes, {}, {} not moved.",
-            plural(t.move_global, "move", "moves"),
-            t.move_scope,
-            plural(t.remove_duplicate, "removal", "removals"),
-            t.not_moved
+        &t!(
+            msg::MIGRATE_REPORT_TEXT_SUMMARY,
+            global = t!(msg::MIGRATE_REPORT_TEXT_MOVE_COUNT, count = t.move_global),
+            scope = t.move_scope,
+            removals = t!(
+                msg::MIGRATE_REPORT_TEXT_REMOVAL_COUNT,
+                count = t.remove_duplicate
+            ),
+            not_moved = t.not_moved
         ),
     );
     if plan.warnings.is_empty() {
-        out.line(0, "Warnings: none");
+        out.line(0, &t!(msg::MIGRATE_REPORT_TEXT_WARNINGS_NONE));
     } else {
-        out.line(0, &format!("Warnings: {}", plan.warnings.len()));
-        plan.warnings
-            .iter()
-            .for_each(|w| out.line(2, &format!("- {}", w.message)));
+        out.line(
+            0,
+            &t!(
+                msg::MIGRATE_REPORT_TEXT_WARNINGS_COUNT,
+                count = plan.warnings.len()
+            ),
+        );
+        plan.warnings.iter().for_each(|w| {
+            out.line(
+                2,
+                &t!(
+                    msg::MIGRATE_REPORT_TEXT_WARNING_ITEM,
+                    message = w.message.as_str()
+                ),
+            );
+        });
     }
     out.line(
         0,
-        &format!("Exit code a real run aims for: {}", plan.exit_code),
+        &t!(
+            msg::MIGRATE_REPORT_TEXT_EXIT_CODE_AIM,
+            code = i64::from(plan.exit_code)
+        ),
     );
-    out.line(0, &format!("Run for real: {}", plan.real_command));
+    out.line(
+        0,
+        &t!(
+            msg::MIGRATE_REPORT_TEXT_RUN_FOR_REAL,
+            command = plan.real_command.as_str()
+        ),
+    );
+}
+
+fn skills_root_line(out: &mut Out, plan: &MigratePlan) {
+    out.line(
+        0,
+        &t!(
+            msg::MIGRATE_REPORT_TEXT_SKILLS_ROOT,
+            root = plan.skills_root.as_str()
+        ),
+    );
 }
 
 /// The seven-stage dry-run report.
@@ -526,15 +724,27 @@ pub fn render_text(plan: &MigratePlan) -> String {
     let mut out = Out::new();
     out.line(
         0,
-        if plan.dry_run {
-            "DRY RUN - nothing will be changed."
+        &if plan.dry_run {
+            t!(msg::MIGRATE_REPORT_TEXT_HEADING_DRY_RUN)
         } else {
-            "PLAN - nothing has been changed yet."
+            t!(msg::MIGRATE_REPORT_TEXT_HEADING_PLAN)
         },
     );
-    out.line(0, &format!("Command: {}", plan.command));
-    out.line(0, &format!("Skills root: {}", plan.skills_root));
-    out.line(0, &format!("Index: {}", plan.index_path));
+    out.line(
+        0,
+        &t!(
+            msg::MIGRATE_REPORT_TEXT_COMMAND,
+            command = plan.command.as_str()
+        ),
+    );
+    skills_root_line(&mut out, plan);
+    out.line(
+        0,
+        &t!(
+            msg::MIGRATE_REPORT_TEXT_INDEX,
+            path = plan.index_path.as_str()
+        ),
+    );
     stage_selection(&mut out, plan);
     stage_move_global(&mut out, plan);
     stage_move_scope(&mut out, plan);
@@ -549,7 +759,7 @@ pub fn render_text(plan: &MigratePlan) -> String {
 /// Grouped output of a real run: one heading per source folder, one line per skill, totals.
 pub fn render_report(plan: &MigratePlan, report: &MigrateReport) -> String {
     let mut out = Out::new();
-    out.line(0, &format!("Skills root: {}", plan.skills_root));
+    skills_root_line(&mut out, plan);
     let mut folders: Vec<String> = Vec::new();
     for skill in &plan.skills {
         let folder = skill_folder(plan, skill).to_owned();
@@ -559,7 +769,7 @@ pub fn render_report(plan: &MigratePlan, report: &MigrateReport) -> String {
     }
     for folder in folders {
         out.blank();
-        out.line(0, &format!("From {folder}"));
+        from_line(&mut out, 0, &folder);
         for skill in plan
             .skills
             .iter()
@@ -573,13 +783,22 @@ pub fn render_report(plan: &MigratePlan, report: &MigrateReport) -> String {
     out.blank();
     out.line(
         0,
-        &format!(
-            "Totals: {} moved to global, {} to agent scopes, {} duplicates removed, {} not moved.",
-            t.move_global, t.move_scope, t.remove_duplicate, t.not_moved
+        &t!(
+            msg::MIGRATE_REPORT_TEXT_TOTALS,
+            global = t.move_global,
+            scope = t.move_scope,
+            removed = t.remove_duplicate,
+            not_moved = t.not_moved
         ),
     );
     persistence_hints(&mut out, plan);
-    out.line(0, &format!("Exit code: {}", report.exit_code));
+    out.line(
+        0,
+        &t!(
+            msg::MIGRATE_REPORT_TEXT_EXIT_CODE,
+            code = i64::from(report.exit_code)
+        ),
+    );
     out.text
 }
 
@@ -592,8 +811,16 @@ fn outcome_line(skill: &SkillPlan, report: &MigrateReport) -> String {
         {
             reason.clone()
         }
-        ("skipped", Some(reason)) => format!("{}: skipped ({reason})", skill.name),
-        _ => format!("{}: {outcome}", skill.name),
+        ("skipped", Some(reason)) => t!(
+            msg::MIGRATE_REPORT_TEXT_OUTCOME_SKIPPED,
+            name = skill.name.as_str(),
+            reason = reason.as_str()
+        ),
+        _ => t!(
+            msg::MIGRATE_REPORT_TEXT_OUTCOME,
+            name = skill.name.as_str(),
+            outcome = outcome
+        ),
     }
 }
 
@@ -609,13 +836,26 @@ fn notes(out: &mut Out, plan: &MigratePlan, report: &MigrateReport) {
     }
     out.blank();
     for (key, value) in extra {
-        out.line(0, &format!("{key}: {value}"));
+        out.line(
+            0,
+            &t!(
+                msg::MIGRATE_REPORT_TEXT_EXTRA_OUTCOME,
+                key = key.as_str(),
+                value = value.as_str()
+            ),
+        );
     }
 }
 
 fn persistence_hints(out: &mut Out, plan: &MigratePlan) {
     if plan.command.contains("--skills-root") {
-        out.line(0, &format!("To keep this root for search and build, set in the configuration: skills.root = '{}'", plan.skills_root));
+        out.line(
+            0,
+            &t!(
+                msg::MIGRATE_REPORT_TEXT_KEEP_ROOT,
+                root = plan.skills_root.as_str()
+            ),
+        );
     }
     for warning in plan
         .warnings

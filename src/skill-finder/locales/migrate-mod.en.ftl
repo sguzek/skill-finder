@@ -1,0 +1,1 @@
+migrate-mod-selector-required = Migrate needs either --agent NAME[,NAME...] or one or more --skill-source PATH options. Choose one source selection, for example: skill-finder migrate --agent claude --dry-run.
