@@ -1,0 +1,129 @@
+# Reviewed exceptions for tests/i18n_no_literals.rs.
+# Format: path relative to src/ | exact literal text (or a prefix ending in …) | reason
+# Entries match by file and literal text, not by line number.
+# == LEGITIMATE ==
+app.rs | --config | command-line option syntax
+database.rs | SELECT value FROM metadata WHERE key='description' | SQL
+database.rs | PRAGMA query_only=ON; BEGIN DEFERRED; | SQL
+database.rs | SELECT value FROM metadata WHERE key=?1 | SQL
+database.rs | SELECT vec_version() | SQL
+database.rs | sqlite-vec 0.1.9 | pinned extension version string compared with the loaded extension
+database.rs | SELECT sql FROM sqlite_master WHERE name='skill_vectors' | SQL
+database.rs | float[{dims}] | SQL
+database.rs | SELECT sql FROM sqlite_master WHERE name='skill_fts' | SQL
+database.rs | SQLite format 3\0 | SQLite file header magic bytes
+database.rs | SELECT key,value FROM metadata LIMIT 0 | SQL
+database.rs | SELECT key,mandatory,description FROM metadata_keys LIMIT 0 | SQL
+database.rs | SELECT skill_id,name,description,file,embedding_text,nested,… | SQL
+database.rs | SELECT skill_id,embedding FROM skill_vectors LIMIT 0 | SQL
+database.rs | SELECT rowid,description FROM skill_fts LIMIT 0 | SQL
+database.rs | SELECT sql FROM sqlite_master WHERE name=?1 | SQL
+database.rs | using vec0 | SQL fragment compared in code against the stored schema text
+database.rs | using fts5 | SQL fragment compared in code against the stored schema text
+database.rs | create table | SQL fragment compared in code against the stored schema text
+database.rs | SELECT k.key,k.mandatory,m.key IS NOT NULL,k.description FRO… | SQL
+database.rs | SELECT count(*) FROM metadata m LEFT JOIN metadata_keys k US… | SQL
+database.rs | SELECT value FROM metadata | SQL
+database.rs | PRAGMA quick_check | SQL
+database.rs | SELECT count(*) FROM skills s LEFT JOIN skill_vectors v USIN… | SQL
+database.rs | SELECT count(*) FROM skill_vectors v LEFT JOIN skills s USIN… | SQL
+database.rs | SELECT count(*) FROM skills s LEFT JOIN skill_fts f ON f.row… | SQL
+database.rs | SELECT count(*) FROM skill_fts f LEFT JOIN skills s ON s.ski… | SQL
+database.rs | SELECT s.skill_id,s.name,s.description,s.file,s.embedding_te… | SQL
+database.rs | SELECT embedding FROM skill_vectors WHERE skill_id=?1 | SQL
+database.rs | SELECT description FROM skill_fts WHERE rowid=?1 | SQL
+granite.rs | \\?\UNC\{unc} | Windows UNC path prefix
+help.rs | --config PATH | command-line option syntax
+help.rs | --lang CODE | command-line option syntax
+help.rs | --index-path PATH | command-line option syntax
+help.rs | --skills-root PATH | command-line option syntax
+help.rs | --description TEXT | command-line option syntax
+help.rs | --discovery-depth N | command-line option syntax
+help.rs | --exclude-path GLOB | command-line option syntax
+help.rs | --top-n N | command-line option syntax
+help.rs | --regex PATTERN | command-line option syntax
+help.rs | --agent NAME | command-line option syntax
+help.rs | --skill-source PATH | command-line option syntax
+help.rs |   {agent:<12}  ~/{home}/skills\n | layout of an agent path row: names and paths only, no prose
+indexing/config.rs | {}.state | file name of the state folder next to the index
+indexing/database.rs | Embedding identity used to build this snapshot | metadata description stored in the index file
+indexing/database.rs | Snapshot build time in RFC3339 UTC | metadata description stored in the index file
+indexing/database.rs | Number of skill records | metadata description stored in the index file
+indexing/database.rs | Required SQLite vector extension | metadata description stored in the index file
+indexing/database.rs | Pinned SQLite vector extension version | metadata description stored in the index file
+indexing/database.rs | Resolved dense retrieval and lexical profile | metadata description stored in the index file
+indexing/database.rs | PRAGMA journal_mode=DELETE | SQL
+indexing/database.rs | PRAGMA foreign_keys=ON;\n        CREATE TABLE metadata(key T… | SQL
+indexing/database.rs | CREATE VIRTUAL TABLE skill_vectors USING vec0(skill_id INTEG… | SQL
+indexing/database.rs | INSERT INTO skills(skill_id,name,description,file,embedding_… | SQL
+indexing/database.rs | INSERT INTO skill_vectors(skill_id,embedding) VALUES(?1,?2) | SQL
+indexing/database.rs | INSERT INTO skill_fts(rowid,description) VALUES(?1,?2) | SQL
+indexing/database.rs | INSERT INTO metadata_keys VALUES(?1,1,?2) | SQL
+indexing/database.rs | INSERT INTO metadata_keys VALUES('description',0,'Human desc… | SQL
+indexing/database.rs | INSERT INTO metadata VALUES(?1,?2) | SQL
+indexing/database.rs | INSERT INTO metadata VALUES('description',?1) | SQL
+indexing/database.rs | BEGIN DEFERRED | SQL
+indexing/database.rs | SELECT vec_version() | SQL
+indexing/database.rs | PRAGMA integrity_check | SQL
+indexing/database.rs | SELECT key,value FROM metadata | SQL
+indexing/database.rs | SELECT s.skill_id,s.name,s.description,s.file,s.embedding_te… | SQL
+indexing/database.rs | SELECT embedding FROM skill_vectors WHERE skill_id=?1 | SQL
+indexing/database.rs | SELECT count(*) FROM {table} | SQL
+indexing/database.rs | createvirtualtableskill_vectorsusingvec0(skill_idintegerprim… | SQL fragment compared in code against the stored schema text
+indexing/database.rs | SELECT sql FROM sqlite_master WHERE type='table' AND name=?1 | SQL
+indexing/database.rs | SELECT key,mandatory,description FROM metadata_keys | SQL
+indexing/database.rs | SELECT file,skill_id FROM skills | SQL
+indexing/discovery.rs | {prefix}/__discovery_probe__ | probe path for glob matching
+indexing/embed.rs | WARN | log severity word written to the log file
+indexing/embed.rs | ERROR | log severity word written to the log file
+indexing/index.rs | INFO | log severity word written to the log file
+indexing/index.rs | BUILD START | log marker parsed by BuildScan
+indexing/index.rs | WARN | log severity word written to the log file
+indexing/index.rs | acquired publication lock | debug-only diagnostic, not part of the user interface
+indexing/index.rs | BUILD COMPLETE | log marker parsed by BuildScan
+indexing/index.rs | ERROR | log severity word written to the log file
+indexing/index.rs | BUILD FAILED | log marker parsed by BuildScan
+indexing/index.rs | Global repository of all skills installed at {} | default description stored in the index file
+indexing/index.rs | discovery found {} valid and {} broken skills | debug-only diagnostic, not part of the user interface
+indexing/index.rs | validated {} vectors | debug-only diagnostic, not part of the user interface
+indexing/index.rs | published standalone SQLite database | debug-only diagnostic, not part of the user interface
+indexing/logging.rs | [INFO] BUILD START | log marker parsed by BuildScan
+indexing/logging.rs | [INFO] BUILD COMPLETE | log marker parsed by BuildScan
+indexing/logging.rs | [INFO] BUILD FAILED | log marker parsed by BuildScan
+listing.rs | global | agent value of the machine-readable TSV listing
+main.rs | %Y%m%d-%H%M%S | chrono time format for the run identifier
+maintenance.rs | starting build | debug-only diagnostic, not part of the user interface
+maintenance.rs | \r | escape notation that makes control characters visible in a description
+maintenance.rs | \n | escape notation that makes control characters visible in a description
+migrate/execute.rs | skill-finder.installing-{} | file or folder name
+migrate/mod.rs | {command} --dry-run-json-report | command-line text that the plan reports as a re-runnable command
+migrate/persist.rs | .skill-finder-probe-{}.tmp | file or folder name
+migrate/persist.rs | .{name}.{}.tmp | file or folder name
+migrate/plan_build.rs | {name}.migrating-{run_id} | file or folder name
+migrate/plan_build.rs | source-{} | file or folder name
+migrate/plan_build.rs | skill-finder migrate | command-line text that the plan reports as a re-runnable command
+migrate/plan_build.rs |  --agent {} | command-line text that the plan reports as a re-runnable command
+migrate/plan_build.rs |  --skill-source {} | command-line text that the plan reports as a re-runnable command
+migrate/plan_build.rs |  --regex {} | command-line text that the plan reports as a re-runnable command
+migrate/registry.rs | .{name}.tmp-{} | file or folder name
+protocol.rs | --top-n | command-line option syntax
+
+# == PENDING CONVERSION ==
+errors.rs | (none indexed) | shown to the user inside the unknown-agent error; needs a catalogue message
+migrate/classify.rs | not_a_file | machine code that indexing/discovery.rs maps to a catalogue text; should become an enum
+migrate/classify.rs | not_utf8 | machine code that indexing/discovery.rs maps to a catalogue text; should become an enum
+migrate/execute.rs | (create folder {dest}) | note key shown in the migrate report as an extra outcome line
+migrate/execute.rs | failed: {error} | note value shown in the migrate report; execute.rs tests failure with starts_with("failed")
+migrate/execute.rs | (configuration seed) | note key shown in the migrate report as an extra outcome line
+migrate/execute.rs | {} (reason) | note key shown in the migrate report as an extra outcome line
+migrate/execute.rs | (leftover {source}) | note key shown in the migrate report as an extra outcome line
+migrate/execute.rs | (bootstrap backup) | note key shown in the migrate report as an extra outcome line
+migrate/execute.rs | (bootstrap {dest}) | note key shown in the migrate report as an extra outcome line
+migrate/execute.rs | removed duplicate | outcome word shown in the migrate report and compared in execute.rs totals
+migrate/execute.rs | (closing build) | note key shown in the migrate report as an extra outcome line
+migrate/execute.rs | failed: exit code {code} | note value shown in the migrate report; execute.rs tests failure with starts_with("failed")
+migrate/execute.rs | failed: {message} | note value shown in the migrate report; execute.rs tests failure with starts_with("failed")
+migrate/plan.rs | No index exists at  | prefix matched with starts_with in IndexPlan::availability; the report shows the text
+migrate/plan.rs | No index exists and there are no skills to index. | value compared in IndexPlan::availability and shown in the migrate report
+migrate/plan.rs | The index was made by a different encoder. | value shown in the migrate report (report_text.rs uses it as an argument)
+migrate/plan_build.rs | differs: {} | reason text shown in the migrate report; report_text.rs strips the "differs: " prefix again
