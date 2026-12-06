@@ -99,8 +99,8 @@ fn override_file_adds_a_new_language() {
 #[test]
 fn language_missing_a_message_falls_back_to_english() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("errors.pl.ftl"), "other-id = Inny\n").unwrap();
-    let localizer = Localizer::new("pl", Some(dir.path()));
+    fs::write(dir.path().join("errors.xx.ftl"), "other-id = Inny\n").unwrap();
+    let localizer = Localizer::new("xx", Some(dir.path()));
     assert_eq!(
         localizer.render(msg::MIGRATE_SKILL_COUNT, &[("count", Arg::int(2))]),
         "2 skills"
