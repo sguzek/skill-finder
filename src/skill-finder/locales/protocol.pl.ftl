@@ -4,4 +4,4 @@ protocol-multiple-queries = Polecenie zawiera wiele argumentów zapytania. Użyj
 protocol-batch-entry-error = Element zbioru { $position }: { $error }
 protocol-debug-not-boolean = Pole "debug" musi być wartością logiczną. Ustaw true lub false albo pomiń pole.
 protocol-unknown-argument = Argument polecenia { $argument } nie jest obsługiwany. Uruchom: skill-finder search "code review" [--top-n N] albo wyślij żądanie JSON na standardowe wejście.
-protocol-duplicate-debug = Flagę --debug podano więcej niż raz. Użyj jej tylko raz, aby włączyć dane debugowania, albo pomiń ją, aby je wyłączyć.
+protocol-duplicate-debug = Flagę --debug podano więcej niż raz. Użyj jej tylko raz, aby włączyć komunikaty debugowania, albo pomiń ją, aby je wyłączyć.

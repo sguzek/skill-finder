@@ -1,7 +1,7 @@
 main-language-unsupported = Język "{ $language }" jest niedostępny, więc używany jest angielski.
 main-failed = Błąd: { $message }
 main-warning = Ostrzeżenie: { $message }
-main-internal-failure = Narzędzie zatrzymało się, ponieważ wewnętrzna zależność zawiodła. Sprawdź konfigurację i wybrany indeks, a następnie ponów polecenie.
+main-internal-failure = Narzędzie zatrzymało się, ponieważ wystąpił błąd wewnętrznej zależności. Sprawdź konfigurację i wybrany indeks, a następnie ponów polecenie.
 main-executable-unknown = Narzędzie nie może ustalić położenia swojego pliku wykonywalnego. Sprawdź dostęp do pliku wykonywalnego i ponów polecenie.
 main-current-folder-unreadable = Nie można odczytać bieżącego folderu. Uruchom polecenie z dostępnego folderu albo podaj pełną ścieżkę w --persist-plan.
 main-agents-not-saved = Ostrzeżenie: domyślna lista agentów nie została zapisana w konfiguracji. { $error }
@@ -11,7 +11,7 @@ main-plan-saved = Plan zapisano w { $path }
 main-checklist-terminal-failed = Lista wyboru nie mogła użyć terminala: { $error }. Użyj zamiast tego --regex lub --dry-run.
 main-confirm-terminal-needed = Polecenie migrate potrzebuje terminala, aby poprosić o potwierdzenie. Uruchom je w terminalu albo dodaj --no-confirm.
 main-answer-unreadable = Nie udało się odczytać odpowiedzi: { $error }.
-main-rebuild-question = Indeks zbudował inny koder, więc wszystkie umiejętności trzeba osadzić ponownie. Zbudować indeks ponownie najpierw? [T/n]
+main-rebuild-question = Indeks zbudował inny koder, więc wszystkie umiejętności trzeba osadzić ponownie. Czy najpierw zbudować indeks ponownie? [T/n]
 main-rebuild-needs-answer = Indeks zbudował inny koder, więc migrate potrzebuje Twojej odpowiedzi, aby najpierw zbudować go ponownie. Uruchom ponownie z --force-rebuild albo uruchom: skill-finder rebuild
 main-move-question-agents = Przenieść umiejętności: { $moves } i usunąć foldery: { $folders } z folderów agentów? [t/N]
 main-move-question-sources = Przenieść umiejętności: { $moves } i usunąć foldery: { $folders } z folderów źródłowych? [t/N]
