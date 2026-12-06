@@ -4,13 +4,13 @@ use super::classify::{self, Candidate, Status};
 use super::plan::*;
 use super::registry::{self, AgentFolder, AgentState};
 use super::{MigrateEnv, MigrateError, MigrateRequest, paths};
+use crate::i18n::{msg, t};
 use crate::settings::Resolved;
 use fancy_regex::RegexBuilder;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const BACKTRACK_LIMIT: usize = 1_000_000;
-const NO_ROOT: &str = "No skills root is set. Run again with --skills-root PATH, for example: skill-finder migrate --agent claude --skills-root ./skills";
 
 /// Name selection by `--regex` and `--exclude`.
 pub struct Selector {
@@ -25,7 +25,7 @@ impl Selector {
             if request.exclude {
                 return Err(MigrateError::new(
                     2,
-                    "--exclude is valid only with --regex. Add --regex PATTERN or remove --exclude.",
+                    t!(msg::MIGRATE_PLAN_BUILD_EXCLUDE_NEEDS_REGEX),
                 ));
             }
             return Ok(Self {
@@ -37,7 +37,7 @@ impl Selector {
             .case_insensitive(true)
             .backtrack_limit(BACKTRACK_LIMIT)
             .build()
-            .map_err(|_| MigrateError::new(2, "The --regex pattern is invalid. Supply a supported expression such as '^(rust|python)-'."))?;
+            .map_err(|_| MigrateError::new(2, t!(msg::MIGRATE_PLAN_BUILD_REGEX_INVALID)))?;
         Ok(Self {
             regex: Some(regex),
             exclude: request.exclude,
@@ -49,9 +49,9 @@ impl Selector {
         let Some(regex) = &self.regex else {
             return Ok(true);
         };
-        let matched = regex.is_match(name).map_err(|_| {
-            MigrateError::new(2, "The --regex pattern exceeded the supported matching limit. Simplify the expression and retry.")
-        })?;
+        let matched = regex
+            .is_match(name)
+            .map_err(|_| MigrateError::new(2, t!(msg::MIGRATE_PLAN_BUILD_REGEX_LIMIT)))?;
         Ok(matched != self.exclude)
     }
 
@@ -85,7 +85,7 @@ fn check_established(request: &MigrateRequest, resolved: &Resolved) -> Result<()
     let established =
         request.skills_root.is_some() || !resolved.inferred_root || resolved.index_path.exists();
     if !established {
-        return Err(MigrateError::new(2, NO_ROOT));
+        return Err(MigrateError::new(2, t!(msg::MIGRATE_PLAN_BUILD_NO_ROOT)));
     }
     Ok(())
 }
@@ -123,11 +123,11 @@ fn check_overlap(agents: &[AgentFolder], root: &Path) -> Result<(), MigrateError
         if paths::inside(folder, root) || paths::inside(root, folder) {
             return Err(MigrateError::new(
                 2,
-                format!(
-                    "The folder of agent {} ({}) overlaps the skills root {}. Source and destination must be separate folders. Choose another skills root.",
-                    agent.name,
-                    paths::display(folder),
-                    paths::display(root)
+                t!(
+                    msg::MIGRATE_PLAN_BUILD_AGENT_OVERLAP,
+                    agent = agent.name.as_str(),
+                    folder = paths::display(folder),
+                    root = paths::display(root)
                 ),
             ));
         }
@@ -240,7 +240,7 @@ fn skill_plan(c: &Candidate, named: bool) -> SkillPlan {
         }
         Status::Plugin { owner } => {
             plan.disposition = Disposition::SkipPlugin;
-            plan.reason = Some("plugin-managed".to_owned());
+            plan.reason = Some(t!(msg::MIGRATE_PLAN_BUILD_PLUGIN_MANAGED));
             plan.owner = owner.clone();
         }
         Status::Bootstrap => {
@@ -253,11 +253,9 @@ fn skill_plan(c: &Candidate, named: bool) -> SkillPlan {
 
 fn bootstrap_reason(name: &str) -> String {
     if name == "skill-finder" {
-        return "the skill-finder bootstrap".to_owned();
+        return t!(msg::MIGRATE_PLAN_BUILD_BOOTSTRAP_NAME);
     }
-    format!(
-        "{name} was not moved. Its name matches the skill-finder bootstrap folder, ignoring upper and lower case. To move it, rename the folder and run migrate again."
-    )
+    t!(msg::MIGRATE_PLAN_BUILD_BOOTSTRAP_CASE, name = name)
 }
 
 struct Group {
@@ -359,10 +357,10 @@ fn tick_member(ctx: &Ctx<'_>, member: usize, selected: bool, plans: &mut [SkillP
         plans[member].holder().to_owned(),
     );
     if !selected {
-        mark_unselected(plans, member, "name not selected by --regex");
+        mark_unselected(plans, member, &t!(msg::MIGRATE_PLAN_BUILD_NOT_SELECTED));
         false
     } else if ctx.request.unselected.contains(&pair) {
-        mark_unselected(plans, member, "not ticked");
+        mark_unselected(plans, member, &t!(msg::MIGRATE_PLAN_BUILD_NOT_TICKED));
         false
     } else {
         true
@@ -386,7 +384,7 @@ fn decide_differing(ctx: &Ctx<'_>, ticked: &[usize], plans: &mut [SkillPlan]) {
     for member in ticked {
         let plan = &mut plans[*member];
         plan.disposition = Disposition::SkipConflict;
-        plan.reason = Some("Selected source folders hold different copies of this skill. Select only one copy to move it.".into());
+        plan.reason = Some(t!(msg::MIGRATE_PLAN_BUILD_COPIES_DIFFER));
     }
 }
 
@@ -407,7 +405,7 @@ fn decide_group(ctx: &Ctx<'_>, group: &Group, plans: &mut [SkillPlan]) -> Result
 
 fn conflict(plan: &mut SkillPlan) {
     plan.disposition = Disposition::SkipConflict;
-    plan.reason = Some("the root holds a different skill of this name".to_owned());
+    plan.reason = Some(t!(msg::MIGRATE_PLAN_BUILD_ROOT_DIFFERS));
     plan.destination = None;
 }
 
@@ -421,7 +419,11 @@ fn decide_scopes(ctx: &Ctx<'_>, ticked: &[usize], plans: &mut [SkillPlan]) {
         let digest = plans[*member].digest.clone().unwrap_or_default();
         match dest_state(&dest, &digest) {
             Dest::Absent => set_move(&mut plans[*member], Disposition::MoveScope, &dest),
-            Dest::Same => set_duplicate(&mut plans[*member], &dest, "already in the agent scope"),
+            Dest::Same => set_duplicate(
+                &mut plans[*member],
+                &dest,
+                &t!(msg::MIGRATE_PLAN_BUILD_IN_SCOPE),
+            ),
             Dest::Different => conflict(&mut plans[*member]),
         }
     }
@@ -443,13 +445,13 @@ fn decide_global(ctx: &Ctx<'_>, ticked: &[usize], plans: &mut [SkillPlan]) {
     let digest = plans[ticked[0]].digest.clone().unwrap_or_default();
     match dest_state(&dest, &digest) {
         Dest::Different => ticked.iter().for_each(|m| conflict(&mut plans[*m])),
-        Dest::Same => ticked
-            .iter()
-            .for_each(|m| set_duplicate(&mut plans[*m], &dest, "already in the root")),
+        Dest::Same => ticked.iter().for_each(|m| {
+            set_duplicate(&mut plans[*m], &dest, &t!(msg::MIGRATE_PLAN_BUILD_IN_ROOT))
+        }),
         Dest::Absent => {
             set_move(&mut plans[ticked[0]], Disposition::MoveGlobal, &dest);
             let keeper = plans[ticked[0]].holder();
-            let reason = format!("identical copy kept from {keeper}");
+            let reason = t!(msg::MIGRATE_PLAN_BUILD_IDENTICAL_KEPT, keeper = keeper);
             ticked[1..]
                 .iter()
                 .for_each(|m| set_duplicate(&mut plans[*m], &dest, &reason));
@@ -738,7 +740,7 @@ fn index_plan(
     let mut index = preview(ctx, &planned, resolved).unwrap_or_else(|message| {
         warnings.push(Warning {
             code: "index_preview_failed".to_owned(),
-            message: format!("The index preview is not available: {message}"),
+            message: t!(msg::MIGRATE_PLAN_BUILD_PREVIEW_FAILED, message = message),
             skill: None,
             agent: None,
         });
@@ -891,37 +893,39 @@ fn found_message(agent: &AgentFolder, env: &dyn MigrateEnv) -> Option<(&'static 
 
 /// Text for an agent whose skill folder does not exist.
 fn missing_message(agent: &AgentFolder) -> String {
-    format!(
-        "Agent {}: the skill folder {} does not exist. Skipped.",
-        agent.name,
-        paths::display(&agent.skill_folder)
+    t!(
+        msg::MIGRATE_PLAN_BUILD_AGENT_MISSING,
+        agent = agent.name.as_str(),
+        folder = paths::display(&agent.skill_folder)
     )
 }
 
 /// Text for an agent whose home folder is redirected and missing.
 fn redirect_message(agent: &AgentFolder) -> String {
-    format!(
-        "Agent {}: home folder redirected by {} and missing ({}). Skipped; the default folder is not used.",
-        agent.name,
-        agent.redirect_variable.clone().unwrap_or_default(),
-        paths::display(&agent.home)
+    t!(
+        msg::MIGRATE_PLAN_BUILD_AGENT_REDIRECT,
+        agent = agent.name.as_str(),
+        variable = agent.redirect_variable.clone().unwrap_or_default(),
+        home = paths::display(&agent.home)
     )
 }
 
 /// Text for an agent whose skill folder cannot be read.
 fn unreadable_message(agent: &AgentFolder, why: &str) -> String {
-    format!(
-        "Agent {}: cannot read {}: {why}. Skipped.",
-        agent.name,
-        paths::display(&agent.skill_folder)
+    t!(
+        msg::MIGRATE_PLAN_BUILD_AGENT_UNREADABLE,
+        agent = agent.name.as_str(),
+        folder = paths::display(&agent.skill_folder),
+        why = why
     )
 }
 
 /// Text for an agent that shares its folder with an earlier agent.
 fn same_folder_message(agent: &AgentFolder, first: &str) -> String {
-    format!(
-        "Agent {} uses the same folder as {first}. The folder is processed once, under {first}.",
-        agent.name
+    t!(
+        msg::MIGRATE_PLAN_BUILD_AGENT_SAME_FOLDER,
+        agent = agent.name.as_str(),
+        first = first
     )
 }
 
@@ -952,9 +956,10 @@ fn discovered_message(agent: &AgentFolder, env: &dyn MigrateEnv) -> String {
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
         })
         .unwrap_or_else(|| paths::slashes(&agent.home));
-    format!(
-        "Agent {0} was found automatically. To keep it, add this line to [agents.home]: {0} = \"{1}\"",
-        agent.name, relative
+    t!(
+        msg::MIGRATE_PLAN_BUILD_AGENT_DISCOVERED,
+        agent = agent.name.as_str(),
+        relative = relative
     )
 }
 
@@ -1047,9 +1052,9 @@ fn leftover_warnings(actions: &[FsAction]) -> Vec<Warning> {
         })
         .map(|a| Warning {
             code: "leftover_temp".to_owned(),
-            message: format!(
-                "A leftover temporary folder from an interrupted run will be removed: {}",
-                a.source.clone().unwrap_or_default()
+            message: t!(
+                msg::MIGRATE_PLAN_BUILD_LEFTOVER_TEMP,
+                path = a.source.clone().unwrap_or_default()
             ),
             skill: None,
             agent: None,
@@ -1063,11 +1068,12 @@ fn conflict_warnings(plans: &[SkillPlan]) -> Vec<Warning> {
         .filter(|p| p.disposition == Disposition::SkipConflict)
         .map(|p| Warning {
             code: "conflict".to_owned(),
-            message: format!(
-                "{} in {} stays in place: {}.",
-                p.name,
-                p.holder(),
-                p.reason
+            message: t!(
+                msg::MIGRATE_PLAN_BUILD_CONFLICT_STAYS,
+                name = p.name.as_str(),
+                holder = p.holder(),
+                reason = p
+                    .reason
                     .as_deref()
                     .unwrap_or_default()
                     .trim_end_matches('.')
@@ -1111,7 +1117,10 @@ pub fn build(
     if missing_bootstrap {
         warnings.push(Warning {
             code: "bootstrap_source_missing".to_owned(),
-            message: format!("The bootstrap source {} is missing. A real run stops with exit code 1 before any change.", paths::display(&super::bootstrap_source(env))),
+            message: t!(
+                msg::MIGRATE_PLAN_BUILD_BOOTSTRAP_SOURCE_MISSING,
+                path = paths::display(&super::bootstrap_source(env))
+            ),
             skill: None,
             agent: None,
         });

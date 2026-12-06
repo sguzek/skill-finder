@@ -1,6 +1,7 @@
 //! Candidate discovery inside one agent skill folder, folder digests and skill validation.
 
 use super::paths;
+use crate::i18n::{msg, t};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -143,19 +144,11 @@ fn link_candidate(agent: &str, name: &str, path: &Path, root: &Path) -> Option<C
         return None;
     }
     let reason = match &target {
-        Some(target) if paths::inside(target, root) => "already in the root",
-        _ => "owned elsewhere",
+        Some(target) if paths::inside(target, root) => t!(msg::MIGRATE_CLASSIFY_LINK_IN_ROOT),
+        _ => t!(msg::MIGRATE_CLASSIFY_LINK_ELSEWHERE),
     };
     let owner = target.map(|t| paths::display(&t));
-    Some(candidate(
-        agent,
-        name,
-        path,
-        Status::Link {
-            reason: reason.to_owned(),
-            owner,
-        },
-    ))
+    Some(candidate(agent, name, path, Status::Link { reason, owner }))
 }
 
 fn read_folder(agent: &str, name: &str, path: &Path) -> Option<Candidate> {
@@ -167,7 +160,7 @@ fn read_folder(agent: &str, name: &str, path: &Path) -> Option<Candidate> {
     }
     if let Some(link) = link {
         let status = Status::Link {
-            reason: "contains a link".to_owned(),
+            reason: t!(msg::MIGRATE_CLASSIFY_LINK_INSIDE),
             owner: Some(paths::display(&link)),
         };
         return Some(candidate(agent, name, path, status));
