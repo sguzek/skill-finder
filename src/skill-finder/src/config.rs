@@ -1,11 +1,10 @@
 //! Finder configuration loading and validation.
 
+use crate::i18n::{msg, t};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 const DEFAULT_MAX_RESULTS: usize = 5;
-const MAX_RESULTS_MESSAGE: &str = "output.max_results_default must be an integer from 1 to 100. Set it to a value in that range in skill-finder.toml or skill-finder.local.toml.";
-const LANGUAGE_MESSAGE: &str = "output.language must be a string. Set it to \"auto\" or a language code such as \"en\" in skill-finder.toml or skill-finder.local.toml.";
 
 /// Effective finder configuration.
 #[derive(Clone, Debug)]
@@ -42,8 +41,9 @@ impl Config {
     pub fn from_settings(resolved: &crate::settings::Resolved) -> Result<Self, String> {
         let max_results_default = parse_consumed(&resolved.values)?;
         if !(1..=100).contains(&max_results_default) {
-            return Err(format!(
-                "output.max_results_default is {max_results_default}, but it must be an integer from 1 to 100. Set it to a value in that range in skill-finder.toml or skill-finder.local.toml."
+            return Err(t!(
+                msg::CONFIG_MAX_RESULTS_OUT_OF_RANGE,
+                value = max_results_default
             ));
         }
 
@@ -72,15 +72,20 @@ pub fn output_language(values: &toml::Value) -> Result<Option<String>, String> {
     let Some(root_table) = values.as_table() else {
         return Ok(None);
     };
-    let Some(value) = consumed_section(root_table, "output")?.and_then(|table| table.get("language")) else {
+    let Some(value) =
+        consumed_section(root_table, "output")?.and_then(|table| table.get("language"))
+    else {
         return Ok(None);
     };
-    value.as_str().map(|text| Some(text.to_string())).ok_or_else(|| LANGUAGE_MESSAGE.to_string())
+    value
+        .as_str()
+        .map(|text| Some(text.to_string()))
+        .ok_or_else(|| t!(msg::CONFIG_LANGUAGE_INVALID))
 }
 
 fn parse_consumed(value: &toml::Value) -> Result<usize, String> {
     let Some(root_table) = value.as_table() else {
-        return Err("The configuration root must be a TOML table. Correct skill-finder.toml or skill-finder.local.toml.".into());
+        return Err(t!(msg::CONFIG_ROOT_NOT_TABLE));
     };
     check_skills_table(root_table)?;
     read_max_results(root_table)
@@ -91,10 +96,7 @@ fn check_skills_table(root_table: &toml::map::Map<String, toml::Value>) -> Resul
     if let Some(section) = root_table.get("skills")
         && !section.is_table()
     {
-        return Err(
-            "skills must be a table. Correct that section in the selected configuration file."
-                .into(),
-        );
+        return Err(t!(msg::CONFIG_SKILLS_NOT_TABLE));
     }
     Ok(())
 }
@@ -113,8 +115,12 @@ fn max_results_value(value: &toml::Value) -> Result<usize, String> {
     let integer = value
         .as_integer()
         .filter(|number| *number >= 0)
-        .ok_or_else(|| MAX_RESULTS_MESSAGE.to_string())?;
-    usize::try_from(integer).map_err(|_| MAX_RESULTS_MESSAGE.to_string())
+        .ok_or_else(max_results_invalid)?;
+    usize::try_from(integer).map_err(|_| max_results_invalid())
+}
+
+fn max_results_invalid() -> String {
+    t!(msg::CONFIG_MAX_RESULTS_INVALID)
 }
 
 fn consumed_section<'a>(
@@ -124,7 +130,8 @@ fn consumed_section<'a>(
     let Some(value) = root.get(name) else {
         return Ok(None);
     };
-    value.as_table().map(Some).ok_or_else(|| {
-        format!("{} must be a table. Correct that section in skill-finder.toml or skill-finder.local.toml.", name)
-    })
+    value
+        .as_table()
+        .map(Some)
+        .ok_or_else(|| t!(msg::CONFIG_SECTION_NOT_TABLE, name = name))
 }

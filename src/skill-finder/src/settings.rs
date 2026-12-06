@@ -1,5 +1,6 @@
 //! Shared configuration source and application location resolution.
 
+use crate::i18n::{msg, t};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -76,18 +77,16 @@ pub fn load(
 
 /// Return the folder containing the executable, or fail when the path has no parent.
 fn configuration_folder(binary: &Path) -> Result<PathBuf, String> {
-    binary.parent().map(Path::to_path_buf).ok_or_else(|| {
-        "Cannot determine the configuration folder from the binary path. Check the executable path and run the utility again.".to_string()
-    })
+    binary
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| t!(msg::SETTINGS_FOLDER_UNKNOWN))
 }
 
 /// Reject SKILL_ROOT when it is set but empty.
 fn check_env_root(env_root: Option<&str>) -> Result<(), String> {
     if env_root == Some("") {
-        return Err(
-            "SKILL_ROOT is empty. Set it to an accessible skills folder or unset the variable."
-                .into(),
-        );
+        return Err(t!(msg::SETTINGS_SKILL_ROOT_EMPTY));
     }
     Ok(())
 }
@@ -306,34 +305,28 @@ fn section_table<'a>(
     setting: &str,
 ) -> Result<Option<&'a toml::map::Map<String, toml::Value>>, String> {
     let Some(root) = values.as_table() else {
-        return Err(
-            "The configuration root must be a TOML table. Correct the selected configuration file."
-                .into(),
-        );
+        return Err(t!(msg::SETTINGS_ROOT_NOT_TABLE));
     };
     let Some(section) = root.get(section) else {
         return Ok(None);
     };
-    section.as_table().map(Some).ok_or_else(|| {
-        format!(
-            "{setting} must be in a table. Correct that section in the selected configuration file."
-        )
-    })
+    section
+        .as_table()
+        .map(Some)
+        .ok_or_else(|| t!(msg::SETTINGS_SECTION_NOT_TABLE, setting = setting))
 }
 
 /// Return a setting value as text, or fail with the setting name.
 fn string_setting<'a>(value: &'a toml::Value, setting: &str) -> Result<&'a str, String> {
-    value.as_str().ok_or_else(|| {
-        format!(
-            "{setting} must be a string. Correct that setting in the selected configuration file."
-        )
-    })
+    value
+        .as_str()
+        .ok_or_else(|| t!(msg::SETTINGS_STRING_REQUIRED, setting = setting))
 }
 
 /// Reject a blank index path when the setting must name a file.
 fn check_nonempty(text: &str, nonempty: bool) -> Result<(), String> {
     if nonempty && text.trim().is_empty() {
-        return Err("index.path is empty. Set it to an index file path in the selected configuration file, or remove the setting to use the default.".into());
+        return Err(t!(msg::SETTINGS_INDEX_PATH_EMPTY));
     }
     Ok(())
 }
@@ -342,7 +335,9 @@ fn resolve_cli_path(path: &Path) -> Result<PathBuf, String> {
     if path.is_absolute() {
         return Ok(path.to_path_buf());
     }
-    std::env::current_dir().map(|cwd| cwd.join(path)).map_err(|_| "Cannot resolve a command-line path from the invocation directory. Check the current folder and run the utility again.".into())
+    std::env::current_dir()
+        .map(|cwd| cwd.join(path))
+        .map_err(|_| t!(msg::SETTINGS_CLI_PATH_UNRESOLVED))
 }
 
 fn resolve_from(path: &str, origin: &Path) -> PathBuf {
@@ -358,10 +353,7 @@ fn validate_root_path(root: &Path) -> Result<(), String> {
     if root.is_absolute() {
         Ok(())
     } else {
-        Err(format!(
-            "skills.root must be an absolute path, but {} is relative. Set skills.root or SKILL_ROOT to an absolute folder path.",
-            root.display()
-        ))
+        Err(t!(msg::SETTINGS_ROOT_RELATIVE, root = root.display()))
     }
 }
 
@@ -382,17 +374,26 @@ fn strip_locations(values: &mut toml::Value) {
 fn read_config(path: &Path, selected: bool) -> Result<toml::Value, String> {
     let contents = fs::read_to_string(path).map_err(|_| {
         if selected {
-            format!("The explicitly selected configuration file {} cannot be read. Check file permissions and encoding, or select another file with --config PATH.", path.display())
+            t!(msg::SETTINGS_SELECTED_UNREADABLE, path = path.display())
         } else {
-            format!("The configuration file {} cannot be read. Check file permissions and encoding, or rename the file to start with defaults.", path.display())
+            t!(msg::SETTINGS_FILE_UNREADABLE, path = path.display())
         }
     })?;
     toml::from_str(&contents).map_err(|error: toml::de::Error| {
         let (line, column) = error.span().map_or((1, 1), |span| {
             let before = &contents[..span.start.min(contents.len())];
-            (before.bytes().filter(|byte| *byte == b'\n').count() + 1, before.rsplit('\n').next().unwrap_or("").chars().count() + 1)
+            (
+                before.bytes().filter(|byte| *byte == b'\n').count() + 1,
+                before.rsplit('\n').next().unwrap_or("").chars().count() + 1,
+            )
         });
-        format!("The configuration file {} cannot be read: {} at line {}, column {}. Fix that line, or rename the file to start with defaults.", path.display(), error.message(), line, column)
+        t!(
+            msg::SETTINGS_FILE_INVALID,
+            path = path.display(),
+            detail = error.message(),
+            line = line,
+            column = column
+        )
     })
 }
 

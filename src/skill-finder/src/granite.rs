@@ -1,5 +1,6 @@
 //! Shared inference and cache handling for the application-owned Granite export.
 
+use crate::i18n::{msg, t};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -82,9 +83,10 @@ fn extended_path(path: &Path) -> PathBuf {
 /// Download the fixed export to a build-owned partial cache directory.
 pub(crate) fn acquire(partial: &Path) -> Result<(), String> {
     let error = || {
-        format!(
-            "The local model {MODEL} could not be downloaded to {}. Check network access and the models directory beside the selected index.",
-            partial.display()
+        t!(
+            msg::GRANITE_DOWNLOAD_FAILED,
+            model = MODEL,
+            path = partial.display()
         )
     };
     let api = ApiBuilder::from_env()
@@ -109,13 +111,23 @@ pub(crate) fn acquire(partial: &Path) -> Result<(), String> {
 /// Start inference from the pinned snapshot using only completed local artifacts.
 pub(crate) fn load(folder: &Path) -> Result<TextEmbedding, String> {
     let model = load_artifacts(folder).map_err(|_| {
-        format!("Cached model {MODEL} is incomplete at {}. Move the incomplete cache aside and run skill-finder build to reacquire it.", folder.display())
+        t!(
+            msg::GRANITE_CACHE_INCOMPLETE,
+            model = MODEL,
+            path = folder.display()
+        )
     })?;
     TextEmbedding::try_new_from_user_defined(
         model,
         InitOptionsUserDefined::new().with_max_length(MAX_TOKENS),
     )
-    .map_err(|_| format!("Cannot activate cached model {MODEL} at {}. Check the ONNX and tokenizer files, or move the cache aside and run skill-finder build.", folder.display()))
+    .map_err(|_| {
+        t!(
+            msg::GRANITE_ACTIVATION_FAILED,
+            model = MODEL,
+            path = folder.display()
+        )
+    })
 }
 
 /// Initialize the linked runtime once, keeping its diagnostics off protocol streams.
@@ -130,12 +142,13 @@ fn initialize_runtime_once() -> Result<(), String> {
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            std::env::current_exe().ok()
+            std::env::current_exe()
+                .ok()
                 .and_then(|path| path.parent().map(|dir| dir.join("onnxruntime.dll")))
         })
-        .ok_or_else(|| "The ONNX Runtime DLL path is unavailable. Set ORT_DYLIB_PATH or place onnxruntime.dll beside the executable.".to_owned())?;
+        .ok_or_else(|| t!(msg::GRANITE_RUNTIME_PATH_MISSING))?;
     ort::init_from(&path)
-        .map_err(|_| format!("The ONNX Runtime library at {} could not be loaded. Set ORT_DYLIB_PATH to a compatible runtime DLL.", path.display()))?
+        .map_err(|_| t!(msg::GRANITE_RUNTIME_LOAD_FAILED, path = path.display()))?
         .with_logger(silent_logger())
         .with_telemetry(false)
         .commit();

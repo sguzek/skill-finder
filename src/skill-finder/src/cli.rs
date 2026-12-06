@@ -1,5 +1,6 @@
 //! Command selection and argument parsing for the combined utility.
 
+use crate::i18n::{msg, t};
 use std::path::{Component, Path, PathBuf};
 
 /// An operation selected by the public command interface.
@@ -179,7 +180,7 @@ fn parse_implicit_search(
     rest: Vec<String>,
 ) -> Result<Invocation, String> {
     if rest.iter().any(|arg| arg.starts_with('-')) {
-        return Err("Options need an explicit command. Run `skill-finder search` for search options, or choose build, rebuild, list, stats, migrate.".into());
+        return Err(t!(msg::CLI_IMPLICIT_SEARCH_OPTIONS));
     }
     invocation.search_args = rest;
     Ok(invocation)
@@ -191,7 +192,7 @@ fn validate_migrate(invocation: &Invocation) -> Result<(), String> {
     }
     crate::migrate::validate_selectors(&invocation.agents, &invocation.skill_sources)?;
     if invocation.exclude && invocation.regex.is_none() {
-        return Err("The --exclude option reverses --regex. Add --regex PATTERN, or remove --exclude, and run the command again.".into());
+        return Err(t!(msg::CLI_EXCLUDE_NEEDS_REGEX));
     }
     Ok(())
 }
@@ -286,17 +287,16 @@ fn push_search_query(invocation: &mut Invocation, query: &str, redirected: bool)
 /// Store the one wildcard pattern that list accepts; a second one is an error.
 fn set_list_pattern(invocation: &mut Invocation, pattern: &str) -> Result<(), String> {
     if invocation.pattern.replace(pattern.to_owned()).is_some() {
-        return Err("List accepts one wildcard pattern. Quote a multiword pattern and remove extra arguments.".into());
+        return Err(t!(msg::CLI_LIST_ONE_PATTERN));
     }
     Ok(())
 }
 
 /// Explain a positional argument that the command does not accept.
 fn positional_error(operation: Operation) -> String {
-    format!(
-        "The `{}` command does not accept positional arguments here. Run `skill-finder {} --help` for its options.",
-        operation_name(operation),
-        operation_name(operation)
+    t!(
+        msg::CLI_POSITIONAL_NOT_ACCEPTED,
+        command = operation_name(operation)
     )
 }
 
@@ -311,9 +311,7 @@ fn read_option_value(
         return read_required_value(option, attached, args, position).map(Some);
     }
     if attached.is_some() {
-        return Err(format!(
-            "The `{option}` option does not take a value. Remove the value and run the command again."
-        ));
+        return Err(t!(msg::CLI_OPTION_NO_VALUE, option = option));
     }
     Ok(None)
 }
@@ -369,7 +367,7 @@ fn optional_value(
 fn set_persist_plan(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
     let requested = Some(value.map(PathBuf::from));
     if invocation.persist_plan.is_some() && invocation.persist_plan != requested {
-        return Err("The `--persist-plan` option was given twice with different locations. Keep one location and run the command again.".into());
+        return Err(t!(msg::CLI_PERSIST_PLAN_CONFLICT));
     }
     invocation.persist_plan = requested;
     Ok(())
@@ -417,10 +415,11 @@ fn choose_option(
     match normalized {
         [one] => Ok((*one).to_owned()),
         [] => Err(unsupported_option(operation, option)),
-        _ => Err(format!(
-            "The option `{option}` is ambiguous for `{}`. Use one of these full option names: {}.",
-            operation_name(operation),
-            normalized.join(", ")
+        _ => Err(t!(
+            msg::CLI_OPTION_AMBIGUOUS,
+            option = option,
+            command = operation_name(operation),
+            names = normalized.join(", ")
         )),
     }
 }
@@ -436,14 +435,20 @@ fn unsupported_option(operation: Operation, option: &str) -> String {
         .into_iter()
         .filter(|name| crate::help::options_for(name).contains(&option))
         .collect();
-    let advice = if owners.is_empty() {
-        "Remove it or use a supported option.".to_owned()
+    if owners.is_empty() {
+        t!(
+            msg::CLI_OPTION_UNSUPPORTED_ANYWHERE,
+            option = option,
+            command = command
+        )
     } else {
-        format!("It applies to: {}.", owners.join(", "))
-    };
-    format!(
-        "The option `{option}` is not supported by `{command}`. {advice} Run `skill-finder {command} --help` for its options."
-    )
+        t!(
+            msg::CLI_OPTION_UNSUPPORTED_HERE,
+            option = option,
+            command = command,
+            owners = owners.join(", ")
+        )
+    }
 }
 
 fn option_value(option: &str) -> bool {
@@ -613,13 +618,11 @@ fn set_migrate_flag(invocation: &mut Invocation, option: &str) {
 fn set_agents(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
     let raw = value.expect("value options are consumed");
     if !invocation.agents.is_empty() {
-        return Err("The --agent option was given twice. Give it once; for migrate, separate names with commas, for example --agent claude,codex.".into());
+        return Err(t!(msg::CLI_AGENT_TWICE));
     }
     let names: Vec<String> = raw.split(',').map(str::to_owned).collect();
     if names.len() > 1 && invocation.operation != Operation::Migrate {
-        return Err(format!(
-            "The --agent option takes exactly one agent name here, not `{raw}`. Only migrate accepts a comma list."
-        ));
+        return Err(t!(msg::CLI_AGENT_ONE_NAME, raw = raw));
     }
     check_agent_names(&names)?;
     invocation.agents = names;
@@ -629,12 +632,10 @@ fn set_agents(invocation: &mut Invocation, value: Option<String>) -> Result<(), 
 fn check_agent_names(names: &[String]) -> Result<(), String> {
     for (index, name) in names.iter().enumerate() {
         if name.is_empty() || name.contains(char::is_whitespace) {
-            return Err("The --agent option needs agent names without spaces or empty entries, such as claude or claude,codex.".into());
+            return Err(t!(msg::CLI_AGENT_NAMES_INVALID));
         }
         if names[..index].iter().any(|earlier| earlier == name) {
-            return Err(format!(
-                "The agent `{name}` is repeated in --agent. Name each agent once."
-            ));
+            return Err(t!(msg::CLI_AGENT_REPEATED, name = name.as_str()));
         }
     }
     Ok(())
@@ -642,10 +643,7 @@ fn check_agent_names(names: &[String]) -> Result<(), String> {
 
 fn set_regex(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
     if invocation.regex.is_some() && invocation.regex != value {
-        return Err(
-            "Only one --regex expression is accepted. Remove the conflicting filter and retry."
-                .into(),
-        );
+        return Err(t!(msg::CLI_REGEX_CONFLICT));
     }
     invocation.regex = value;
     Ok(())
@@ -653,10 +651,7 @@ fn set_regex(invocation: &mut Invocation, value: Option<String>) -> Result<(), S
 
 fn set_scope(invocation: &mut Invocation, scope: SkillScope) -> Result<(), String> {
     if invocation.scope.is_some_and(|previous| previous != scope) {
-        return Err(
-            "The --root-only and --all options conflict. Keep one visibility option and retry."
-                .into(),
-        );
+        return Err(t!(msg::CLI_SCOPE_CONFLICT));
     }
     invocation.scope = Some(scope);
     Ok(())
@@ -667,9 +662,10 @@ fn set_path(slot: &mut Option<PathBuf>, option: &str, value: Option<String>) -> 
     let path = absolute_path(Path::new(&value))?;
     if let Some(previous) = slot {
         if previous != &path {
-            return Err(format!(
-                "The `{option}` selection conflicts with `{}`. Keep one absolute file selection and run the command again.",
-                previous.display()
+            return Err(t!(
+                msg::CLI_PATH_CONFLICT,
+                option = option,
+                previous = previous.display()
             ));
         }
     } else {
@@ -681,9 +677,9 @@ fn set_path(slot: &mut Option<PathBuf>, option: &str, value: Option<String>) -> 
 fn set_language(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
     let value = value.expect("value options are consumed");
     match &invocation.lang {
-        Some(previous) if previous != &value => Err(format!(
-            "The `--lang` selection conflicts with `{previous}`. Keep one language and run the command again."
-        )),
+        Some(previous) if previous != &value => {
+            Err(t!(msg::CLI_LANG_CONFLICT, previous = previous.as_str()))
+        }
         _ => {
             invocation.lang = Some(value);
             Ok(())
@@ -694,9 +690,7 @@ fn set_language(invocation: &mut Invocation, value: Option<String>) -> Result<()
 fn set_description(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
     let value = value.expect("value options are consumed");
     match &invocation.description {
-        Some(previous) if previous != &value => Err(
-            "The `--description` value conflicts with the earlier value. Keep one description and run the command again.".into(),
-        ),
+        Some(previous) if previous != &value => Err(t!(msg::CLI_DESCRIPTION_CONFLICT)),
         _ => {
             invocation.description = Some(value);
             Ok(())
@@ -706,8 +700,10 @@ fn set_description(invocation: &mut Invocation, value: Option<String>) -> Result
 
 fn set_depth(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
     let raw = value.expect("value options are consumed");
-    let depth = raw.parse::<usize>().ok()
-        .ok_or_else(|| format!("The discovery depth `{raw}` is invalid. Pass a nonnegative integer with `--discovery-depth`; 0 means unlimited."))?;
+    let depth = raw
+        .parse::<usize>()
+        .ok()
+        .ok_or_else(|| t!(msg::CLI_DEPTH_INVALID, raw = raw.as_str()))?;
     invocation.discovery_depth = Some(depth);
     Ok(())
 }
@@ -719,8 +715,11 @@ fn set_top_n(
 ) -> Result<(), String> {
     let value = value.expect("value options are consumed");
     if !redirected {
-        value.parse::<usize>().ok().filter(|count| (1..=100).contains(count))
-            .ok_or_else(|| format!("The result count `{value}` is invalid. Pass a number from 1 through 100 with `--top-n`."))?;
+        value
+            .parse::<usize>()
+            .ok()
+            .filter(|count| (1..=100).contains(count))
+            .ok_or_else(|| t!(msg::CLI_TOP_N_INVALID, value = value.as_str()))?;
         invocation.search_args.extend(["--top-n".into(), value]);
     }
     Ok(())
@@ -737,9 +736,7 @@ fn anchored_path(path: &Path) -> Result<PathBuf, String> {
     if path.is_absolute() {
         return Ok(path.to_owned());
     }
-    let current = std::env::current_dir().map_err(|_| {
-        "The invocation directory cannot be resolved. Run the command from an accessible directory.".to_owned()
-    })?;
+    let current = std::env::current_dir().map_err(|_| t!(msg::CLI_DIRECTORY_UNRESOLVED))?;
     Ok(current.join(path))
 }
 
@@ -765,11 +762,9 @@ fn push_component(clean: &mut PathBuf, part: Component<'_>) {
 
 fn missing_value(option: &str) -> String {
     if option == "--skill-source" {
-        return "The --skill-source option needs a path. Supply an existing readable skill directory.".into();
+        return t!(msg::CLI_SKILL_SOURCE_MISSING);
     }
-    format!(
-        "The `{option}` option needs a value. Add its path or setting value and run the command again."
-    )
+    t!(msg::CLI_VALUE_MISSING, option = option)
 }
 
 fn operation_name(operation: Operation) -> &'static str {

@@ -3,6 +3,7 @@
 
 mod checklist;
 
+use skill_finder::t;
 use skill_finder::{
     app::{self, Input, Outcome},
     cli::{self, Invocation, Operation, SkillScope},
@@ -13,7 +14,6 @@ use skill_finder::{
     migrate::{self, MigrateEnv, MigrateError, MigratePlan, MigrateRequest, persist},
     settings,
 };
-use skill_finder::t;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,7 +44,7 @@ impl ErrorOutput {
     fn failure(self, message: &str, exit_code: i32) -> Outcome {
         match self {
             Self::Text => Outcome {
-                line: format!("Failed: {message}"),
+                line: t!(msg::MAIN_FAILED, message = message),
                 exit_code,
             },
             Self::Json => app::failure(message, exit_code),
@@ -64,10 +64,9 @@ fn catch_run(
 ) -> Result<i32, Outcome> {
     let pretty_errors = AtomicBool::new(false);
     std::panic::catch_unwind(|| execute(&pretty_errors)).map_err(|_| {
-        ErrorOutput::Json.with_debug(pretty_errors.into_inner()).failure(
-            "The utility stopped because an internal dependency failed. Check the configuration and selected index, then retry the command.",
-            1,
-        )
+        ErrorOutput::Json
+            .with_debug(pretty_errors.into_inner())
+            .failure(&t!(msg::MAIN_INTERNAL_FAILURE), 1)
     })
 }
 
@@ -143,7 +142,7 @@ fn prepare(
     error_output: ErrorOutput,
 ) -> Result<(settings::Resolved, Option<PathBuf>), i32> {
     if let Some(error) = terminal_requirement(invocation) {
-        return Err(fail(error, 2, ErrorOutput::Text));
+        return Err(fail(&error, 2, ErrorOutput::Text));
     }
     let plan_file = plan_file(invocation)
         .map_err(|error| fail(&error.message, error.exit_code, ErrorOutput::Text))?;
@@ -162,11 +161,13 @@ fn prepare(
 
 /// The value of `--lang` in raw arguments, found before the arguments are parsed.
 fn lang_flag(args: &[String]) -> Option<String> {
-    args.iter().enumerate().find_map(|(index, argument)| match argument.strip_prefix("--lang=") {
-        Some(value) => Some(value.to_string()),
-        None if argument == "--lang" => args.get(index + 1).cloned(),
-        None => None,
-    })
+    args.iter()
+        .enumerate()
+        .find_map(|(index, argument)| match argument.strip_prefix("--lang=") {
+            Some(value) => Some(value.to_string()),
+            None if argument == "--lang" => args.get(index + 1).cloned(),
+            None => None,
+        })
 }
 
 fn detect_language(flag: Option<&str>, config: Option<&str>) -> detect::Detected {
@@ -181,11 +182,14 @@ fn apply_language(
     resolved: &settings::Resolved,
     error_output: ErrorOutput,
 ) -> Result<(), i32> {
-    let configured = config::output_language(&resolved.values)
-        .map_err(|error| fail(&error, 1, error_output))?;
+    let configured =
+        config::output_language(&resolved.values).map_err(|error| fail(&error, 1, error_output))?;
     let detected = detect_language(invocation.lang.as_deref(), configured.as_deref());
     i18n::init(&detected.code);
-    warn_unsupported_language(detected.unsupported, !matches!(error_output, ErrorOutput::Text));
+    warn_unsupported_language(
+        detected.unsupported,
+        !matches!(error_output, ErrorOutput::Text),
+    );
     Ok(())
 }
 
@@ -193,7 +197,10 @@ fn apply_language(
 /// standard output clean.
 fn warn_unsupported_language(unsupported: Option<String>, to_stderr: bool) {
     let Some(language) = unsupported else { return };
-    let line = format!("Warning: {}", t!(msg::CLI_LANGUAGE_UNSUPPORTED, language = language));
+    let line = t!(
+        msg::MAIN_WARNING,
+        message = t!(msg::CLI_LANGUAGE_UNSUPPORTED, language = language)
+    );
     if to_stderr {
         eprintln!("{line}");
     } else {
@@ -206,13 +213,7 @@ fn binary_location(
     location: io::Result<PathBuf>,
     error_output: ErrorOutput,
 ) -> Result<PathBuf, i32> {
-    location.map_err(|_| {
-        fail(
-            "The utility cannot determine its executable location. Check executable access and retry the command.",
-            1,
-            error_output,
-        )
-    })
+    location.map_err(|_| fail(&t!(msg::MAIN_EXECUTABLE_UNKNOWN), 1, error_output))
 }
 
 /// Where `--persist-plan` will save the plan. Checked before anything else is read, so a
@@ -223,7 +224,7 @@ fn plan_file(invocation: &Invocation) -> Result<Option<PathBuf>, persist::Persis
     };
     let cwd = std::env::current_dir().map_err(|_| persist::PersistError {
         exit_code: 1,
-        message: "The current folder cannot be read. Run the command from an accessible folder, or give a full --persist-plan path.".into(),
+        message: t!(msg::MAIN_CURRENT_FOLDER_UNREADABLE),
     })?;
     let file = persist::resolve(requested.as_deref(), &cwd)?;
     persist::check_writable(&file)?;
@@ -246,7 +247,7 @@ fn execute(
     match execute_maintenance(invocation, resolved) {
         Ok(code) => code,
         Err(error) => {
-            println!("Failed: {error}");
+            println!("{}", t!(msg::MAIN_FAILED, message = error));
             1
         }
     }
@@ -296,18 +297,13 @@ fn execute_maintenance(
 /// Write the default agent registry seed when it is missing; a failure is only a warning.
 fn seed_agents(invocation: &Invocation, resolved: &settings::Resolved) {
     if let Err(error) = migrate::seed_agents_if_missing(resolved, invocation.config.as_deref()) {
-        println!("Warning: the default agent list was not saved to the configuration. {error}");
+        println!("{}", t!(msg::MAIN_AGENTS_NOT_SAVED, error = error));
     }
 }
 
 /// The reason a real `migrate` run cannot start without a terminal, checked before any read.
-fn terminal_requirement(invocation: &Invocation) -> Option<&'static str> {
-    if !needs_terminal(invocation, interactive()) {
-        return None;
-    }
-    Some(
-        "Migrate needs a terminal to show its checklist, and redirected input is never read. Run it in a terminal, or add --regex PATTERN to select skills by name, or add --dry-run to preview the plan.",
-    )
+fn terminal_requirement(invocation: &Invocation) -> Option<String> {
+    needs_terminal(invocation, interactive()).then(|| t!(msg::MAIN_TERMINAL_NEEDED))
 }
 
 /// Whether a real migrate run without `--regex` must show the checklist, which needs a terminal.
@@ -339,7 +335,7 @@ fn execute_migrate(
     match outcome {
         Ok(code) => code,
         Err(error) => {
-            println!("Failed: {}", error.message);
+            println!("{}", t!(msg::MAIN_FAILED, message = error.message));
             error.exit_code
         }
     }
@@ -404,7 +400,7 @@ fn real_run(
 
 /// Print the cancelled notice. Nothing was changed, so the exit code is zero.
 fn cancel() -> i32 {
-    println!("Cancelled. Nothing was changed.");
+    println!("{}", t!(msg::MAIN_CANCELLED));
     0
 }
 
@@ -429,26 +425,26 @@ fn confirm_rebuild(
     terminal: bool,
     ask: impl FnOnce(&str) -> Result<String, MigrateError>,
 ) -> Result<bool, MigrateError> {
-    const QUESTION: &str = "The index was made by a different encoder, so all skills must be embedded again. Rebuild it first? [Y/n]";
-    const NO_TERMINAL: &str = "The index was made by a different encoder, so migrate needs your answer to rebuild it first. Run again with --force-rebuild, or run: skill-finder rebuild";
     if !plan.index.rebuild_first || request.force_rebuild {
         return Ok(true);
     }
     if !terminal {
-        return Err(MigrateError::new(2, NO_TERMINAL));
+        return Err(MigrateError::new(2, t!(msg::MAIN_REBUILD_NEEDS_ANSWER)));
     }
-    let answer = ask(QUESTION)?;
+    let answer = ask(&t!(msg::MAIN_REBUILD_QUESTION))?;
     Ok(match answer.trim() {
         "" => answer.ends_with('\n'),
-        "y" | "yes" => true,
-        _ => false,
+        word => yes_words().iter().any(|yes| yes == word),
     })
 }
 
 /// Save the plan for `--persist-plan` and say where it went.
 fn save_plan(plan: &MigratePlan, file: &Path) -> Result<(), MigrateError> {
     persist::write(plan, file)?;
-    println!("Plan saved to {}", migrate::paths::display(file));
+    println!(
+        "{}",
+        t!(msg::MAIN_PLAN_SAVED, path = migrate::paths::display(file))
+    );
     Ok(())
 }
 
@@ -470,8 +466,9 @@ fn choose_skills(
         Ok(None) => Ok(false),
         Err(error) => Err(MigrateError::new(
             1,
-            format!(
-                "The checklist could not use the terminal: {error}. Use --regex or --dry-run instead."
+            t!(
+                msg::MAIN_CHECKLIST_TERMINAL_FAILED,
+                error = error.to_string()
             ),
         )),
     }
@@ -484,21 +481,24 @@ fn confirm_moves(
     ask: impl FnOnce(&str) -> Result<String, MigrateError>,
 ) -> Result<bool, MigrateError> {
     if !terminal {
-        return Err(MigrateError::new(
-            2,
-            "Migrate needs a terminal to ask for confirmation. Run it in a terminal, or add --no-confirm.",
-        ));
+        return Err(MigrateError::new(2, t!(msg::MAIN_CONFIRM_TERMINAL_NEEDED)));
     }
     let moves = plan.totals.move_global + plan.totals.move_scope;
     let folders = moves + plan.totals.remove_duplicate;
-    let group = if plan.sources.is_empty() {
-        "agent"
+    let question = if plan.sources.is_empty() {
+        t!(
+            msg::MAIN_MOVE_QUESTION_AGENTS,
+            moves = moves,
+            folders = folders
+        )
     } else {
-        "source"
+        t!(
+            msg::MAIN_MOVE_QUESTION_SOURCES,
+            moves = moves,
+            folders = folders
+        )
     };
-    let answer = ask(&format!(
-        "Move {moves} skills and remove {folders} folders from the {group} folders? [y/N]"
-    ))?;
+    let answer = ask(&question)?;
     Ok(is_yes(&answer))
 }
 
@@ -506,14 +506,26 @@ fn ask_confirmation(question: &str) -> Result<String, MigrateError> {
     print!("{question} ");
     let _ = io::stdout().flush();
     let mut answer = String::new();
-    io::stdin()
-        .read_line(&mut answer)
-        .map_err(|error| MigrateError::new(1, format!("The answer could not be read: {error}.")))?;
+    io::stdin().read_line(&mut answer).map_err(|error| {
+        MigrateError::new(
+            1,
+            t!(msg::MAIN_ANSWER_UNREADABLE, error = error.to_string()),
+        )
+    })?;
     Ok(answer)
 }
 
+/// The words that count as a yes answer in the selected language.
+fn yes_words() -> Vec<String> {
+    t!(msg::MAIN_ANSWER_YES)
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
+}
+
 fn is_yes(answer: &str) -> bool {
-    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    let answer = answer.trim().to_lowercase();
+    yes_words().contains(&answer)
 }
 
 /// The real process environment for `migrate`.
@@ -578,10 +590,7 @@ fn execute_search(
     }
     let mut request = String::new();
     if io::stdin().read_to_string(&mut request).is_err() {
-        return emit(app::failure(
-            "The request on standard input cannot be read as UTF-8 text. Send one UTF-8 JSON object with a query field.",
-            0,
-        ));
+        return emit(app::failure(&t!(msg::MAIN_STDIN_NOT_UTF8), 0));
     }
     emit(app::execute_config(&config, Input::Json(&request)))
 }
@@ -709,6 +718,11 @@ mod tests {
         for answer in ["", "\n", "n", "no", "yep", "ye", "y y"] {
             assert!(!is_yes(answer), "{answer:?}");
         }
+    }
+
+    #[test]
+    fn the_english_catalogue_lists_y_and_yes_as_the_yes_words() {
+        assert_eq!(yes_words(), ["y", "yes"]);
     }
 
     #[test]

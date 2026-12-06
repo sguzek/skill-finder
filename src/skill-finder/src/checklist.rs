@@ -1,6 +1,7 @@
 //! Interactive checklist of `migrate`: a pure state machine plus a thin terminal layer.
 
 use console::Term;
+use skill_finder::i18n::{msg, t};
 use skill_finder::migrate::ChecklistRow;
 use std::io;
 use std::ops::Range;
@@ -118,10 +119,7 @@ impl Checklist {
 
     /// Screen lines: a help line, the visible rows and a count line.
     pub fn lines(&self, height: usize) -> Vec<String> {
-        let mut lines = vec![
-            "Choose skills to move. Up/Down move, Space ticks, a ticks all, Enter confirms, Esc or q cancels."
-                .to_owned(),
-        ];
+        let mut lines = vec![t!(msg::CHECKLIST_HELP)];
         for index in self.window(height) {
             let row = &self.rows[index];
             let pointer = if index == self.cursor { '>' } else { ' ' };
@@ -129,7 +127,11 @@ impl Checklist {
             lines.push(format!("{pointer} [{mark}] {}  ({})", row.name, row.label));
         }
         let count = self.ticked.iter().filter(|ticked| **ticked).count();
-        lines.push(format!("{count} of {} ticked", self.rows.len()));
+        lines.push(t!(
+            msg::CHECKLIST_TICKED_COUNT,
+            ticked = count,
+            total = self.rows.len()
+        ));
         lines
     }
 }

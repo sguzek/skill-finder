@@ -1,5 +1,6 @@
 //! Read-only query encoding with the built-in local model.
 
+use crate::i18n::{msg, t};
 use crate::{errors, granite};
 use fastembed::TextEmbedding;
 use std::path::Path;
@@ -32,9 +33,7 @@ fn open_model<T>(
 impl LocalEmbedder {
     /// Encode prepared query text in the built-in model's embedding space.
     pub fn embed(&mut self, text: &str) -> Result<Vec<f32>, String> {
-        let error = || {
-            "The local model failed to embed the query. Check the cached model files in the models directory beside the selected index.".to_owned()
-        };
+        let error = || t!(msg::EMBED_QUERY_FAILED);
         let vectors = granite::embed(&mut self.model, &[text]).map_err(|_| error())?;
         vectors
             .into_iter()
@@ -49,10 +48,7 @@ impl LocalEmbedder {
             .tokenizer
             .encode(text, true)
             .map(|encoding| encoding.get_tokens().to_vec())
-            .map_err(|_| {
-                "The local tokenizer could not process the query. Check the cached model files in the models directory beside the selected index."
-                    .to_owned()
-            })
+            .map_err(|_| t!(msg::EMBED_TOKENIZER_FAILED))
     }
 }
 

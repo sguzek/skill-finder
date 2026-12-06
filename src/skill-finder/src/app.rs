@@ -1,5 +1,6 @@
 //! Request orchestration without process I/O or index mutation.
 
+use crate::i18n::{msg, t};
 use crate::{config::Config, embed, errors, preprocess, protocol, search, settings, snapshot};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -210,9 +211,11 @@ fn search_response(
     let mut response = if batch.batch {
         execute_batch(config, batch.requests, snapshot, &mut encoder)?
     } else {
-        let request = batch.requests.into_iter().next().ok_or_else(|| {
-            "The request contains no search entries. Add a query and try again.".to_owned()
-        })?;
+        let request = batch
+            .requests
+            .into_iter()
+            .next()
+            .ok_or_else(|| t!(msg::APP_NO_SEARCH_ENTRIES))?;
         execute_search(config, request, snapshot, &mut encoder)?
     };
     if debug {
@@ -297,7 +300,11 @@ fn execute_batch(
 
 fn request_error(batch: bool, position: usize, error: String) -> String {
     if batch {
-        format!("Batch entry {position}: {error}")
+        t!(
+            msg::APP_BATCH_ENTRY_ERROR,
+            position = position,
+            error = error
+        )
     } else {
         error
     }
@@ -310,20 +317,23 @@ fn render_results(
     encoder: &embed::LocalEmbedder,
 ) -> Result<Value, String> {
     if !debug {
-        return serde_json::to_value(results).map_err(|_| {
-            "The search results cannot be serialized. Check the published index and run: skill-finder build".into()
-        });
+        return serde_json::to_value(results).map_err(|_| t!(msg::APP_RESULTS_NOT_SERIALIZABLE));
     }
-    results.into_iter().map(|result| {
-        let record = snapshot
-            .records
-            .iter()
-            .find(|record| record.file == result.file)
-            .ok_or_else(|| {
-                "A ranked skill could not be matched to its indexed record. Rebuild the index by running: skill-finder build".to_owned()
-            })?;
-        Ok(debug_result(&result, encoder.tokens(&record.embedding_text)?))
-    }).collect::<Result<Vec<_>, _>>().map(Value::Array)
+    results
+        .into_iter()
+        .map(|result| {
+            let record = snapshot
+                .records
+                .iter()
+                .find(|record| record.file == result.file)
+                .ok_or_else(|| t!(msg::APP_RANKED_SKILL_UNMATCHED))?;
+            Ok(debug_result(
+                &result,
+                encoder.tokens(&record.embedding_text)?,
+            ))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Value::Array)
 }
 
 /// Extract startup selectors wherever they appear in the argument list.
@@ -378,9 +388,7 @@ fn selection_value(
 
 /// Resolve a path selector and store it in its slot, rejecting a conflicting second value.
 fn apply_selection(options: &mut StartupArgs, name: &str, value: String) -> Result<(), String> {
-    let path = std::path::absolute(value).map_err(|_| {
-        format!("The {name} path cannot be resolved. Check the current directory and supply an accessible file path.")
-    })?;
+    let path = std::path::absolute(value).map_err(|_| t!(msg::APP_PATH_UNRESOLVED, name = name))?;
     let slot = if name == "--config" {
         &mut options.config
     } else {
@@ -403,9 +411,7 @@ fn startup_option(arg: &str) -> Option<(&'static str, Option<&str>)> {
 }
 
 fn required_path(option: &str) -> String {
-    format!(
-        "The {option} option requires a nonempty path. Supply a path after the option or as {option}=PATH."
-    )
+    t!(msg::APP_PATH_REQUIRED, option = option)
 }
 
 fn set_selection(
@@ -415,14 +421,11 @@ fn set_selection(
 ) -> Result<(), String> {
     if let Some(existing) = slot {
         if existing != &path {
-            let kind = if option == "--config" {
-                "configuration file"
+            return Err(if option == "--config" {
+                t!(msg::APP_CONFIG_CONFLICT, option = option)
             } else {
-                "index file"
-            };
-            return Err(format!(
-                "Conflicting {kind} selections were supplied. Choose one {option} path."
-            ));
+                t!(msg::APP_INDEX_CONFLICT, option = option)
+            });
         }
         return Ok(());
     }
