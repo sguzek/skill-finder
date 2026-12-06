@@ -51,7 +51,7 @@ fn site() -> Site {
     fs::write(
         install.join("skill-finder.toml"),
         format!(
-            "[skills]\nroot='{}'\n[index]\npath='{}/skill-finder.index.sqlite'\n[embedding]\nprovider='none-such'\n",
+            "[skills]\nroot='{}'\ndiscovery_depth=-1\n[index]\npath='{}/skill-finder.index.sqlite'\n",
             root.display().to_string().replace('\\', "/"),
             root.display().to_string().replace('\\', "/")
         ),

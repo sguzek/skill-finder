@@ -9,8 +9,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::{TempDir, tempdir};
 
-const DIGEST: &str = "0123456789abcdef0123456789abcdef";
-
 fn fixture() -> (TempDir, PathBuf) {
     let dir = tempdir().unwrap();
     let path = dir.path().join("index.sqlite");
@@ -53,11 +51,11 @@ fn vector_blob(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
-/// Adds a digest whose skill does not exist, which fails the integrity check.
-fn orphan_digest(path: &Path) {
+/// Add a lexical row with no matching skill to fail the integrity check.
+fn orphan_lexical(path: &Path) {
     run_sql(
         path,
-        &format!("INSERT INTO source_digests VALUES(99,'{DIGEST}')"),
+        "INSERT INTO skill_fts(rowid,description) VALUES(99,'orphan')",
     );
 }
 
@@ -79,19 +77,19 @@ fn missing_file_is_reported_as_selected_missing() {
 }
 
 #[test]
-fn file_shorter_than_the_header_is_reported_as_recovery() {
+fn file_shorter_than_the_header_is_reported_as_index_file() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("short.sqlite");
     fs::write(&path, b"SQLite format 3\0").unwrap();
-    assert_eq!(open_error(&path), errors::recovery(&path));
+    assert_eq!(open_error(&path), errors::index_file(&path));
 }
 
 #[test]
-fn file_without_the_sqlite_magic_is_reported_as_recovery() {
+fn file_without_the_sqlite_magic_is_reported_as_index_file() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("text.sqlite");
     fs::write(&path, vec![b'x'; 100]).unwrap();
-    assert_eq!(open_error(&path), errors::recovery(&path));
+    assert_eq!(open_error(&path), errors::index_file(&path));
 }
 
 #[test]
@@ -113,12 +111,12 @@ fn read_version_byte_other_than_one_is_reported_as_recovery() {
 }
 
 #[test]
-fn damaged_magic_text_with_valid_header_bytes_is_reported_as_recovery() {
+fn damaged_magic_text_with_valid_header_bytes_is_reported_as_index_file() {
     let (_dir, path) = fixture();
     let mut bytes = fs::read(&path).unwrap();
     bytes[0] = b'X';
     fs::write(&path, bytes).unwrap();
-    assert_eq!(open_error(&path), errors::recovery(&path));
+    assert_eq!(open_error(&path), errors::index_file(&path));
 }
 
 #[test]
@@ -174,7 +172,6 @@ fn each_required_table_missing_is_reported_as_index_file() {
         "metadata",
         "metadata_keys",
         "skills",
-        "source_digests",
         "skill_vectors",
         "skill_fts",
     ] {
@@ -263,7 +260,7 @@ fn skill_fts_with_an_extra_option_is_reported_as_index_file() {
 #[test]
 fn required_key_marked_as_optional_is_reported_as_index_file() {
     let (_dir, path) = fixture();
-    orphan_digest(&path);
+    orphan_lexical(&path);
     run_sql(
         &path,
         "UPDATE metadata_keys SET mandatory=0 WHERE key='built_at'",
@@ -274,7 +271,7 @@ fn required_key_marked_as_optional_is_reported_as_index_file() {
 #[test]
 fn mandatory_flag_other_than_zero_or_one_is_reported_as_index_file() {
     let (_dir, path) = fixture();
-    orphan_digest(&path);
+    orphan_lexical(&path);
     run_sql(
         &path,
         "UPDATE metadata_keys SET mandatory=2 WHERE key='built_at'",
@@ -295,7 +292,7 @@ fn unknown_key_marked_as_mandatory_is_reported_as_index_file() {
 #[test]
 fn mandatory_key_without_a_stored_value_is_reported_as_index_file() {
     let (_dir, path) = fixture();
-    orphan_digest(&path);
+    orphan_lexical(&path);
     run_sql(&path, "DELETE FROM metadata WHERE key='built_at'");
     assert_eq!(open_error(&path), errors::index_file(&path));
 }
@@ -303,7 +300,7 @@ fn mandatory_key_without_a_stored_value_is_reported_as_index_file() {
 #[test]
 fn required_key_missing_from_the_dictionary_is_reported_as_index_file() {
     let (_dir, path) = fixture();
-    orphan_digest(&path);
+    orphan_lexical(&path);
     run_sql(
         &path,
         "DELETE FROM metadata_keys WHERE key='built_at'; DELETE FROM metadata WHERE key='built_at';",
@@ -314,7 +311,7 @@ fn required_key_missing_from_the_dictionary_is_reported_as_index_file() {
 #[test]
 fn blank_dictionary_description_is_reported_as_index_file() {
     let (_dir, path) = fixture();
-    orphan_digest(&path);
+    orphan_lexical(&path);
     run_sql(
         &path,
         "UPDATE metadata_keys SET description='   ' WHERE key='built_at'",
@@ -364,20 +361,6 @@ fn optional_key_with_text_that_is_not_json_is_reported_as_index_file() {
 }
 
 // ---- integrity ----
-
-#[test]
-fn skill_without_a_digest_is_reported_as_selected_records() {
-    let (_dir, path) = fixture();
-    run_sql(&path, "DELETE FROM source_digests WHERE skill_id=1");
-    assert_eq!(open_error(&path), errors::selected_records(&path));
-}
-
-#[test]
-fn digest_without_a_skill_is_reported_as_selected_records() {
-    let (_dir, path) = fixture();
-    orphan_digest(&path);
-    assert_eq!(open_error(&path), errors::selected_records(&path));
-}
 
 #[test]
 fn skill_without_a_vector_is_reported_as_selected_records() {
@@ -624,13 +607,6 @@ fn relative_skill_file_is_reported_as_selected_records() {
 }
 
 #[test]
-fn malformed_digest_is_reported_as_selected_records() {
-    let (_dir, path) = fixture();
-    run_sql(&path, "UPDATE source_digests SET md5='xyz'");
-    assert_eq!(open_error(&path), errors::selected_records(&path));
-}
-
-#[test]
 fn nested_flag_other_than_zero_or_one_is_reported_as_selected_records() {
     let (_dir, path) = fixture();
     run_sql(&path, "UPDATE skills SET nested=2");
@@ -669,9 +645,7 @@ fn zero_skill_id_is_reported_as_selected_records() {
     let (_dir, path) = fixture();
     run_sql(
         &path,
-        &format!(
-            "DELETE FROM skill_fts; DELETE FROM skill_vectors; DELETE FROM source_digests; UPDATE skills SET skill_id=0; INSERT INTO source_digests VALUES(0,'{DIGEST}'); INSERT INTO skill_fts(rowid,description) VALUES(0,'Fixture description');"
-        ),
+        "DELETE FROM skill_fts; DELETE FROM skill_vectors; UPDATE skills SET skill_id=0; INSERT INTO skill_fts(rowid,description) VALUES(0,'Fixture description');",
     );
     connection(&path)
         .execute(
@@ -722,7 +696,7 @@ fn wrong_schema_version_is_reported_before_a_missing_table() {
 #[test]
 fn dictionary_problem_is_reported_before_an_integrity_problem() {
     let (_dir, path) = fixture();
-    orphan_digest(&path);
+    orphan_lexical(&path);
     run_sql(
         &path,
         "UPDATE metadata_keys SET mandatory=2 WHERE key='built_at'",
@@ -733,7 +707,7 @@ fn dictionary_problem_is_reported_before_an_integrity_problem() {
 #[test]
 fn missing_required_key_is_reported_before_an_integrity_problem() {
     let (_dir, path) = fixture();
-    orphan_digest(&path);
+    orphan_lexical(&path);
     run_sql(
         &path,
         "DELETE FROM metadata_keys WHERE key='built_at'; DELETE FROM metadata WHERE key='built_at';",
@@ -744,7 +718,7 @@ fn missing_required_key_is_reported_before_an_integrity_problem() {
 #[test]
 fn integrity_problem_is_reported_before_an_identity_problem() {
     let (_dir, path) = fixture();
-    run_sql(&path, "DELETE FROM source_digests WHERE skill_id=1");
+    run_sql(&path, "DELETE FROM skill_vectors WHERE skill_id=1");
     set_metadata(&path, "embedding_parameters", "[]");
     assert_eq!(open_error(&path), errors::selected_records(&path));
 }

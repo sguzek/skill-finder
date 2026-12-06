@@ -150,6 +150,7 @@ fn a_json_file_parses_back_to_an_equal_plan_with_every_field() {
     assert!(text.lines().count() > 1, "indented for reading");
     let back: MigratePlan = serde_json::from_str(&text).unwrap();
     assert_eq!(back, plan);
+    assert_eq!(migrate::render_text(&back), migrate::render_text(&plan));
     let value: serde_json::Value = serde_json::from_str(&text).unwrap();
     for key in [
         "report_version",

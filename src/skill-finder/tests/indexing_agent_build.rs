@@ -5,9 +5,9 @@ use std::fs;
 use std::path::Path;
 
 use rusqlite::Connection;
-use skill_indexer::config::{Config, EmbeddingConfig, SkillsConfig};
+use skill_indexer::config::{Config, SkillsConfig};
 use skill_indexer::embed::Embedder;
-use skill_indexer::index::{SCHEMA_VERSION, read_snapshot, rebuild};
+use skill_indexer::index::{SCHEMA_VERSION, build, read_snapshot};
 use tempfile::TempDir;
 
 #[derive(Default)]
@@ -20,9 +20,9 @@ impl Embedder for Fake {
     fn embed(&mut self, _text: &str) -> Result<Vec<f32>, String> {
         self.calls += 1;
         if self.fail {
-            return Err("injected provider failure".into());
+            return Err("injected encoder failure".into());
         }
-        Ok(vec![self.calls as f32, 2.0])
+        Ok(vec![self.calls as f32; 384])
     }
 }
 
@@ -30,21 +30,11 @@ fn config(root: &TempDir) -> Config {
     Config {
         output: Some(root.path().join("skill-finder.index.sqlite")),
         description: None,
-        installation_root: root.path().to_path_buf(),
         skills: SkillsConfig {
             root: root.path().to_path_buf(),
             discovery_depth: 1,
             exclude_paths: vec!["**/.archive/**".into()],
             include_dirs: Vec::new(),
-        },
-        embedding: EmbeddingConfig {
-            provider: "local".into(),
-            model: "test-model".into(),
-            ollama_url: "http://localhost:11434".into(),
-            ollama_model: None,
-            api_url: None,
-            api_key_env: None,
-            options: Default::default(),
         },
         inferred_root: false,
     }
@@ -75,7 +65,7 @@ fn the_published_index_is_schema_five_with_a_nullable_agent_column() {
     write_skill(&root, ".claude/review", "review", "claude review");
     let config = config(&root);
 
-    rebuild(&config, false, &mut Fake::default()).unwrap();
+    build(&config, &mut Fake::default()).unwrap();
 
     assert_eq!(SCHEMA_VERSION, 5);
     let connection = Connection::open(config.index_path()).unwrap();
@@ -102,7 +92,7 @@ fn the_same_name_is_stored_once_per_scope_and_read_back_with_its_agent() {
     write_skill(&root, ".codex/review", "review", "codex review");
     let config = config(&root);
 
-    rebuild(&config, false, &mut Fake::default()).unwrap();
+    build(&config, &mut Fake::default()).unwrap();
 
     let found = agents(&config.index_path());
     assert_eq!(found.len(), 3);
@@ -117,11 +107,11 @@ fn the_same_name_is_stored_once_per_scope_and_read_back_with_its_agent() {
 }
 
 #[test]
-fn an_index_older_than_schema_five_is_rejected_with_a_rebuild_instruction() {
+fn an_index_older_than_schema_five_is_rejected_with_a_build_instruction() {
     let root = TempDir::new().unwrap();
     write_skill(&root, "review", "review", "global review");
     let config = config(&root);
-    rebuild(&config, false, &mut Fake::default()).unwrap();
+    build(&config, &mut Fake::default()).unwrap();
     Connection::open(config.index_path())
         .unwrap()
         .pragma_update(None, "user_version", 4)
@@ -130,7 +120,7 @@ fn an_index_older_than_schema_five_is_rejected_with_a_rebuild_instruction() {
     let error = read_snapshot(&config.index_path()).unwrap_err();
 
     assert!(error.contains("schema version 4"), "{error}");
-    assert!(error.contains("skill-finder rebuild"), "{error}");
+    assert!(error.contains("skill-finder build"), "{error}");
 }
 
 #[test]
@@ -139,13 +129,13 @@ fn a_schema_four_index_is_replaced_by_a_full_schema_five_build() {
     write_skill(&root, "review", "review", "global review");
     let config = config(&root);
     let mut fake = Fake::default();
-    rebuild(&config, false, &mut fake).unwrap();
+    build(&config, &mut fake).unwrap();
     Connection::open(config.index_path())
         .unwrap()
         .pragma_update(None, "user_version", 4)
         .unwrap();
 
-    let result = rebuild(&config, false, &mut fake).unwrap();
+    let result = build(&config, &mut fake).unwrap();
 
     assert_eq!(result.embedded, 1);
     assert!(read_snapshot(&config.index_path()).is_ok());
@@ -158,10 +148,10 @@ fn an_unchanged_scope_skill_is_reused_without_embedding() {
     write_skill(&root, ".claude/beta", "beta", "beta text");
     let config = config(&root);
     let mut fake = Fake::default();
-    rebuild(&config, false, &mut fake).unwrap();
+    build(&config, &mut fake).unwrap();
     let calls = fake.calls;
 
-    let result = rebuild(&config, false, &mut fake).unwrap();
+    let result = build(&config, &mut fake).unwrap();
 
     assert_eq!(result.embedded, 0);
     assert_eq!(fake.calls, calls);
@@ -174,14 +164,14 @@ fn a_skill_moved_from_global_to_a_scope_is_one_removal_and_one_addition() {
     write_skill(&root, "beta", "beta", "beta text");
     let config = config(&root);
     let mut fake = Fake::default();
-    rebuild(&config, false, &mut fake).unwrap();
+    build(&config, &mut fake).unwrap();
     let before = agents(&config.index_path());
     fs::create_dir_all(root.path().join(".claude")).unwrap();
     fs::rename(root.path().join("beta"), root.path().join(".claude/beta")).unwrap();
 
-    let result = rebuild(&config, false, &mut fake).unwrap();
+    let result = build(&config, &mut fake).unwrap();
 
-    assert_eq!(result.embedded, 1);
+    assert_eq!(result.embedded, 0);
     let after = agents(&config.index_path());
     assert_eq!(before.len(), 2);
     assert_eq!(after.len(), 2);
@@ -205,12 +195,12 @@ fn a_failed_build_keeps_the_schema_five_index_with_scopes_usable() {
     write_skill(&root, ".claude/beta", "beta", "beta text");
     let config = config(&root);
     let mut fake = Fake::default();
-    rebuild(&config, false, &mut fake).unwrap();
+    build(&config, &mut fake).unwrap();
     let published = fs::read(config.index_path()).unwrap();
     write_skill(&root, ".claude/gamma", "gamma", "gamma text");
     fake.fail = true;
 
-    let error = rebuild(&config, false, &mut fake).unwrap_err();
+    let error = build(&config, &mut fake).unwrap_err();
 
     assert!(error.contains("previous index was kept"), "{error}");
     assert_eq!(fs::read(config.index_path()).unwrap(), published);
@@ -227,7 +217,7 @@ fn a_failed_first_build_leaves_no_index_file() {
         ..Default::default()
     };
 
-    assert!(rebuild(&config, false, &mut fake).is_err());
+    assert!(build(&config, &mut fake).is_err());
 
     assert!(!config.index_path().exists());
 }

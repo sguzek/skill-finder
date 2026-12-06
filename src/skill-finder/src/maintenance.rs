@@ -2,60 +2,65 @@
 
 use crate::{
     indexing::{
-        self,
         config::{Config, Overrides},
         embed::{self, Embedder},
         index,
         logging::{self, Logger},
-        publication::{self, IndexLock},
+        publication,
         summary::RebuildStats,
     },
     settings::Resolved,
 };
 use chrono::{DateTime, Utc};
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::path::{Path, PathBuf};
 
-const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Incrementally build or fully recompute the selected index.
+/// Discover skills and incrementally build the selected index.
 ///
 /// Uses already-resolved locations and caller-supplied build overrides; only a
 /// successful complete publication replaces the selected database.
-pub fn build(
-    resolved: &Resolved,
-    overrides: &Overrides,
-    force: bool,
-    summary: bool,
-) -> Result<i32, String> {
+pub fn build(resolved: &Resolved, overrides: &Overrides, summary: bool) -> Result<i32, String> {
     let config = Config::from_settings(resolved, overrides)?;
-    println!("using: {}", display_model(&config));
+    println!("using: {}", crate::granite::MODEL);
     print_index_location(&config)?;
     let data = config.index_path();
-    let selected_lock = IndexLock::acquire(&publication::state_dir(&data), LOCK_TIMEOUT)?;
-    let _legacy_lock = index::lock_legacy(&config)?;
     if config.inferred_root {
         println!(
             "Using inferred skills root: {}",
             config.skills.root.display()
         );
     }
-    let mut embedder = LazyEmbedder::new(&data, config.embedding.clone());
+    let mut embedder = LazyEmbedder::new(&data);
     logging::debug("starting build");
     let mut stats = RebuildStats::default();
-    let result =
-        index::rebuild_with_lock(&config, force, &mut embedder, &mut stats, &selected_lock);
+    let result = index::build_with_stats(&config, &mut embedder, &mut stats);
     if summary {
-        let mut settings = config.embedding.clone();
-        settings.model = display_model(&config);
-        print!("{}", stats.render(&settings, embedder.retry_stats()));
+        print!("{}", stats.render());
     }
     Ok(i32::from(result.is_err()))
 }
 
-/// Report the selected index without loading providers or creating model state.
+/// Refresh the selected current index from its recorded source files.
+pub fn rebuild(
+    resolved: &Resolved,
+    description: Option<&str>,
+    summary: bool,
+) -> Result<i32, String> {
+    let config = Config::for_rebuild(resolved, description);
+    println!("using: {}", crate::granite::MODEL);
+    print_index_location(&config)?;
+    let mut embedder = LazyEmbedder::new(&config.index_path());
+    let mut stats = RebuildStats::default();
+    let result = index::reembed_existing(&config, &mut embedder, &mut stats);
+    if let Err(error) = &result {
+        println!("Failed: {error}");
+    }
+    if summary {
+        print!("{}", stats.render());
+    }
+    Ok(i32::from(result.is_err()))
+}
+
+/// Report the selected index without loading the encoder or creating model state.
 pub fn stats(resolved: &Resolved, agent: Option<&str>) -> Result<i32, String> {
     let config = Config::for_inspection(resolved)?;
     print_index_location(&config)?;
@@ -65,7 +70,6 @@ pub fn stats(resolved: &Resolved, agent: Option<&str>) -> Result<i32, String> {
         print_missing_index(&data, &logger);
         return Ok(0);
     };
-    let (provider, model) = embedding_identity(&config, &manifest);
     check_agent_filter(agent, &records)?;
     let counts = scope_counts(records.iter().map(|r| r.agent.as_deref()), agent);
     let total = selected_total(agent, &counts, manifest.skill_count);
@@ -73,7 +77,7 @@ pub fn stats(resolved: &Resolved, agent: Option<&str>) -> Result<i32, String> {
     for (scope, count) in counts {
         println!("scope {scope}: {count}");
     }
-    print_manifest_details(&manifest, &provider, &model, &logger)?;
+    print_manifest_details(&manifest, &logger, &data)?;
     Ok(0)
 }
 
@@ -85,22 +89,6 @@ fn print_missing_index(data: &Path, logger: &Logger) {
     );
     println!("warnings: 0");
     println!("log: {}", logger.path().display());
-}
-
-/// The provider name and the model name to display for the index.
-fn embedding_identity(config: &Config, manifest: &index::Manifest) -> (String, String) {
-    let provider = manifest.embedding_parameters["provider"]
-        .as_str()
-        .unwrap_or("unknown");
-    let identity = manifest.embedding_parameters["model"]
-        .as_str()
-        .unwrap_or("unknown");
-    let model = if provider == "local" {
-        indexing::managed_model::display_model(&config.installation_root, identity)
-    } else {
-        identity.to_owned()
-    };
-    (provider.to_owned(), model)
 }
 
 /// Reject a malformed agent name, listing the agents that hold records.
@@ -127,9 +115,8 @@ fn selected_total(agent: Option<&str>, counts: &[(String, usize)], skill_count: 
 /// Print the manifest lines that follow the scope counts.
 fn print_manifest_details(
     manifest: &index::Manifest,
-    provider: &str,
-    model: &str,
     logger: &Logger,
+    path: &Path,
 ) -> Result<(), String> {
     let description = manifest.description.as_deref().unwrap_or("(not set)");
     println!(
@@ -138,8 +125,13 @@ fn print_manifest_details(
     );
     println!("built: {}", manifest.built_at);
     println!("age: {}", age(&manifest.built_at));
-    println!("provider: {provider}");
+    let model = manifest.embedding_parameters["model"]
+        .as_str()
+        .unwrap_or_default();
     println!("model: {model}");
+    if manifest.embedding_parameters != crate::granite::identity() {
+        println!("{}", crate::errors::stats_identity_warning(path));
+    }
     println!("warnings: {}", logger.completed_warnings()?);
     println!("log: {}", logger.path().display());
     Ok(())
@@ -193,17 +185,6 @@ fn print_index_location(config: &Config) -> Result<(), String> {
     Ok(())
 }
 
-fn display_model(config: &Config) -> String {
-    if config.embedding.provider == "local" {
-        indexing::managed_model::display_model(
-            &config.installation_root,
-            config.embedding.model_name(),
-        )
-    } else {
-        config.embedding.model_name().to_owned()
-    }
-}
-
 fn age(timestamp: &str) -> String {
     let (amount, unit) = age_unit(elapsed_seconds(timestamp));
     format!("{amount} {unit}{} ago", plural_suffix(amount))
@@ -241,51 +222,59 @@ fn plural_suffix(amount: i64) -> &'static str {
 }
 
 struct LazyEmbedder {
-    output: PathBuf,
-    settings: indexing::config::EmbeddingConfig,
-    inner: Option<Box<dyn Embedder>>,
+    directory: PathBuf,
+    cache: Option<embed::ModelCache>,
+    encoder: Option<Result<Box<dyn Embedder>, String>>,
 }
 
 impl LazyEmbedder {
-    fn new(output: &Path, settings: indexing::config::EmbeddingConfig) -> Self {
+    fn new(index: &Path) -> Self {
+        let directory = index
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
         Self {
-            output: output.to_path_buf(),
-            settings,
-            inner: None,
+            directory: directory.to_path_buf(),
+            cache: None,
+            encoder: None,
         }
+    }
+
+    fn encoder(&mut self) -> Result<&mut (dyn Embedder + 'static), String> {
+        // A failed model acquisition applies to all batches in this invocation.
+        let encoder = self.encoder.get_or_insert_with(|| {
+            self.cache
+                .take()
+                .expect("index writes prepare the model cache before embedding")
+                .load()
+        });
+        encoder.as_deref_mut().map_err(|error| error.clone())
     }
 }
 
 impl Embedder for LazyEmbedder {
-    fn retry_stats(&self) -> embed::RetryStats {
-        self.inner
-            .as_ref()
-            .map_or_else(embed::RetryStats::default, |provider| {
-                provider.retry_stats()
-            })
+    fn start(&mut self, logger: &Logger) -> Result<(), String> {
+        self.cache = Some(embed::prepare(&self.directory, Some(logger))?);
+        Ok(())
+    }
+
+    fn ensure_available(&mut self) -> Result<(), String> {
+        let folder = crate::granite::model_folder(&self.directory);
+        if !folder.is_dir() {
+            self.encoder()?;
+        }
+        Ok(())
     }
 
     fn embed_batch(&mut self, texts: &[String]) -> Vec<Result<Vec<f32>, String>> {
-        if self.inner.is_none() {
-            match embed::create_at(&self.output, &self.settings) {
-                Ok(provider) => self.inner = Some(provider),
-                Err(error) => return texts.iter().map(|_| Err(error.clone())).collect(),
-            }
+        match self.encoder() {
+            Ok(encoder) => encoder.embed_batch(texts),
+            Err(error) => texts.iter().map(|_| Err(error.clone())).collect(),
         }
-        self.inner
-            .as_mut()
-            .expect("provider initialized above")
-            .embed_batch(texts)
     }
 
     fn embed(&mut self, text: &str) -> Result<Vec<f32>, String> {
-        if self.inner.is_none() {
-            self.inner = Some(embed::create_at(&self.output, &self.settings)?);
-        }
-        self.inner
-            .as_mut()
-            .expect("provider initialized above")
-            .embed(text)
+        self.encoder()?.embed(text)
     }
 }
 

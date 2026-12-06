@@ -1,6 +1,27 @@
 use skill_finder::indexing as skill_indexer;
 
-use skill_indexer::preprocess::{PREPROCESSING_VERSION, normalize, skill_text};
+use skill_indexer::preprocess::{PREPROCESSING_VERSION, change_key, normalize, skill_text};
+
+#[test]
+fn change_keys_keep_letters_digits_and_word_order() {
+    // Canonical normalization, case, and syntax may vary without changing the key.
+    for (left, right) in [
+        ("Review Rust code!", "review  rust-code"),
+        ("é", "e\u{301}"),
+        ("C++", "C#"),
+    ] {
+        assert_eq!(change_key(left), change_key(right));
+    }
+    for (left, right) in [
+        ("Review", "Audit"),
+        ("v2", "v3"),
+        ("Łódź", "lodz"),
+        ("Rust code", "code Rust"),
+    ] {
+        assert_ne!(change_key(left), change_key(right));
+    }
+    assert_eq!(change_key("编程 ١²½"), "编程١");
+}
 
 #[test]
 fn removes_frontmatter_closed_by_yaml_marker_within_first_fifty_lines() {
@@ -111,7 +132,7 @@ fn collapses_whitespace_trims_and_lowercases() {
 }
 
 #[test]
-fn normalization_is_idempotent_and_version_is_one() {
+fn normalization_is_idempotent_and_version_is_two() {
     // Stable normalization lets the indexer and finder share versioned output.
     let once = normalize("## Hello **WORLD** https://example.test");
     assert_eq!(normalize(&once), once);

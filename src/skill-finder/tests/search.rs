@@ -51,6 +51,32 @@ fn ranks_cosine_similarity_including_nested_and_duplicate_records() {
 }
 
 #[test]
+fn cosine_ranks_by_direction_independent_of_vector_length() {
+    // A long vector with a larger dot product loses to the more aligned direction.
+    let records = [
+        record(
+            "long",
+            "/skills/long/SKILL.md",
+            vec![20.0, 20.0],
+            false,
+            false,
+        ),
+        record(
+            "aligned",
+            "/skills/aligned/SKILL.md",
+            vec![2.0, 0.0],
+            false,
+            false,
+        ),
+    ];
+    let results = search::rank(&[5.0, 0.0], &records, 2).unwrap();
+    assert_eq!(results[0].name, "aligned");
+    assert_eq!(results[0].score, 1.0);
+    assert_eq!(results[1].name, "long");
+    assert!((results[1].score - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+}
+
+#[test]
 fn sorts_ties_by_name_then_file_before_applying_the_cap() {
     // The cap selects the first records in bytewise tie order, even within a split group.
     let records = vec![

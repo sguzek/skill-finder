@@ -830,7 +830,7 @@ fn resolved_values_drop_location_keys_and_keep_other_settings() {
     .unwrap();
     fs::write(
         bin.join("skill-finder.toml"),
-        "[embedding]\nprovider = 'local'\n",
+        "[skills]\ninclude_dirs = ['tools']\n",
     )
     .unwrap();
     let explicit = temp.path().join("selected.toml");
@@ -849,8 +849,8 @@ fn resolved_values_drop_location_keys_and_keep_other_settings() {
         Some(7)
     );
     assert_eq!(
-        resolved.values["embedding"]["provider"].as_str(),
-        Some("local")
+        resolved.values["skills"]["include_dirs"][0].as_str(),
+        Some("tools")
     );
 }
 

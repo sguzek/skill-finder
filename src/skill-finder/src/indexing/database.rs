@@ -1,13 +1,16 @@
 //! SQLite snapshot serialization and validation for the indexer.
 
-use crate::indexing::index::{self, Manifest, SkillRecord};
+use crate::granite;
+use crate::indexing::index::{Manifest, SCHEMA_VERSION, SkillRecord};
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 
 const EXTENSION_VERSION: &str = "0.1.9";
-const SCHEMA_VERSION: u32 = 5;
+const BUILD_REMEDY: &str = " Run skill-finder build to create a usable index.";
 const MANDATORY: [&str; 6] = [
     "embedding_parameters",
     "built_at",
@@ -32,14 +35,20 @@ fn register_extension() {
 }
 
 fn fail(path: &Path, message: &str) -> String {
+    format!("SQLite index {} {message}.{BUILD_REMEDY}", path.display())
+}
+
+/// Give read errors from the index-only command a remedy that can recreate the index.
+pub(crate) fn build_remedy(path: &Path, error: &str) -> String {
+    let reason = error.strip_suffix(BUILD_REMEDY).unwrap_or(error);
     format!(
-        "SQLite index {} {message}. Rebuild the index with skill-finder rebuild.",
+        "{reason} Run skill-finder build --index-path \"{}\" to create a usable index.",
         path.display()
     )
 }
 
-fn profile(dimensions: usize) -> Value {
-    json!({"version":1,"representation":"dense_f32","dimensions":dimensions,"metric":"cosine","aggregation":"single_vector","lexical_tokenizer":"unicode61","preprocessing_version":2})
+fn profile(dimensions: usize, preprocessing: u64) -> Value {
+    json!({"version":1,"representation":"dense_f32","dimensions":dimensions,"metric":"cosine","aggregation":"single_vector","lexical_tokenizer":"unicode61","preprocessing_version":preprocessing})
 }
 
 fn vector_bytes(vector: &[f32]) -> Vec<u8> {
@@ -75,12 +84,23 @@ pub fn write(
     records: &[SkillRecord],
     prior_ids: &BTreeMap<String, i64>,
 ) -> Result<(), String> {
+    write_reusing(path, manifest, records, prior_ids, &BTreeMap::new())
+}
+
+/// Publish current vectors and byte-for-byte copies of explicitly reusable vectors.
+pub(crate) fn write_reusing(
+    path: &Path,
+    manifest: &Manifest,
+    records: &[SkillRecord],
+    prior_ids: &BTreeMap<String, i64>,
+    reused: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
     register_extension();
-    let dimensions = check_input(path, manifest, records)?;
+    let dimensions = check_input(path, manifest, records, reused)?;
     let connection = open_writer(path)?;
     create_schema(&connection, path, dimensions)?;
     let tx = begin_transaction(&connection, path)?;
-    insert_skills(&tx, path, manifest, records, prior_ids)?;
+    insert_skills(&tx, path, records, prior_ids, reused)?;
     insert_dictionary(&tx, path, manifest)?;
     insert_metadata(&tx, path, manifest, records.len(), dimensions)?;
     set_user_version(&tx, path)?;
@@ -89,11 +109,16 @@ pub fn write(
     read(path).map(|_| ())
 }
 
-/// Check the manifest, the vectors and the digests, in that order, before any file is created.
-fn check_input(path: &Path, manifest: &Manifest, records: &[SkillRecord]) -> Result<usize, String> {
+/// Check the manifest and vectors before any file is created.
+fn check_input(
+    path: &Path,
+    manifest: &Manifest,
+    records: &[SkillRecord],
+    reused: &BTreeMap<String, Vec<u8>>,
+) -> Result<usize, String> {
     check_manifest_counts(path, manifest, records)?;
-    let dimensions = check_vectors(path, records)?;
-    check_digests(path, manifest, records)?;
+    let dimensions = check_vectors(path, records, reused)?;
+    check_db_metadata(manifest, dimensions, path)?;
     Ok(dimensions)
 }
 
@@ -110,12 +135,23 @@ fn check_manifest_counts(
 }
 
 /// Reject an empty or inconsistent vector set; return the shared vector dimension.
-fn check_vectors(path: &Path, records: &[SkillRecord]) -> Result<usize, String> {
-    let dimensions = records.first().map_or(0, |record| record.embedding.len());
+fn check_vectors(
+    path: &Path,
+    records: &[SkillRecord],
+    reused: &BTreeMap<String, Vec<u8>>,
+) -> Result<usize, String> {
+    let dimensions = records.first().map_or(0, |record| {
+        reused
+            .get(&record.file)
+            .map_or(record.embedding.len(), |bytes| bytes.len() / 4)
+    });
     if dimensions == 0
-        || !records
-            .iter()
-            .all(|record| vector_is_valid(record, dimensions))
+        || !records.iter().all(|record| {
+            reused.get(&record.file).map_or_else(
+                || vector_is_valid(record, dimensions),
+                |bytes| valid_vector_bytes(bytes, dimensions),
+            )
+        })
     {
         return Err(fail(
             path,
@@ -130,19 +166,14 @@ fn vector_is_valid(record: &SkillRecord, dimensions: usize) -> bool {
     record.embedding.len() == dimensions && record.embedding.iter().all(|value| value.is_finite())
 }
 
-/// Reject a digest map that does not hold exactly one digest for each record path.
-fn check_digests(path: &Path, manifest: &Manifest, records: &[SkillRecord]) -> Result<(), String> {
-    if manifest.file_md5.len() != records.len()
-        || records
+/// Check copied vectors without decoding them into floats.
+fn valid_vector_bytes(bytes: &[u8], dimensions: usize) -> bool {
+    dimensions.checked_mul(4) == Some(bytes.len())
+        && bytes
+            .as_chunks::<4>()
+            .0
             .iter()
-            .any(|record| !manifest.file_md5.contains_key(&record.file))
-    {
-        return Err(fail(
-            path,
-            "has source digests that do not match its skills",
-        ));
-    }
-    Ok(())
+            .all(|chunk| u32::from_le_bytes(*chunk) & 0x7f80_0000 != 0x7f80_0000)
 }
 
 /// Create the SQLite file and switch it to the rollback journal mode.
@@ -166,7 +197,6 @@ fn create_schema(connection: &Connection, path: &Path, dimensions: usize) -> Res
         CREATE TABLE metadata(key TEXT PRIMARY KEY REFERENCES metadata_keys(key),value TEXT NOT NULL);
         CREATE TABLE metadata_keys(key TEXT PRIMARY KEY,mandatory INTEGER NOT NULL CHECK(mandatory IN (0,1)),description TEXT NOT NULL);
         CREATE TABLE skills(skill_id INTEGER PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,file TEXT NOT NULL UNIQUE,embedding_text TEXT NOT NULL,nested INTEGER NOT NULL CHECK(nested IN (0,1)),duplicate INTEGER NOT NULL CHECK(duplicate IN (0,1)),agent TEXT);
-        CREATE TABLE source_digests(skill_id INTEGER PRIMARY KEY REFERENCES skills(skill_id),md5 TEXT NOT NULL);
         CREATE VIRTUAL TABLE skill_fts USING fts5(description,tokenize='unicode61');")
         .and_then(|_| connection.execute_batch(&format!("CREATE VIRTUAL TABLE skill_vectors USING vec0(skill_id INTEGER PRIMARY KEY,embedding float[{dimensions}] distance_metric=cosine);")))
         .map_err(|error| fail(path, &format!("schema creation failed: {error}")))
@@ -182,13 +212,13 @@ fn begin_transaction<'a>(
         .map_err(|error| fail(path, &format!("transaction failed: {error}")))
 }
 
-/// Insert every record with its stable ID, digest, vector and full-text row.
+/// Insert every record with its stable ID, vector and full-text row.
 fn insert_skills(
     tx: &Connection,
     path: &Path,
-    manifest: &Manifest,
     records: &[SkillRecord],
     prior_ids: &BTreeMap<String, i64>,
+    reused: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(), String> {
     let mut used = HashSet::new();
     let mut next_id = first_new_id(prior_ids);
@@ -196,8 +226,11 @@ fn insert_skills(
         let id = stable_id(prior_ids, &record.file, &mut next_id);
         claim_id(&mut used, id, path)?;
         insert_skill(tx, path, id, record)?;
-        insert_digest(tx, path, id, &manifest.file_md5[&record.file])?;
-        insert_vector(tx, path, id, &record.embedding)?;
+        let blob = match reused.get(&record.file) {
+            Some(bytes) => std::borrow::Cow::Borrowed(bytes.as_slice()),
+            None => std::borrow::Cow::Owned(vector_bytes(&record.embedding)),
+        };
+        insert_vector(tx, path, id, &blob)?;
         insert_lexical(tx, path, id, &record.description)?;
     }
     Ok(())
@@ -250,18 +283,11 @@ fn insert_skill(tx: &Connection, path: &Path, id: i64, record: &SkillRecord) -> 
     Ok(())
 }
 
-/// Insert the source digest of one skill.
-fn insert_digest(tx: &Connection, path: &Path, id: i64, md5: &str) -> Result<(), String> {
-    tx.execute("INSERT INTO source_digests VALUES(?1,?2)", params![id, md5])
-        .map_err(|error| fail(path, &format!("digest insertion failed: {error}")))?;
-    Ok(())
-}
-
 /// Insert the vector of one skill.
-fn insert_vector(tx: &Connection, path: &Path, id: i64, embedding: &[f32]) -> Result<(), String> {
+fn insert_vector(tx: &Connection, path: &Path, id: i64, embedding: &[u8]) -> Result<(), String> {
     tx.execute(
         "INSERT INTO skill_vectors(skill_id,embedding) VALUES(?1,?2)",
-        params![id, vector_bytes(embedding)],
+        params![id, embedding],
     )
     .map_err(|error| fail(path, &format!("vector insertion failed: {error}")))?;
     Ok(())
@@ -341,7 +367,10 @@ fn metadata_entries(
         ("skill_count", json!(count)),
         ("extension_name", json!("sqlite-vec")),
         ("extension_version", json!(EXTENSION_VERSION)),
-        ("retrieval_profile", profile(dimensions)),
+        (
+            "retrieval_profile",
+            profile(dimensions, preprocessing(&manifest.embedding_parameters)),
+        ),
     ]
 }
 
@@ -385,6 +414,21 @@ fn close_writer(connection: Connection, path: &Path) -> Result<(), String> {
 
 /// Read and validate a self-contained schema-5 SQLite snapshot.
 pub fn read(path: &Path) -> Result<(Manifest, Vec<SkillRecord>), String> {
+    let (_, manifest, records) = read_snapshot(path, true)?;
+    Ok((manifest, records))
+}
+
+/// Read recorded metadata and skill fields without decoding any old vectors.
+pub(crate) fn read_for_rebuild(
+    path: &Path,
+) -> Result<(Connection, Manifest, Vec<SkillRecord>), String> {
+    read_snapshot(path, false)
+}
+
+fn read_snapshot(
+    path: &Path,
+    with_vectors: bool,
+) -> Result<(Connection, Manifest, Vec<SkillRecord>), String> {
     register_extension();
     check_snapshot_file(path)?;
     let connection = open_snapshot(path)?;
@@ -399,13 +443,13 @@ pub fn read(path: &Path) -> Result<(Manifest, Vec<SkillRecord>), String> {
     check_storage_profile(&values, dimensions, path)?;
     validate_tables(&connection, path, dimensions)?;
     let count = values["skill_count"].as_u64().unwrap_or(u64::MAX) as usize;
-    let (records, digests) = read_records(&connection, path, dimensions)?;
+    let records = read_records(&connection, path, dimensions, with_vectors)?;
     let skill_count = count_rows(&connection, "skills", path)?;
-    check_skill_counts(records.len(), digests.len(), skill_count, count, path)?;
+    check_skill_counts(records.len(), skill_count, count, path)?;
     check_orphan_counts(&connection, path, count)?;
-    let manifest = build_manifest(&values, digests, count);
-    check_db_metadata(&manifest, &records, dimensions, path)?;
-    Ok((manifest, records))
+    let manifest = build_manifest(&values, count);
+    check_db_metadata(&manifest, dimensions, path)?;
+    Ok((connection, manifest, records))
 }
 
 /// Reject a path that is not a regular file, has a sidecar, or has a bad header.
@@ -423,10 +467,26 @@ fn check_is_file(path: &Path) -> Result<(), String> {
     Err(fail(path, "does not exist or is not a file"))
 }
 
-/// Reject a snapshot that has a SQLite -wal, -shm or -journal sidecar file.
-fn check_no_sidecars(path: &Path) -> Result<(), String> {
+/// Check whether the selected file exists without treating an access error as missing.
+pub(crate) fn index_exists(path: &Path) -> Result<bool, String> {
+    path.try_exists()
+        .map_err(|error| fail(path, &error.to_string()))
+}
+
+/// Check that an existing destination is a readable file before considering replacement.
+pub(crate) fn check_readable_file(path: &Path) -> Result<(), String> {
+    check_is_file(path)?;
+    File::open(path)
+        .map(|_| ())
+        .map_err(|error| fail(path, &error.to_string()))
+}
+
+/// A snapshot with SQLite sidecars cannot be read or safely replaced.
+pub(crate) fn check_no_sidecars(path: &Path) -> Result<(), String> {
     for suffix in ["-wal", "-shm", "-journal"] {
-        if sidecar_exists(path, suffix) {
+        let mut full_path = path.as_os_str().to_owned();
+        full_path.push(suffix);
+        if index_exists(Path::new(&full_path))? {
             return Err(fail(
                 path,
                 "has a SQLite sidecar and is not a standalone snapshot",
@@ -436,20 +496,11 @@ fn check_no_sidecars(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Report whether the snapshot folder holds the named sidecar file.
-fn sidecar_exists(path: &Path, suffix: &str) -> bool {
-    path.with_file_name(format!(
-        "{}{}",
-        path.file_name().unwrap_or_default().to_string_lossy(),
-        suffix
-    ))
-    .exists()
-}
-
 /// Reject a file whose header does not mark a standalone rollback-journal database.
 fn check_header(path: &Path) -> Result<(), String> {
-    let header = std::fs::read(path).map_err(|error| fail(path, &error.to_string()))?;
-    if header.len() < 20 || header[18] != 1 || header[19] != 1 {
+    let mut header = [0; 20];
+    let mut file = File::open(path).map_err(|error| fail(path, &error.to_string()))?;
+    if file.read_exact(&mut header).is_err() || header[18] != 1 || header[19] != 1 {
         return Err(fail(path, "is not a standalone rollback-journal database"));
     }
     Ok(())
@@ -557,7 +608,8 @@ fn check_description_type(values: &BTreeMap<String, Value>, path: &Path) -> Resu
 fn storage_dimensions(values: &BTreeMap<String, Value>) -> usize {
     values["retrieval_profile"]["dimensions"]
         .as_u64()
-        .unwrap_or(0) as usize
+        .and_then(|dimensions| usize::try_from(dimensions).ok())
+        .unwrap_or(0)
 }
 
 /// Reject a storage profile that is empty or differs from the expected profile.
@@ -566,10 +618,19 @@ fn check_storage_profile(
     dimensions: usize,
     path: &Path,
 ) -> Result<(), String> {
-    if dimensions == 0 || values["retrieval_profile"] != profile(dimensions) {
+    let identity = &values["embedding_parameters"];
+    if dimensions == 0
+        || values["retrieval_profile"] != profile(dimensions, preprocessing(identity))
+    {
         return Err(fail(path, "uses an incompatible storage profile"));
     }
     Ok(())
+}
+
+fn preprocessing(identity: &Value) -> u64 {
+    identity["preprocessing_version"]
+        .as_u64()
+        .unwrap_or_default()
 }
 
 /// One skill row as read from SQLite, before validation.
@@ -578,33 +639,51 @@ struct RawSkill {
     record: SkillRecord,
     nested: i64,
     duplicate: i64,
-    digest: String,
     lexical: String,
 }
 
-/// Read and validate every skill row; return the records and their digests keyed by file.
+/// Read every validated skill row, optionally decoding its vector.
 fn read_records(
     connection: &Connection,
     path: &Path,
     dimensions: usize,
-) -> Result<(Vec<SkillRecord>, BTreeMap<String, String>), String> {
+    with_vectors: bool,
+) -> Result<Vec<SkillRecord>, String> {
     let mut records = Vec::new();
-    let mut digests = BTreeMap::new();
-    let mut statement = connection.prepare("SELECT s.skill_id,s.name,s.description,s.file,s.embedding_text,s.nested,s.duplicate,d.md5,v.embedding,f.description,s.agent FROM skills s JOIN source_digests d USING(skill_id) JOIN skill_vectors v USING(skill_id) JOIN skill_fts f ON f.rowid=s.skill_id ORDER BY s.file").map_err(|error| fail(path, &error.to_string()))?;
+    let mut statement = connection
+        .prepare(
+            "SELECT s.skill_id,s.name,s.description,s.file,s.embedding_text,s.nested,s.duplicate,
+         CASE WHEN ?1 THEN v.embedding END,f.description,s.agent
+         FROM skills s JOIN skill_vectors v USING(skill_id) JOIN skill_fts f ON f.rowid=s.skill_id
+         ORDER BY s.file",
+        )
+        .map_err(|error| fail(path, &error.to_string()))?;
     let rows = statement
-        .query_map([], raw_skill)
+        .query_map([with_vectors], raw_skill)
         .map_err(|error| fail(path, &error.to_string()))?;
     for row in rows {
         let raw = row.map_err(|error| fail(path, &error.to_string()))?;
-        check_raw_skill(&raw, dimensions, path)?;
-        let (digest, record) = into_record(raw);
-        digests.insert(record.file.clone(), digest);
-        records.push(record);
+        check_raw_skill(&raw, with_vectors.then_some(dimensions), path)?;
+        records.push(into_record(raw));
     }
-    Ok((records, digests))
+    Ok(records)
 }
 
-/// Map one skill row, reading the columns in the order the reader always used.
+/// Read a supported snapshot's reusable vector as its original bytes.
+pub(crate) fn read_vector_bytes(
+    connection: &Connection,
+    path: &Path,
+    id: i64,
+) -> Result<Vec<u8>, String> {
+    connection
+        .query_row(
+            "SELECT embedding FROM skill_vectors WHERE skill_id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(|error| fail(path, &error.to_string()))
+}
+
 fn raw_skill(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawSkill> {
     let skill_id: i64 = row.get(0)?;
     let record = SkillRecord {
@@ -614,16 +693,19 @@ fn raw_skill(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawSkill> {
         embedding_text: row.get(4)?,
         nested: false,
         duplicate: false,
-        agent: row.get(10)?,
-        embedding: decode_embedding(&row.get::<_, Vec<u8>>(8)?)?,
+        agent: row.get(9)?,
+        embedding: row
+            .get::<_, Option<Vec<u8>>>(7)?
+            .map(|bytes| decode_embedding(&bytes))
+            .transpose()?
+            .unwrap_or_default(),
     };
     Ok(RawSkill {
         skill_id,
         record,
         nested: row.get(5)?,
         duplicate: row.get(6)?,
-        digest: row.get(7)?,
-        lexical: row.get(9)?,
+        lexical: row.get(8)?,
     })
 }
 
@@ -641,13 +723,12 @@ fn decode_embedding(bytes: &[u8]) -> rusqlite::Result<Vec<f32>> {
 }
 
 /// Run the per-row checks in their original order.
-fn check_raw_skill(raw: &RawSkill, dimensions: usize, path: &Path) -> Result<(), String> {
+fn check_raw_skill(raw: &RawSkill, dimensions: Option<usize>, path: &Path) -> Result<(), String> {
     check_skill_id(raw.skill_id, path)?;
     check_flags(raw.nested, raw.duplicate, path)?;
     check_agent(&raw.record, path)?;
     check_vector_and_lexical(&raw.record, &raw.lexical, dimensions, path)?;
-    check_text_and_path(&raw.record, path)?;
-    check_digest(&raw.digest, path)
+    check_text_and_path(&raw.record, path)
 }
 
 /// Reject a skill ID that is zero or negative.
@@ -685,12 +766,11 @@ fn check_agent(record: &SkillRecord, path: &Path) -> Result<(), String> {
 fn check_vector_and_lexical(
     record: &SkillRecord,
     lexical: &str,
-    dimensions: usize,
+    dimensions: Option<usize>,
     path: &Path,
 ) -> Result<(), String> {
     if lexical != record.description
-        || record.embedding.len() != dimensions
-        || record.embedding.iter().any(|value| !value.is_finite())
+        || dimensions.is_some_and(|size| !vector_is_valid(record, size))
     {
         return Err(fail(
             path,
@@ -714,20 +794,12 @@ fn check_text_and_path(record: &SkillRecord, path: &Path) -> Result<(), String> 
     Ok(())
 }
 
-/// Reject a source digest that is not 32 hexadecimal characters.
-fn check_digest(digest: &str, path: &Path) -> Result<(), String> {
-    if digest.len() != 32 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(fail(path, "contains an invalid source digest"));
-    }
-    Ok(())
-}
-
-/// Apply the stored nested and duplicate flags, and split off the digest.
-fn into_record(raw: RawSkill) -> (String, SkillRecord) {
+/// Apply the stored nested and duplicate flags.
+fn into_record(raw: RawSkill) -> SkillRecord {
     let mut record = raw.record;
     record.nested = raw.nested == 1;
     record.duplicate = raw.duplicate == 1;
-    (raw.digest, record)
+    record
 }
 
 /// Count the rows of one table.
@@ -739,52 +811,41 @@ fn count_rows(connection: &Connection, table: &str, path: &Path) -> Result<usize
         .map_err(|error| fail(path, &error.to_string()))
 }
 
-/// Reject a skill count that differs from the records, the digests or the skills table.
+/// Reject a skill count that differs from the records or the skills table.
 fn check_skill_counts(
     records: usize,
-    digests: usize,
     skill_count: usize,
     count: usize,
     path: &Path,
 ) -> Result<(), String> {
-    if records != count || digests != count || skill_count != count {
+    if records != count || skill_count != count {
         return Err(fail(
             path,
-            "has inconsistent skill, vector, or digest row counts",
+            "has inconsistent skill, vector, or lexical row counts",
         ));
     }
     Ok(())
 }
 
-/// Reject lexical, vector or digest rows that have no matching skill.
+/// Reject lexical or vector rows that have no matching skill.
 fn check_orphan_counts(connection: &Connection, path: &Path, count: usize) -> Result<(), String> {
     let counts = [
         count_rows(connection, "skill_fts", path)?,
         count_rows(connection, "skill_vectors", path)?,
-        count_rows(connection, "source_digests", path)?,
     ];
-    if counts != [count, count, count] {
-        return Err(fail(
-            path,
-            "contains orphan lexical, vector, or digest rows",
-        ));
+    if counts != [count, count] {
+        return Err(fail(path, "contains orphan lexical or vector rows"));
     }
     Ok(())
 }
 
-/// Build the manifest from the validated metadata and digests.
-fn build_manifest(
-    values: &BTreeMap<String, Value>,
-    digests: BTreeMap<String, String>,
-    count: usize,
-) -> Manifest {
+/// Build the manifest from the validated metadata.
+fn build_manifest(values: &BTreeMap<String, Value>, count: usize) -> Manifest {
     Manifest {
         schema_version: SCHEMA_VERSION,
         embedding_parameters: values["embedding_parameters"].clone(),
         built_at: values["built_at"].as_str().unwrap_or_default().to_owned(),
         skill_count: count,
-        skills_md5: String::new(),
-        file_md5: digests,
         description: values
             .get("description")
             .and_then(Value::as_str)
@@ -793,13 +854,8 @@ fn build_manifest(
 }
 
 /// Reject a snapshot whose build time or embedding identity is invalid.
-fn check_db_metadata(
-    manifest: &Manifest,
-    records: &[SkillRecord],
-    dimensions: usize,
-    path: &Path,
-) -> Result<(), String> {
-    if valid_db_metadata(manifest, records, dimensions) {
+fn check_db_metadata(manifest: &Manifest, dimensions: usize, path: &Path) -> Result<(), String> {
+    if valid_identity_shape(manifest, dimensions) {
         return Ok(());
     }
     Err(fail(
@@ -930,30 +986,12 @@ fn check_documented(
     Ok(())
 }
 
-fn valid_db_metadata(manifest: &Manifest, records: &[SkillRecord], dimensions: usize) -> bool {
-    valid_identity_shape(manifest, dimensions)
-        && records.iter().all(|record| valid_skill_path(&record.file))
-        && index::valid_metadata(manifest, records)
-}
-
-/// Check the endpoint rule, the UTC build time, the preprocessing version and the identity dimension.
+/// Validate the full stored identity, its vector count, and the publication timestamp.
 fn valid_identity_shape(manifest: &Manifest, dimensions: usize) -> bool {
     let identity = &manifest.embedding_parameters;
-    valid_endpoint(identity)
+    granite::valid_identity(identity)
+        && identity["dimensions"].as_u64() == Some(dimensions as u64)
         && valid_build_time(&manifest.built_at)
-        && identity["preprocessing_version"].as_u64() == Some(2)
-        && identity["dimensions"]
-            .as_u64()
-            .is_none_or(|size| size as usize == dimensions)
-}
-
-/// Local and CLI identities carry no endpoint; every other provider must carry one.
-fn valid_endpoint(identity: &Value) -> bool {
-    if matches!(identity["provider"].as_str(), Some("local" | "cli")) {
-        identity.get("endpoint").is_none()
-    } else {
-        identity.get("endpoint").is_some()
-    }
 }
 
 /// Check that a build time parses as RFC 3339 and is expressed in UTC.
@@ -996,6 +1034,14 @@ fn valid_part(part: &str) -> bool {
 pub fn skill_ids(path: &Path) -> Result<BTreeMap<String, i64>, String> {
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|error| fail(path, &error.to_string()))?;
+    read_skill_ids(&connection, path)
+}
+
+/// Read the stable IDs from an already-open snapshot.
+pub(crate) fn read_skill_ids(
+    connection: &Connection,
+    path: &Path,
+) -> Result<BTreeMap<String, i64>, String> {
     let mut result = BTreeMap::new();
     let mut statement = connection
         .prepare("SELECT file,skill_id FROM skills")
@@ -1035,13 +1081,6 @@ mod refactor_tests {
     }
 
     #[test]
-    fn check_digest_accepts_32_hex_digits_and_rejects_other_text() {
-        assert!(check_digest("d41d8cd98f00b204e9800998ecf8427e", at()).is_ok());
-        assert!(check_digest("d41d8cd98f00b204e9800998ecf8427", at()).is_err());
-        assert!(check_digest("g41d8cd98f00b204e9800998ecf8427e", at()).is_err());
-    }
-
-    #[test]
     fn valid_part_rejects_empty_dot_and_dot_dot_segments() {
         assert!(valid_part("demo"));
         assert!(!valid_part(""));
@@ -1063,15 +1102,6 @@ mod refactor_tests {
         assert!(!has_drive_prefix("d:a"));
         assert!(!has_drive_prefix("1:/a"));
         assert!(!has_drive_prefix("d"));
-    }
-
-    #[test]
-    fn valid_endpoint_forbids_an_endpoint_for_local_and_cli_identities() {
-        assert!(valid_endpoint(&json!({"provider":"local"})));
-        assert!(valid_endpoint(&json!({"provider":"cli"})));
-        assert!(!valid_endpoint(&json!({"provider":"local","endpoint":"x"})));
-        assert!(valid_endpoint(&json!({"provider":"api","endpoint":"x"})));
-        assert!(!valid_endpoint(&json!({"provider":"api"})));
     }
 
     #[test]
@@ -1118,12 +1148,12 @@ mod refactor_tests {
 
     #[test]
     fn check_skill_counts_requires_every_count_to_match() {
-        assert!(check_skill_counts(2, 2, 2, 2, at()).is_ok());
+        assert!(check_skill_counts(2, 2, 2, at()).is_ok());
         assert_eq!(
-            check_skill_counts(2, 2, 3, 2, at()),
+            check_skill_counts(2, 3, 2, at()),
             Err(fail(
                 at(),
-                "has inconsistent skill, vector, or digest row counts"
+                "has inconsistent skill, vector, or lexical row counts"
             ))
         );
     }
@@ -1157,19 +1187,9 @@ mod refactor_tests {
     fn manifest_with(files: &[&str]) -> Manifest {
         Manifest {
             schema_version: SCHEMA_VERSION,
-            embedding_parameters: json!({}),
-            built_at: String::new(),
+            embedding_parameters: json!({"model":"test-model","dimensions":2,"preprocessing_version":2}),
+            built_at: "2026-01-01T00:00:00Z".into(),
             skill_count: files.len(),
-            skills_md5: String::new(),
-            file_md5: files
-                .iter()
-                .map(|file| {
-                    (
-                        (*file).to_owned(),
-                        "d41d8cd98f00b204e9800998ecf8427e".to_owned(),
-                    )
-                })
-                .collect(),
             description: None,
         }
     }
@@ -1221,9 +1241,19 @@ mod refactor_tests {
 
     #[test]
     fn check_vectors_returns_the_dimension_or_rejects_empty_and_mixed_vectors() {
-        assert_eq!(check_vectors(at(), &[skill("a", vec![1.0, 2.0])]), Ok(2));
-        assert!(check_vectors(at(), &[]).is_err());
-        assert!(check_vectors(at(), &[skill("a", vec![1.0]), skill("b", vec![1.0, 2.0])]).is_err());
+        assert_eq!(
+            check_vectors(at(), &[skill("a", vec![1.0, 2.0])], &BTreeMap::new()),
+            Ok(2)
+        );
+        assert!(check_vectors(at(), &[], &BTreeMap::new()).is_err());
+        assert!(
+            check_vectors(
+                at(),
+                &[skill("a", vec![1.0]), skill("b", vec![1.0, 2.0])],
+                &BTreeMap::new()
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1239,17 +1269,12 @@ mod refactor_tests {
     }
 
     #[test]
-    fn check_digests_requires_one_digest_per_record() {
-        let one = [skill("a", vec![1.0])];
-        assert!(check_digests(at(), &manifest_with(&["a"]), &one).is_ok());
-        assert!(check_digests(at(), &manifest_with(&["a", "b"]), &one).is_err());
-        assert!(check_digests(at(), &manifest_with(&["b"]), &one).is_err());
-    }
-
-    #[test]
     fn check_input_returns_the_dimension_of_a_valid_manifest() {
         let one = [skill("a", vec![1.0, 2.0])];
-        assert_eq!(check_input(at(), &manifest_with(&["a"]), &one), Ok(2));
+        assert_eq!(
+            check_input(at(), &manifest_with(&["a"]), &one, &BTreeMap::new()),
+            Ok(2)
+        );
     }
 
     #[test]
@@ -1274,7 +1299,7 @@ mod refactor_tests {
             ]
         );
         assert_eq!(entries[2].1, json!(1));
-        assert_eq!(entries[5].1, profile(2));
+        assert_eq!(entries[5].1, profile(2, 2));
     }
 
     #[test]
@@ -1289,12 +1314,12 @@ mod refactor_tests {
         let connection = schema_in_memory();
         let tables: i64 = connection
             .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE name IN ('metadata','metadata_keys','skills','source_digests','skill_fts','skill_vectors')",
+                "SELECT count(*) FROM sqlite_master WHERE name IN ('metadata','metadata_keys','skills','skill_fts','skill_vectors')",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(tables, 6);
+        assert_eq!(tables, 5);
     }
 
     #[test]
@@ -1310,8 +1335,7 @@ mod refactor_tests {
     fn insert_helpers_write_one_row_each_to_their_tables() {
         let connection = schema_in_memory();
         assert!(insert_skill(&connection, at(), 1, &skill("a", vec![1.0, 2.0])).is_ok());
-        assert!(insert_digest(&connection, at(), 1, "d41d8cd98f00b204e9800998ecf8427e").is_ok());
-        assert!(insert_vector(&connection, at(), 1, &[1.0, 2.0]).is_ok());
+        assert!(insert_vector(&connection, at(), 1, &vector_bytes(&[1.0, 2.0])).is_ok());
         assert!(insert_lexical(&connection, at(), 1, "A demo skill").is_ok());
         let rows: i64 = connection
             .query_row("SELECT count(*) FROM skill_fts", [], |row| row.get(0))
@@ -1322,9 +1346,17 @@ mod refactor_tests {
     #[test]
     fn insert_skills_writes_every_record_with_its_stable_id() {
         let connection = schema_in_memory();
-        let manifest = manifest_with(&["a"]);
         let records = [skill("a", vec![1.0, 2.0])];
-        assert!(insert_skills(&connection, at(), &manifest, &records, &BTreeMap::new()).is_ok());
+        assert!(
+            insert_skills(
+                &connection,
+                at(),
+                &records,
+                &BTreeMap::new(),
+                &BTreeMap::new()
+            )
+            .is_ok()
+        );
         let id: i64 = connection
             .query_row("SELECT skill_id FROM skills", [], |row| row.get(0))
             .unwrap();

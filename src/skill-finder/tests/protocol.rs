@@ -1,32 +1,9 @@
-#[path = "../src/protocol.rs"]
-mod protocol;
-
-use protocol::{
+use serde_json::json;
+use skill_finder::errors;
+use skill_finder::protocol::{
     Request, RequestBatch, error_response, parse_command, parse_command_batch, parse_json,
     parse_json_batch,
 };
-use serde_json::json;
-use skill_finder::{errors, preprocess};
-
-#[test]
-fn session_prepare_operation_is_accepted_without_a_vector() {
-    // The agent must be able to obtain exact embedding input before calling its embedding tool.
-    assert!(parse_json(r#"{"tool":"skill_prepare_query","query":"code review"}"#, 5).is_ok());
-}
-
-#[test]
-fn session_vectors_require_identity_and_reject_zero_or_non_numeric_values() {
-    // Caller-supplied vectors cannot silently bypass embedding-space validation.
-    for fields in [
-        json!({"embedding":[1,0]}),
-        json!({"embedding":[0,0],"embedding_parameters":{"model":"fixture"}}),
-        json!({"embedding":["private",1],"embedding_parameters":{"model":"fixture"}}),
-    ] {
-        let mut input = fields;
-        input["query"] = json!("code review");
-        assert!(parse_json(&input.to_string(), 5).is_err());
-    }
-}
 
 #[test]
 fn parses_valid_json_request_and_keeps_raw_query() {
@@ -41,8 +18,6 @@ fn parses_valid_json_request_and_keeps_raw_query() {
             query: "  Rust **Review**  ".into(),
             top_n: 7,
             debug: false,
-            prepare: false,
-            external_embedding: None
         })
     );
 }
@@ -57,8 +32,6 @@ fn parses_valid_json_request_without_optional_fields() {
             query: "code review".into(),
             top_n: 4,
             debug: false,
-            prepare: false,
-            external_embedding: None
         })
     );
 }
@@ -110,16 +83,12 @@ fn parses_json_batch_of_strings_and_objects() {
                     query: "code review".into(),
                     top_n: 5,
                     debug: false,
-                    prepare: false,
-                    external_embedding: None
                 },
                 Request {
                     agent: None,
                     query: "write tests".into(),
                     top_n: 3,
                     debug: true,
-                    prepare: false,
-                    external_embedding: None
                 },
             ],
             batch: true,
@@ -139,16 +108,22 @@ fn single_json_object_has_non_batch_shape() {
 }
 
 #[test]
-fn json_batch_reports_first_invalid_entry_and_rejects_preparation() {
+fn json_batch_reports_first_invalid_entry_and_unknown_tool() {
     // Whole-batch validation identifies the first bad one-based position before execution.
     let invalid = parse_json_batch(r#"["code review", {"top_n":2}, "later"]"#, 5).unwrap_err();
     assert!(invalid.starts_with("Batch entry 2: "));
-    let prepare = parse_json_batch(
+    let unknown_tool = parse_json_batch(
         r#"["code review", {"tool":"skill_prepare_query","query":"write tests"}]"#,
         5,
     )
     .unwrap_err();
-    assert!(prepare.starts_with("Batch entry 2: skill_prepare_query is not supported"));
+    assert_eq!(
+        unknown_tool,
+        format!(
+            "Batch entry 2: {}",
+            errors::unknown_tool("skill_prepare_query")
+        )
+    );
 }
 
 #[test]
@@ -205,10 +180,15 @@ fn rejects_empty_and_punctuation_only_queries_after_normalization() {
 #[test]
 fn rejects_unknown_tool_with_canonical_message() {
     // Only the supported operation name is accepted.
-    assert_eq!(
-        parse_json(r#"{"tool":"other","query":"code review"}"#, 5).unwrap_err(),
-        errors::unknown_tool("other")
-    );
+    for tool in ["other", "skill_prepare_query"] {
+        let input = json!({"tool":tool,"query":"code review"});
+        assert_eq!(
+            parse_json(&input.to_string(), 5).unwrap_err(),
+            format!(
+                "The tool \"{tool}\" is not supported. This finder supports \"skill_search\". Use that value, or leave the \"tool\" field out."
+            )
+        );
+    }
 }
 
 #[test]
@@ -248,8 +228,6 @@ fn parses_search_command_as_independent_queries_with_top_n() {
                     query: query.into(),
                     top_n: 7,
                     debug: false,
-                    prepare: false,
-                    external_embedding: None
                 })
                 .collect(),
             batch: true,
@@ -294,8 +272,6 @@ fn parses_bare_quoted_query() {
             query: "code review".into(),
             top_n: 5,
             debug: false,
-            prepare: false,
-            external_embedding: None
         })
     );
 }

@@ -38,6 +38,15 @@ impl Logger {
             fs::create_dir_all(parent).map_err(|e| io_error("create log directory", parent, &e))?;
         }
         self.rotate_if_needed()?;
+        self.append(severity, path, message)
+    }
+
+    /// Append the contention warning without rotating a log another writer owns.
+    pub(crate) fn write_lock_warning(&self, message: &str) {
+        let _ = self.append("WARN", None, message);
+    }
+
+    fn append(&self, severity: &str, path: Option<&str>, message: &str) -> Result<(), String> {
         let timestamp = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         let record = match path {
             Some(skill_path) => format!("{timestamp} [{severity}] {skill_path}: {message}\n"),

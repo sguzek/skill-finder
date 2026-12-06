@@ -29,12 +29,6 @@ pub fn invalid_batch_entry(position: usize) -> String {
         "Batch entry {position}: expected a query string or search request object. Replace this entry with a string or an object containing query."
     )
 }
-/// Formats an unsupported preparation operation inside a search batch.
-pub fn batch_prepare(position: usize) -> String {
-    format!(
-        "Batch entry {position}: skill_prepare_query is not supported in a search batch. Prepare this query with a separate request, then include its embedding and embedding_parameters in a batch search entry."
-    )
-}
 /// Formats the permitted result-count range.
 pub fn top_n(value: &Value, default: usize) -> String {
     format!(
@@ -44,20 +38,13 @@ pub fn top_n(value: &Value, default: usize) -> String {
 /// Formats an unsupported tool diagnostic.
 pub fn unknown_tool(value: &str) -> String {
     format!(
-        "The tool \"{value}\" is not supported. This finder supports \"skill_search\" and \"skill_prepare_query\". Use either value, or leave the \"tool\" field out."
+        "The tool \"{value}\" is not supported. This finder supports \"skill_search\". Use that value, or leave the \"tool\" field out."
     )
 }
 /// Formats the missing snapshot diagnostic.
 pub fn no_index(path: &Path) -> String {
     format!(
         "No skill index was found at {}. Build one first by running: skill-finder build",
-        path.display()
-    )
-}
-/// Formats the incompatible schema diagnostic.
-pub fn schema(path: &Path, version: &Value) -> String {
-    format!(
-        "The legacy index at {} uses unsupported schema version {version}. Build it to a separate SQLite destination with skill-finder build --index-path NEW.sqlite, or update skill-finder if the index schema is newer.",
         path.display()
     )
 }
@@ -72,19 +59,15 @@ pub fn selected_missing(path: &Path) -> String {
 /// Formats invalid self-contained metadata without naming an unrelated manifest.
 pub fn index_file(path: &Path) -> String {
     format!(
-        "The selected index file at {} cannot be read or contains invalid metadata. Check the file and permissions, or rebuild it by running: skill-finder rebuild --index-path \"{}\"",
+        "The selected index file at {} cannot be read or contains invalid metadata. Check the file and permissions, or rebuild it by running: skill-finder build --index-path \"{}\"",
         path.display(),
         path.display()
     )
 }
-/// Formats an unsupported legacy file schema without overwriting its artifact.
-pub fn selected_schema(path: &Path, version: &Value) -> String {
-    schema(path, version)
-}
 /// Formats unsupported SQLite application schema.
 pub fn selected_database_schema(path: &Path, version: i64) -> String {
     format!(
-        "The selected database at {} uses application schema version {}, but this finder requires version 5. Rebuild it by running: skill-finder rebuild --index-path \"{}\". If the database schema is newer, update skill-finder instead.",
+        "The selected database at {} uses application schema version {}, but this finder requires version 5. Rebuild it by running: skill-finder build --index-path \"{}\". If the database schema is newer, update skill-finder instead.",
         path.display(),
         version,
         path.display()
@@ -107,7 +90,7 @@ pub fn vector_version(path: &Path, required: &str, available: &str) -> String {
 }
 pub fn recovery(path: &Path) -> String {
     format!(
-        "The database at {} is not a complete standalone snapshot and cannot be opened safely read-only. Rebuild it by running: skill-finder rebuild --index-path \"{}\". The finder will not recover journals or modify the database.",
+        "The database at {} is not a complete standalone snapshot and cannot be opened safely read-only. Rebuild it by running: skill-finder build --index-path \"{}\". The finder will not recover journals or modify the database.",
         path.display(),
         path.display()
     )
@@ -115,38 +98,16 @@ pub fn recovery(path: &Path) -> String {
 /// Formats invalid selected-file records with the exact publication destination.
 pub fn selected_records(path: &Path) -> String {
     format!(
-        "The selected index file at {} contains invalid skill records. Rebuild it by running: skill-finder rebuild --index-path \"{}\"",
+        "The selected index file at {} contains invalid skill records. Rebuild it by running: skill-finder build --index-path \"{}\"",
         path.display(),
         path.display()
     )
 }
-/// Formats a manifest read or decoding failure.
-pub fn manifest(path: &Path) -> String {
+/// Formats the search error for a valid index with a different encoder identity.
+pub fn identity_mismatch(path: &Path) -> String {
     format!(
-        "The index manifest at {} cannot be read, so the index may be damaged. Rebuild it by running: skill-finder rebuild",
-        path.display()
-    )
-}
-/// Formats an incomplete publication diagnostic.
-pub fn incomplete(path: &Path) -> String {
-    format!(
-        "The index at {} is incomplete; a previous rebuild was probably interrupted. Run again: skill-finder rebuild",
-        path.display()
-    )
-}
-/// Formats the first differing embedding identity key.
-pub fn identity(key: &str, index: Option<&Value>, supplied: Option<&Value>) -> String {
-    fn value(value: Option<&Value>) -> String {
-        match value {
-            Some(Value::String(text)) => text.clone(),
-            Some(other) => other.to_string(),
-            None => "<absent>".into(),
-        }
-    }
-    format!(
-        "The supplied embedding uses different settings: {key} is \"{}\" in the index but \"{}\" in the supplied embedding identity. Prepare the query and embed it using this index's settings, then send the returned embedding_parameters unchanged.",
-        value(index),
-        value(supplied)
+        "The index at {path} was built by a different skill-finder version or encoder, so it cannot be searched. Rebuild it by running: skill-finder rebuild --index-path \"{path}\"",
+        path = path.display()
     )
 }
 /// Formats an unavailable model-cache diagnostic.
@@ -156,13 +117,6 @@ pub fn missing_model(model: &str, path: &Path) -> String {
         path.display()
     )
 }
-/// Formats a missing API credential without exposing its value.
-pub fn api_key(name: &str) -> String {
-    format!(
-        "The selected index requires API embeddings, but the environment variable \"{name}\" is not set. Set it to the API key for the selected index, or supply a host embedding with skill_prepare_query and skill_search."
-    )
-}
-
 /// Formats the unsupported `agent` selection diagnostic with the agent names the index holds.
 pub fn unknown_agent(value: &str, names: &[String]) -> String {
     let list = if names.is_empty() {
@@ -172,5 +126,52 @@ pub fn unknown_agent(value: &str, names: &[String]) -> String {
     };
     format!(
         "The agent \"{value}\" is not supported. Use one of: {list}, or leave the \"agent\" field out to search global skills only."
+    )
+}
+
+/// Explains why a recorded source is absent from the rebuilt index.
+pub fn rebuild_missing_source(name: &str, path: &str) -> String {
+    format!("Skill \"{name}\" was removed from the index because its file is gone: {path}")
+}
+
+/// Explains why a recorded source no longer meets skill validation.
+pub fn rebuild_invalid_source(name: &str, path: &str, reason: &str) -> String {
+    format!(
+        "Skill \"{name}\" was removed from the index because {path} is no longer a valid skill: {reason}"
+    )
+}
+
+/// Explains why a rebuild could not publish any skill.
+pub const NO_VALID_REBUILD_SKILLS: &str = "No recorded skill is valid any more, so nothing was changed and the previous index was kept. Run: skill-finder build";
+
+/// Gives the remedy when an inspected index is incompatible with search.
+pub fn stats_identity_warning(path: &Path) -> String {
+    format!(
+        "warning: this index was made by a different encoder, so search cannot use it. To re-embed it, run: skill-finder rebuild --index-path \"{}\"",
+        path.display()
+    )
+}
+
+/// Explain why a concurrent invocation cannot take the index lock.
+pub(crate) fn index_lock_busy(path: &Path) -> String {
+    format!(
+        "Another skill-finder build is already running on this index (lock file {}). Nothing was changed. Wait for it to finish, then run again.",
+        path.display()
+    )
+}
+
+/// Explain why a concurrent invocation cannot take the model lock.
+pub(crate) fn model_lock_busy(path: &Path) -> String {
+    format!(
+        "Another skill-finder build is downloading the model (lock file {}). Nothing was changed. Wait for it to finish, then run again.",
+        path.display()
+    )
+}
+
+/// Describe a destination whose file system cannot provide file locks.
+pub(crate) fn unsupported_lock(path: &Path) -> String {
+    format!(
+        "The file system at {} does not support file locks, so skill-finder cannot build here. Use --index-path to select a folder on a local disk.",
+        path.display()
     )
 }

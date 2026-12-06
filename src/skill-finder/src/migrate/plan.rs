@@ -1,4 +1,4 @@
-//! Plan and report types. Field names and values match the JSON report schema, version 1.
+//! Plan and report types for named-agent and explicit-source migration.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 /// The complete plan; a dry run prints it and a real run executes it.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct MigratePlan {
-    /// Always 1 in this version.
+    /// 1 for named-agent selection, 2 for explicit-source selection.
     pub report_version: u32,
     /// Always true in a printed dry-run report.
     pub dry_run: bool,
@@ -20,6 +20,9 @@ pub struct MigratePlan {
     pub index_path: String,
     /// One entry per requested agent.
     pub agents: Vec<AgentPlan>,
+    /// Explicit source folders in the order supplied. Present in version 2 reports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SourcePlan>,
     /// How skills were selected.
     pub selection: Selection,
     /// One entry per candidate skill.
@@ -34,6 +37,19 @@ pub struct MigratePlan {
     pub totals: Totals,
     /// 0 for a plan that has no startup problem.
     pub exit_code: i32,
+}
+
+/// One explicit source and its candidate counts.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SourcePlan {
+    /// Resolved physical skills directory.
+    pub skill_folder: String,
+    /// Candidates found.
+    pub candidates: usize,
+    /// Candidates selected for a move or duplicate removal.
+    pub selected: usize,
+    /// Candidates left in place.
+    pub skipped: usize,
 }
 
 /// One agent's resolved folders and counts.
@@ -128,8 +144,8 @@ pub enum Disposition {
 pub struct SkillPlan {
     /// Skill name (NFC).
     pub name: String,
-    /// Holding agent.
-    pub agent: String,
+    /// Holding agent, when a source was selected by agent.
+    pub agent: Option<String>,
     /// Source folder, absolute.
     pub source: String,
     /// Folder digest, when computed.
@@ -144,6 +160,26 @@ pub struct SkillPlan {
     pub destination: Option<String>,
     /// Owner or link target, when known.
     pub owner: Option<String>,
+}
+
+impl SkillPlan {
+    /// Checklist and execution key for the holder, named by agent or directory.
+    pub(crate) fn holder(&self) -> &str {
+        self.agent
+            .as_deref()
+            .unwrap_or_else(|| self.source_folder())
+    }
+
+    pub(crate) fn source_folder(&self) -> &str {
+        std::path::Path::new(&self.source)
+            .parent()
+            .and_then(std::path::Path::to_str)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn outcome_key(&self) -> String {
+        format!("{}@{}", self.name, self.holder())
+    }
 }
 
 /// Kind of filesystem action.
@@ -211,9 +247,11 @@ pub struct IndexEntry {
 pub struct IndexPlan {
     /// Whether a build runs.
     pub action: IndexAction,
-    /// True when the index is missing or older than schema 5.
-    pub full_rebuild_needed: bool,
-    /// Why a full rebuild is needed, or `None`.
+    /// Whether the closing build will create a missing index file.
+    pub index_missing: bool,
+    /// Whether execution asks to rebuild the readable index before it moves skills.
+    pub rebuild_first: bool,
+    /// Why the planned build must recompute the index, when applicable.
     pub reason: Option<String>,
     /// Skills the build adds.
     pub add: Vec<IndexEntry>,
@@ -223,6 +261,33 @@ pub struct IndexPlan {
     pub remove: Vec<IndexEntry>,
     /// Model identity of the index, or `None` when unknown.
     pub model: Option<String>,
+}
+
+/// Derive the file state from the report fields so persisted plans render the same text.
+impl IndexPlan {
+    pub(super) fn availability(&self) -> IndexAvailability {
+        match self.reason.as_deref() {
+            _ if self.index_missing => IndexAvailability::Missing,
+            Some(NO_INDEX_OR_SKILLS) => IndexAvailability::Missing,
+            Some(reason) if reason.starts_with(MISSING_INDEX_PREFIX) => IndexAvailability::Missing,
+            Some(_) if self.model.is_none() && !self.rebuild_first => IndexAvailability::Unusable,
+            _ => IndexAvailability::Ready,
+        }
+    }
+}
+
+pub(super) enum IndexAvailability {
+    Ready,
+    Missing,
+    Unusable,
+}
+
+const MISSING_INDEX_PREFIX: &str = "No index exists at ";
+pub(crate) const NO_INDEX_OR_SKILLS: &str = "No index exists and there are no skills to index.";
+pub(crate) const DIFFERENT_ENCODER: &str = "The index was made by a different encoder.";
+
+pub(crate) fn missing_index_reason(path: &std::path::Path) -> String {
+    format!("{MISSING_INDEX_PREFIX}{}.", path.display())
 }
 
 /// A warning in the plan.

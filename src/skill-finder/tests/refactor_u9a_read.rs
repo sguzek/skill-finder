@@ -13,8 +13,8 @@ const MISSING_KEY: &str = "is missing required metadata or has an incompatible e
 const DICTIONARY: &str = "contains an invalid metadata dictionary definition";
 const UNDOCUMENTED: &str = "has undocumented values or invalid required metadata";
 const PROFILE: &str = "uses an incompatible storage profile";
-const COUNTS: &str = "has inconsistent skill, vector, or digest row counts";
-const ORPHANS: &str = "contains orphan lexical, vector, or digest rows";
+const COUNTS: &str = "has inconsistent skill, vector, or lexical row counts";
+const ORPHANS: &str = "contains orphan lexical or vector rows";
 const ROW: &str = "contains an invalid skill name, description, or source path";
 const LEXICAL: &str = "contains inconsistent lexical content or invalid vector data";
 const IDENTITY: &str = "contains invalid build time or embedding identity";
@@ -22,11 +22,9 @@ const IDENTITY: &str = "contains invalid build time or embedding identity";
 fn manifest(description: Option<&str>) -> Manifest {
     Manifest {
         schema_version: 5,
-        embedding_parameters: json!({"provider":"api","model":"embed-v1","endpoint":"https://example.test/v1/embeddings","dimensions":2,"preprocessing_version":2}),
+        embedding_parameters: json!({"model":"embed-v1","dimensions":2,"preprocessing_version":2}),
         built_at: "2026-11-13T12:00:00Z".into(),
         skill_count: 1,
-        skills_md5: String::new(),
-        file_md5: BTreeMap::from([(FILE.to_owned(), "d41d8cd98f00b204e9800998ecf8427e".into())]),
         description: description.map(str::to_owned),
     }
 }
@@ -54,7 +52,7 @@ fn write_snapshot(description: Option<&str>) -> (tempfile::TempDir, PathBuf) {
 
 fn expected(path: &Path, message: &str) -> String {
     format!(
-        "SQLite index {} {message}. Rebuild the index with skill-finder rebuild.",
+        "SQLite index {} {message}. Run skill-finder build to create a usable index.",
         path.display()
     )
 }
@@ -245,31 +243,6 @@ fn read_reports_schema_version_before_a_damaged_page() {
 }
 
 #[test]
-fn read_accepts_a_local_identity_without_an_endpoint() {
-    accepted(sql(
-        "UPDATE metadata SET value=json_set(json_remove(value,'$.endpoint'),'$.provider','local') WHERE key='embedding_parameters'",
-    ));
-}
-
-#[test]
-fn read_accepts_a_cli_identity_without_an_endpoint() {
-    accepted(sql(
-        "UPDATE metadata SET value=json_set(json_remove(value,'$.endpoint'),'$.provider','cli') WHERE key='embedding_parameters'",
-    ));
-}
-
-#[test]
-fn read_rejects_an_endpoint_on_a_cli_identity() {
-    rejected(
-        None,
-        IDENTITY,
-        sql(
-            "UPDATE metadata SET value=json_set(value,'$.provider','cli') WHERE key='embedding_parameters'",
-        ),
-    );
-}
-
-#[test]
 fn read_rejects_a_snapshot_with_a_duplicate_metadata_key() {
     rejected(
         None,
@@ -286,7 +259,7 @@ fn read_rejects_a_skill_with_a_non_positive_id() {
         None,
         "contains a non-positive skill ID",
         sql(
-            "PRAGMA foreign_keys=OFF; UPDATE skills SET skill_id=0; UPDATE source_digests SET skill_id=0; UPDATE skill_fts SET rowid=0; DELETE FROM skill_vectors WHERE skill_id=1; INSERT INTO skill_vectors(skill_id,embedding) VALUES(0,X'0000000000000000');",
+            "PRAGMA foreign_keys=OFF; UPDATE skills SET skill_id=0; UPDATE skill_fts SET rowid=0; DELETE FROM skill_vectors WHERE skill_id=1; INSERT INTO skill_vectors(skill_id,embedding) VALUES(0,X'0000000000000000');",
         ),
     );
 }
@@ -307,7 +280,7 @@ fn read_rejects_a_non_finite_vector_value() {
 }
 
 #[test]
-fn read_rejects_an_older_schema_and_names_the_rebuild_command() {
+fn read_rejects_an_older_schema_and_names_the_build_command() {
     rejected(
         None,
         "uses schema version 4, but this writer needs version 5 (agent scopes)",
@@ -645,22 +618,6 @@ fn read_reports_an_extra_skill_row_without_a_digest_as_a_count_mismatch() {
 }
 
 #[test]
-fn read_reports_a_skill_without_a_digest_as_a_count_mismatch() {
-    rejected(None, COUNTS, sql("DELETE FROM source_digests"));
-}
-
-#[test]
-fn read_reports_an_orphan_digest_row() {
-    rejected(
-        None,
-        ORPHANS,
-        sql(
-            "PRAGMA foreign_keys=OFF; INSERT INTO source_digests VALUES(99,'d41d8cd98f00b204e9800998ecf8427e')",
-        ),
-    );
-}
-
-#[test]
 fn read_reports_an_orphan_lexical_row() {
     rejected(
         None,
@@ -781,53 +738,14 @@ fn read_accepts_each_valid_skill_source_path_spelling() {
 }
 
 #[test]
-fn read_rejects_a_source_digest_that_is_not_32_characters() {
-    rejected(
-        None,
-        "contains an invalid source digest",
-        sql("UPDATE source_digests SET md5='xyz'"),
-    );
-}
-
-#[test]
-fn read_rejects_a_source_digest_with_non_hex_characters() {
-    rejected(
-        None,
-        "contains an invalid source digest",
-        sql("UPDATE source_digests SET md5='gggggggggggggggggggggggggggggggg'"),
-    );
-}
-
-#[test]
-fn read_rejects_hex_source_digests_of_the_wrong_length() {
-    for digest in [
-        "d41d8cd98f00b204e9800998ecf8427",
-        "d41d8cd98f00b204e9800998ecf8427e0",
-    ] {
-        rejected(None, "contains an invalid source digest", |connection| {
-            connection
-                .execute("UPDATE source_digests SET md5=?1", [digest])
-                .unwrap();
-        });
-    }
-}
-
-#[test]
 fn read_rejects_a_string_skill_count_even_without_any_skills() {
     rejected(
         None,
         COUNTS,
         sql(
-            "PRAGMA foreign_keys=OFF; DELETE FROM source_digests; DELETE FROM skill_fts; DELETE FROM skill_vectors; DELETE FROM skills; UPDATE metadata SET value='\"0\"' WHERE key='skill_count';",
+            "PRAGMA foreign_keys=OFF; DELETE FROM skill_fts; DELETE FROM skill_vectors; DELETE FROM skills; UPDATE metadata SET value='\"0\"' WHERE key='skill_count';",
         ),
     );
-}
-
-#[test]
-fn read_accepts_an_uppercase_hex_source_digest() {
-    accepted(sql(
-        "UPDATE source_digests SET md5='D41D8CD98F00B204E9800998ECF8427E'",
-    ));
 }
 
 #[test]
@@ -860,45 +778,12 @@ fn read_reports_a_bad_skill_count_string_as_counts_before_orphans() {
 }
 
 #[test]
-fn read_rejects_an_unsupported_provider_identity() {
-    rejected(
-        None,
-        IDENTITY,
-        sql(
-            "UPDATE metadata SET value=json_set(value,'$.provider','mystery') WHERE key='embedding_parameters'",
-        ),
-    );
-}
-
-#[test]
 fn read_rejects_unknown_identity_fields() {
     rejected(
         None,
         IDENTITY,
         sql(
             "UPDATE metadata SET value=json_set(value,'$.unexpected','value') WHERE key='embedding_parameters'",
-        ),
-    );
-}
-
-#[test]
-fn read_rejects_an_api_identity_without_an_endpoint() {
-    rejected(
-        None,
-        IDENTITY,
-        sql(
-            "UPDATE metadata SET value=json_remove(value,'$.endpoint') WHERE key='embedding_parameters'",
-        ),
-    );
-}
-
-#[test]
-fn read_rejects_an_endpoint_on_a_local_identity() {
-    rejected(
-        None,
-        IDENTITY,
-        sql(
-            "UPDATE metadata SET value=json_set(value,'$.provider','local') WHERE key='embedding_parameters'",
         ),
     );
 }
@@ -931,10 +816,10 @@ fn read_rejects_a_build_time_that_is_not_a_string() {
 }
 
 #[test]
-fn read_rejects_a_preprocessing_version_other_than_two() {
+fn read_rejects_a_preprocessing_version_that_disagrees_with_the_profile() {
     rejected(
         None,
-        IDENTITY,
+        PROFILE,
         sql(
             "UPDATE metadata SET value=json_set(value,'$.preprocessing_version',1) WHERE key='embedding_parameters'",
         ),
@@ -953,10 +838,14 @@ fn read_rejects_an_identity_dimension_that_differs_from_the_vectors() {
 }
 
 #[test]
-fn read_accepts_an_identity_without_a_dimension_field() {
-    accepted(sql(
-        "UPDATE metadata SET value=json_remove(value,'$.dimensions') WHERE key='embedding_parameters'",
-    ));
+fn read_rejects_an_identity_without_a_dimension_field() {
+    rejected(
+        None,
+        IDENTITY,
+        sql(
+            "UPDATE metadata SET value=json_remove(value,'$.dimensions') WHERE key='embedding_parameters'",
+        ),
+    );
 }
 
 #[test]

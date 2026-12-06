@@ -1,6 +1,6 @@
 //! Behavior tests for finder configuration.
 
-use skill_finder::config::{Config, EmbeddingConfig};
+use skill_finder::config::Config;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::tempdir;
@@ -23,9 +23,6 @@ fn defaults_infer_root_and_set_default_limit() {
     let config = Config::load(&binary, None).unwrap();
     assert_eq!(config.root, binary.parent().unwrap());
     assert_eq!(config.max_results_default, 5);
-    assert_eq!(config.embedding.provider, "local");
-    assert_eq!(config.embedding.model, "BAAI/bge-small-en-v1.5");
-    assert_eq!(config.installation_root, binary.parent().unwrap());
     assert_eq!(
         config.default_index_path(),
         binary.parent().unwrap().join("skill-finder.index.sqlite")
@@ -45,7 +42,6 @@ fn default_index_is_root_local_when_skills_root_is_overridden() {
         config.default_index_path(),
         skills.join("skill-finder.index.sqlite")
     );
-    assert_eq!(config.installation_root, binary.parent().unwrap());
 }
 
 #[test]
@@ -223,12 +219,10 @@ fn local_file_overrides_merge_and_ignore_indexer_only_values() {
     put_config(
         &binary,
         "skill-finder.local.toml",
-        "[embedding]\nprovider = \"ollama\"\nollama_model = \"nomic-embed-text\"\n",
+        "[output]\nmax_results_default = 7\n",
     );
     let config = Config::load(&binary, None).unwrap();
-    assert_eq!(config.max_results_default, 8);
-    assert_eq!(config.embedding.provider, "ollama");
-    assert!(config.embedding.ollama_model.is_none());
+    assert_eq!(config.max_results_default, 7);
 }
 
 #[test]
@@ -254,90 +248,6 @@ fn environment_root_overrides_files() {
 }
 
 #[test]
-fn identity_uses_provider_model_and_only_remote_endpoints() {
-    // Endpoint identity is included only for remote providers and Ollama uses its model name.
-    let local = Config {
-        installation_root: PathBuf::new(),
-        index_path: None,
-        root: PathBuf::new(),
-        embedding: EmbeddingConfig {
-            provider: "local".into(),
-            model: "all-MiniLM-L6-v2".into(),
-            ollama_url: "http://localhost:11434".into(),
-            ollama_model: None,
-            api_url: None,
-            api_key_env: None,
-            options: Default::default(),
-        },
-        max_results_default: 5,
-        root_only: true,
-        agent: None,
-    };
-    assert_eq!(
-        local.identity(),
-        serde_json::json!({"provider":"local","model":"all-MiniLM-L6-v2","preprocessing_version":2})
-    );
-
-    let ollama = Config {
-        embedding: EmbeddingConfig {
-            provider: "ollama".into(),
-            model: "ignored".into(),
-            ollama_url: "http://localhost:11434".into(),
-            ollama_model: Some("nomic-embed-text".into()),
-            api_url: None,
-            api_key_env: None,
-            options: Default::default(),
-        },
-        ..local
-    };
-    assert_eq!(
-        ollama.identity(),
-        serde_json::json!({"provider":"ollama","model":"nomic-embed-text","endpoint":"http://localhost:11434","preprocessing_version":2})
-    );
-}
-
-#[test]
-fn api_credentials_use_canonical_error_without_reading_key_into_config() {
-    // Credential validation delegates its safe missing-key wording to the error catalogue.
-    let config = Config {
-        installation_root: PathBuf::new(),
-        index_path: None,
-        root: PathBuf::new(),
-        embedding: EmbeddingConfig {
-            provider: "api".into(),
-            model: "remote-model".into(),
-            ollama_url: "http://localhost:11434".into(),
-            ollama_model: None,
-            api_url: Some("https://example.test/embed".into()),
-            api_key_env: Some("SKILL_FINDER_TEST_MISSING_KEY_2026".into()),
-            options: Default::default(),
-        },
-        max_results_default: 5,
-        root_only: true,
-        agent: None,
-    };
-    assert_eq!(
-        config.check_credentials().unwrap_err(),
-        skill_finder::errors::api_key("SKILL_FINDER_TEST_MISSING_KEY_2026")
-    );
-}
-
-#[test]
-fn startup_defers_unused_api_credentials() {
-    // Credentials become relevant only after selecting an API index for automatic embedding.
-    let (_temp, binary) = binary_dir();
-    let variable = "SKILL_FINDER_TEST_STARTUP_MISSING_KEY_2026";
-    put_config(
-        &binary,
-        "skill-finder.toml",
-        &format!(
-            "[embedding]\nprovider = \"api\"\napi_url = \"https://example.test/embed\"\napi_key_env = \"{variable}\"\n"
-        ),
-    );
-    assert!(Config::load(&binary, None).is_ok());
-}
-
-#[test]
 fn result_limit_rejects_values_outside_one_through_one_hundred() {
     // The finder refuses invalid defaults rather than deferring a broken config to search time.
     let (_temp, binary) = binary_dir();
@@ -354,27 +264,15 @@ fn result_limit_rejects_values_outside_one_through_one_hundred() {
 }
 
 #[test]
-fn index_identity_overrides_cache_prefix() {
-    // Index identity is authoritative even when cached metadata suggests a different query prefix.
+fn built_in_identity_contains_exactly_three_fields() {
     let (_temp, binary) = binary_dir();
-    let folder = binary.parent().unwrap().join("models/owner_model");
-    fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join("model-bundle.json"), r#"{"identity":"hf-owner_model-revision","source_repository":"owner/model","pooling":"cls","quantization":"none","query_prefix":"query: "}"#).unwrap();
-    fs::write(
-        binary.parent().unwrap().join("skill-finder.toml"),
-        "[embedding]\nprovider='local'\nmodel='hf-owner_model-revision'\n",
-    )
-    .unwrap();
-    let loaded = Config::load(&binary, None).unwrap();
-    let snapshot = skill_finder::snapshot::Snapshot {
-        index_directory: Default::default(),
-        records: vec![],
-        embedding_parameters: serde_json::json!({"provider":"local","model":"hf-owner_model-revision","preprocessing_version":2}),
-        description: None,
-        database: None,
-    };
-    let config = loaded.for_snapshot(&snapshot).unwrap();
-    assert_eq!(config.embedding.model, "hf-owner_model-revision");
-    assert_eq!(config.embedding.options.query_prefix.as_deref(), Some(""));
-    assert_eq!(config.embedding.options.dimensions, None);
+    let config = Config::load(&binary, None).unwrap();
+    assert_eq!(
+        config.identity(),
+        serde_json::json!({
+            "model": "ibm-granite/granite-embedding-small-english-r2",
+            "dimensions": 384,
+            "preprocessing_version": 2
+        })
+    );
 }

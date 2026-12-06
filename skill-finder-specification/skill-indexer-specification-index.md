@@ -15,7 +15,7 @@ The skills repository contains folders with `SKILL.md` files. Indexing and query
 
 - [Installation and storage](installation-and-storage.md) defines first-time setup, read-only libraries, installation layout, and agent/manual installation.
 - [SQLite storage contract](sqlite-storage-contract.md) defines one database per index, ordinary tables, FTS5, pinned sqlite-vec, read-only finder access, and database publication.
-- [Index selection and encoder contract](index-selection-contract.md) defines the self-contained index, destination selection, finder encoder selection, and legacy transition.
+- [Index selection and encoder contract](index-selection-contract.md) defines the self-contained index, destination selection, and finder encoder selection.
 - [Shared configuration contract](config-contract.md) defines settings, request parameters, defaults, ranges, and precedence.
 - [Shared index data contract](data-contract.md) defines the published records used by indexing and search operations and publication guarantees.
 - [Indexer specification](skill-indexer-specification.md) routes to discovery, validation, embedding, rebuild, and command behavior.
@@ -24,7 +24,6 @@ The skills repository contains folders with `SKILL.md` files. Indexing and query
 - [Migrate command contract](migrate-contract.md) defines moving agent skills into the skills root, duplicate detection across agents, agent-specific skills, the bootstrap installation and the dry-run text and JSON reports.
 - [Option coverage matrix](option-coverage-matrix.md) lists every command, option and input mode with the tests each requires.
 - [Common coding standards](common-coding-standards.md) applies to the combined utility.
-- [Embedding provider and session contract](embedding-provider-contract.md) defines HTTP, batch CLI, and host-managed query embedding.
 
 ## Informational material
 

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This file lists every command, option and input mode that the specifications define, and the tests that must cover each one. It prevents a gap where a specified option is not parsed, not documented in help, not implemented, or not tested. The automated test `tests/option_matrix.rs` reads the table below and fails when the parser or the help text lacks an option that the table lists. A new option is added here in the same change that specifies it.
+This file lists every command, option and input mode that the specifications define, and the required test coverage. Add a new option here when specifying it. When implementing it, update `tests/option_matrix.rs` to verify that the option parses and appears in the appropriate help.
 
 Sources: [combined command contract](combined-command-options-proposal.md), [migrate contract](migrate-contract.md), [agent registry contract](agent-registry-contract.md), [unified utility contract](unified-utility-contract.md), [configuration contract](config-contract.md), [indexer commands](skill-indexer-commands.md).
 
@@ -22,12 +22,12 @@ For every cell marked `no`, a **rejection** test shows exit code 2, an actionabl
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `--config PATH` | yes | yes | yes | yes | yes | yes | path |
 | `--index-path PATH` | yes | yes | yes | yes | yes | yes | path |
-| `--skills-root PATH` | yes | yes | no | no | no | yes | path |
+| `--skills-root PATH` | yes | no | no | no | no | yes | path |
 | `--help`, `-h` | yes | yes | yes | yes | yes | yes | none |
 | `--summary` (`--sum`) | yes | yes | no | no | no | no | none |
 | `--description TEXT` | yes | yes | no | no | no | no | text |
-| `--discovery-depth N` | yes | yes | no | no | no | no | integer |
-| `--exclude-path GLOB` (repeatable) | yes | yes | no | no | no | no | glob |
+| `--discovery-depth N` | yes | no | no | no | no | no | integer |
+| `--exclude-path GLOB` (repeatable) | yes | no | no | no | no | no | glob |
 | `--top-n N` | no | no | yes | no | no | no | integer |
 | `--debug` | no | no | yes | no | no | no | none |
 | `--root-only` | no | no | yes | yes | no | no | none |
@@ -36,10 +36,12 @@ For every cell marked `no`, a **rejection** test shows exit code 2, an actionabl
 | `--regex PATTERN` | no | no | no | yes | no | yes | pattern |
 | `--exclude` | no | no | no | no | no | yes (needs `--regex`) | none |
 | `--agent NAME` | no | no | yes (one) | yes (one) | yes (one) | yes (list) | name or comma list |
+| `--skill-source PATH` | no | no | no | no | no | yes (repeatable, instead of `--agent`) | skill directory path |
 | `--dry-run` | no | no | no | no | no | yes | none |
 | `--dry-run-json-report` | no | no | no | no | no | yes (implies `--dry-run`) | none |
 | `--persist-plan [PATH]` | no | no | no | no | no | yes | optional path |
 | `--no-confirm` | no | no | no | no | no | yes | none |
+| `--force-rebuild` | no | no | no | no | no | yes | none |
 
 Positional input: `search` takes query words; `list` takes an optional wildcard pattern. No other command takes positional input.
 
@@ -54,8 +56,8 @@ Positional input: `search` takes query words; `list` takes an optional wildcard 
 | JSON search input | Single request and batch; stdin JSON overrides positional queries and search flags; selectors still apply. |
 | `SKILL_ROOT` | Selects the root as the config contract says; `migrate` counts it as an established root. |
 | `--opt=value` | Accepted for every value option. |
-| Option prefixes | Unique prefixes expand within each command's vocabulary; `--exclude` is exact in `migrate` and a prefix of `--exclude-path` in `build`/`rebuild`; `--dry-run` is exact and beats `--dry-run-json-report`; `--dry` is ambiguous; `--persist-plan` takes an optional value (the next word, unless it starts with `-`), also as `--persist-plan=PATH`, and `--per` is a unique prefix. |
-| Retired and unsupported names | `status`, `validate`, `list-models` and old spellings fail with the specified message. |
+| Help without configuration | Global and migrate help show all built-in registry names with their default user skill folders. |
+| Option prefixes | Unique prefixes expand within each command's vocabulary; `--exclude` is exact in `migrate` and a prefix of `--exclude-path` in `build`; `--dry-run` is exact and beats `--dry-run-json-report`; `--dry` is ambiguous; `--persist-plan` takes an optional value (the next word, unless it starts with `-`), also as `--persist-plan=PATH`, and `--per` is a unique prefix. |
 
 ## Required migrate scenarios
 
@@ -71,5 +73,8 @@ Each scenario runs once with `--dry-run` (text and JSON) and once for real. The 
 8. No established root (exit 2), `--skills-root` as the only source of the root, `SKILL_ROOT`.
 9. Bootstrap absent, identical, different (backup), and source missing.
 10. Interrupted or failed copy and a safe retry; failed closing build keeps the earlier index usable.
-11. Index older than schema 5 (full rebuild needed) and a current schema 5 index.
+11. A missing index (the closing build creates it) and an existing schema 5 index (the closing build updates it).
 12. Search after migration: a global skill, `--agent` scoped skill, and a skill that an agent copy hides.
+13. Repeated explicit sources using `--skill-source PATH` and `--skill-source=PATH`, including literal `~/` and `$HOME/` prefixes, Windows separator variants, and paths relative to the invocation directory.
+14. Missing or mixed source selectors, duplicate and nested physical source paths, explicit sources overlapping the destination, and an explicit path directly to the bootstrap all fail before any change.
+15. The `skill-finder` bootstrap stays in every source, including a mixed-case folder name, a matching filter, or an identical destination copy. Both source selectors report `skip_bootstrap`.

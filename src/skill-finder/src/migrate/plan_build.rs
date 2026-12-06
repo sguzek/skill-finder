@@ -72,6 +72,8 @@ pub struct Prepared {
     pub index: PathBuf,
     /// Resolved agents, in the order given.
     pub agents: Vec<AgentFolder>,
+    /// Resolved explicit skill folders, in the order given.
+    pub sources: Vec<PathBuf>,
     /// Candidates per agent, in the same order.
     pub scans: Vec<Vec<Candidate>>,
     /// Name selection.
@@ -139,14 +141,13 @@ pub fn prepare(
     resolved: &Resolved,
     env: &dyn MigrateEnv,
 ) -> Result<Prepared, MigrateError> {
+    super::validate_selectors(&request.agents, &request.skill_sources)
+        .map_err(|message| MigrateError::new(2, message))?;
     let selector = Selector::new(request)?;
-    if request.agents.is_empty() {
-        return Err(MigrateError::new(
-            2,
-            "--agent is required. Name one or more agents, for example --agent claude,codex.",
-        ));
-    }
     let (root, index) = establish(request, resolved)?;
+    if !request.skill_sources.is_empty() {
+        return prepare_explicit(request, root, index, selector, env);
+    }
     let agents = registry::resolve(&request.agents, &resolved.values, env)?;
     check_overlap(&agents, &root)?;
     let scans = agents
@@ -160,6 +161,29 @@ pub fn prepare(
         root,
         index,
         agents,
+        sources: Vec::new(),
+        scans,
+        selector,
+    })
+}
+
+fn prepare_explicit(
+    request: &MigrateRequest,
+    root: PathBuf,
+    index: PathBuf,
+    selector: Selector,
+    env: &dyn MigrateEnv,
+) -> Result<Prepared, MigrateError> {
+    let sources = super::sources::resolve(&request.skill_sources, &root, env)?;
+    let scans = sources
+        .iter()
+        .map(|source| classify::scan(&paths::display(source), source, &root).0)
+        .collect();
+    Ok(Prepared {
+        root,
+        index,
+        agents: Vec::new(),
+        sources,
         scans,
         selector,
     })
@@ -189,16 +213,16 @@ fn base_plans(prepared: &Prepared) -> Vec<SkillPlan> {
     let mut plans = Vec::new();
     for scan in &prepared.scans {
         for candidate in scan {
-            plans.push(skill_plan(candidate));
+            plans.push(skill_plan(candidate, prepared.sources.is_empty()));
         }
     }
     plans
 }
 
-fn skill_plan(c: &Candidate) -> SkillPlan {
+fn skill_plan(c: &Candidate, named: bool) -> SkillPlan {
     let mut plan = SkillPlan {
         name: c.name.clone(),
-        agent: c.agent.clone(),
+        agent: named.then(|| c.agent.clone()),
         source: paths::display(&c.source),
         digest: c.digest.clone(),
         ..SkillPlan::default()
@@ -221,10 +245,19 @@ fn skill_plan(c: &Candidate) -> SkillPlan {
         }
         Status::Bootstrap => {
             plan.disposition = Disposition::SkipBootstrap;
-            plan.reason = Some("the skill-finder bootstrap".to_owned());
+            plan.reason = Some(bootstrap_reason(&c.name));
         }
     }
     plan
+}
+
+fn bootstrap_reason(name: &str) -> String {
+    if name == "skill-finder" {
+        return "the skill-finder bootstrap".to_owned();
+    }
+    format!(
+        "{name} was not moved. Its name matches the skill-finder bootstrap folder, ignoring upper and lower case. To move it, rename the folder and run migrate again."
+    )
 }
 
 struct Group {
@@ -321,7 +354,10 @@ fn set_class(plan: &mut SkillPlan, class: SkillClass, files: &[String]) {
 
 /// Mark one copy as not selected when the name or its box says so. True when it stays ticked.
 fn tick_member(ctx: &Ctx<'_>, member: usize, selected: bool, plans: &mut [SkillPlan]) -> bool {
-    let pair = (plans[member].name.clone(), plans[member].agent.clone());
+    let pair = (
+        plans[member].name.clone(),
+        plans[member].holder().to_owned(),
+    );
     if !selected {
         mark_unselected(plans, member, "name not selected by --regex");
         false
@@ -336,9 +372,21 @@ fn tick_member(ctx: &Ctx<'_>, member: usize, selected: bool, plans: &mut [SkillP
 /// Decide the ticked copies: per agent scope when several differ, else one root move.
 fn decide_ticked(ctx: &Ctx<'_>, class: SkillClass, ticked: &[usize], plans: &mut [SkillPlan]) {
     if class == SkillClass::Differing && ticked.len() >= 2 {
-        decide_scopes(ctx, ticked, plans);
+        decide_differing(ctx, ticked, plans);
     } else if !ticked.is_empty() {
         decide_global(ctx, ticked, plans);
+    }
+}
+
+fn decide_differing(ctx: &Ctx<'_>, ticked: &[usize], plans: &mut [SkillPlan]) {
+    if ctx.prepared.sources.is_empty() {
+        decide_scopes(ctx, ticked, plans);
+        return;
+    }
+    for member in ticked {
+        let plan = &mut plans[*member];
+        plan.disposition = Disposition::SkipConflict;
+        plan.reason = Some("Selected source folders hold different copies of this skill. Select only one copy to move it.".into());
     }
 }
 
@@ -368,7 +416,7 @@ fn decide_scopes(ctx: &Ctx<'_>, ticked: &[usize], plans: &mut [SkillPlan]) {
         let dest = ctx
             .prepared
             .root
-            .join(format!(".{}", plans[*member].agent))
+            .join(format!(".{}", plans[*member].holder()))
             .join(destination_name(plans, *member));
         let digest = plans[*member].digest.clone().unwrap_or_default();
         match dest_state(&dest, &digest) {
@@ -400,7 +448,7 @@ fn decide_global(ctx: &Ctx<'_>, ticked: &[usize], plans: &mut [SkillPlan]) {
             .for_each(|m| set_duplicate(&mut plans[*m], &dest, "already in the root")),
         Dest::Absent => {
             set_move(&mut plans[ticked[0]], Disposition::MoveGlobal, &dest);
-            let keeper = plans[ticked[0]].agent.clone();
+            let keeper = plans[ticked[0]].holder();
             let reason = format!("identical copy kept from {keeper}");
             ticked[1..]
                 .iter()
@@ -519,14 +567,20 @@ fn bootstrap_current(dest: &Path, exists: bool, boot: &Bootstrap) -> bool {
     exists && boot.digest.is_some() && classify::digest_folder(dest) == boot.digest
 }
 
-fn bootstrap_actions(actions: &mut Actions, agent: &AgentFolder, boot: &Bootstrap, backups: &Path) {
-    let dest = agent.skill_folder.join("skill-finder");
+fn bootstrap_actions(
+    actions: &mut Actions,
+    folder: &Path,
+    plans: &[SkillPlan],
+    boot: &Bootstrap,
+    backup: &Path,
+) -> bool {
+    let dest = folder.join("skill-finder");
     let exists = std::fs::symlink_metadata(&dest).is_ok();
-    if bootstrap_current(&dest, exists, boot) {
-        return;
+    if bootstrap_current(&dest, exists, boot) || mixed_case_bootstrap(&dest, plans) {
+        return false;
     }
     if exists {
-        let backup = backups.join(&agent.name).join("skill-finder");
+        let backup = backup.join("skill-finder");
         actions.push(FsOp::Backup, Some(&dest), Some(&backup), None);
     }
     actions.push(
@@ -535,6 +589,15 @@ fn bootstrap_actions(actions: &mut Actions, agent: &AgentFolder, boot: &Bootstra
         Some(&dest),
         boot.digest.as_deref(),
     );
+    true
+}
+
+fn mixed_case_bootstrap(dest: &Path, plans: &[SkillPlan]) -> bool {
+    plans.iter().any(|plan| {
+        plan.disposition == Disposition::SkipBootstrap
+            && plan.name != "skill-finder"
+            && paths::same(dest, Path::new(&plan.source))
+    })
 }
 
 /// Actions that clear leftovers from an earlier run, or create the root when it is missing.
@@ -563,18 +626,62 @@ fn agent_actions(
     if !scope.exists() {
         actions.push(FsOp::CreateDir, None, Some(&scope), None);
     }
-    let mine: Vec<&SkillPlan> = plans
+    source_actions(
+        actions,
+        &agent.skill_folder,
+        plans,
+        boot,
+        &backups.join(&agent.name),
+        run_id,
+    )
+}
+
+fn source_actions(
+    actions: &mut Actions,
+    folder: &Path,
+    plans: &[SkillPlan],
+    boot: &Bootstrap,
+    backup: &Path,
+    run_id: &str,
+) -> bool {
+    let folder_display = paths::display(folder);
+    let mut changed = false;
+    for plan in plans
         .iter()
-        .filter(|p| p.agent == agent.name && is_change(p.disposition))
-        .collect();
-    for plan in &mine {
+        .filter(|p| p.source_folder() == folder_display && is_change(p.disposition))
+    {
         skill_actions(actions, plan, run_id);
+        changed = true;
     }
-    if mine.is_empty() {
-        return false;
+    changed && bootstrap_actions(actions, folder, plans, boot, backup)
+}
+
+fn bootstrap(env: &dyn MigrateEnv) -> Bootstrap {
+    let source = super::bootstrap_source(env);
+    Bootstrap {
+        digest: classify::digest_folder(&source),
+        source,
     }
-    bootstrap_actions(actions, agent, boot, backups);
-    true
+}
+
+fn explicit_actions(
+    prepared: &Prepared,
+    plans: &[SkillPlan],
+    env: &dyn MigrateEnv,
+    run_id: &str,
+) -> (Vec<FsAction>, bool) {
+    let mut actions = Actions { list: Vec::new() };
+    if prepared.root.exists() || plans.iter().any(|p| is_change(p.disposition)) {
+        root_actions(&mut actions, &prepared.root, &[]);
+    }
+    let boot = bootstrap(env);
+    let backups = super::bootstrap_backups(env).join(run_id);
+    let mut needs_source = false;
+    for (index, folder) in prepared.sources.iter().enumerate() {
+        let backup = backups.join(format!("source-{}", index + 1));
+        needs_source |= source_actions(&mut actions, folder, plans, &boot, &backup, run_id);
+    }
+    (actions.list, needs_source && !boot.source.is_dir())
 }
 
 fn build_actions(
@@ -586,6 +693,9 @@ fn build_actions(
 ) -> (Vec<FsAction>, bool) {
     let root = &ctx.prepared.root;
     let mut actions = Actions { list: Vec::new() };
+    if !ctx.prepared.sources.is_empty() {
+        return explicit_actions(ctx.prepared, plans, env, run_id);
+    }
     if needs_seed(resolved, ctx.request.config.as_deref()) {
         let config = selected_config(resolved, ctx.request.config.as_deref());
         actions.push(FsOp::SeedConfig, None, Some(&config), None);
@@ -597,11 +707,7 @@ fn build_actions(
         .filter(|a| a.state == AgentState::Found)
         .collect();
     root_actions(&mut actions, root, &processed);
-    let source = super::bootstrap_source(env);
-    let boot = Bootstrap {
-        digest: classify::digest_folder(&source),
-        source,
-    };
+    let boot = bootstrap(env);
     let backups = super::bootstrap_backups(env).join(run_id);
     let mut needs_source = false;
     for agent in processed {
@@ -617,7 +723,7 @@ fn index_plan(
     warnings: &mut Vec<Warning>,
 ) -> IndexPlan {
     if !plans.iter().any(|p| is_change(p.disposition)) {
-        return IndexPlan::default();
+        return index_without_build(ctx, resolved);
     }
     let planned: Vec<crate::indexing::index::PlannedSkill> = plans
         .iter()
@@ -636,21 +742,38 @@ fn index_plan(
             skill: None,
             agent: None,
         });
-        IndexPlan::default()
+        crate::indexing::index::inspect_for_migrate(&ctx.prepared.index)
     });
     index.action = IndexAction::IncrementalBuild;
     index
 }
 
+fn index_without_build(ctx: &Ctx<'_>, resolved: &Resolved) -> IndexPlan {
+    let preview = preview(ctx, &[], resolved)
+        .unwrap_or_else(|_| crate::indexing::index::inspect_for_migrate(&ctx.prepared.index));
+    IndexPlan {
+        action: IndexAction::None,
+        index_missing: false,
+        add: Vec::new(),
+        update: Vec::new(),
+        remove: Vec::new(),
+        ..preview
+    }
+}
+
 fn planned_skill(plan: &SkillPlan) -> Option<crate::indexing::index::PlannedSkill> {
     let dest = PathBuf::from(plan.destination.as_ref()?);
-    let md5 = crate::indexing::index::skill_md5(&Path::new(&plan.source).join("SKILL.md")).ok()?;
-    let agent = (plan.disposition == Disposition::MoveScope).then(|| plan.agent.clone());
+    let embedding_text =
+        crate::indexing::index::planned_embedding_text(&Path::new(&plan.source).join("SKILL.md"))?;
+    let agent = plan
+        .agent
+        .clone()
+        .filter(|_| plan.disposition == Disposition::MoveScope);
     Some(crate::indexing::index::PlannedSkill {
         name: plan.name.clone(),
         agent,
         file: paths::slashes(&dest.join("SKILL.md")),
-        md5,
+        embedding_text,
     })
 }
 
@@ -683,6 +806,13 @@ fn preview(
     planned: &[crate::indexing::index::PlannedSkill],
     resolved: &Resolved,
 ) -> Result<IndexPlan, String> {
+    if matches!(ctx.prepared.root.try_exists(), Ok(false)) {
+        return Ok(crate::indexing::index::preview_new_root(
+            &ctx.prepared.root,
+            &ctx.prepared.index,
+            planned,
+        ));
+    }
     let copy = resolved_for(resolved, &ctx.prepared.root, &ctx.prepared.index);
     let overrides = build_overrides(
         ctx.request.config.as_deref(),
@@ -698,7 +828,10 @@ fn agent_plans(prepared: &Prepared, plans: &[SkillPlan]) -> Vec<AgentPlan> {
         .agents
         .iter()
         .map(|agent| {
-            let mine: Vec<&SkillPlan> = plans.iter().filter(|p| p.agent == agent.name).collect();
+            let mine: Vec<&SkillPlan> = plans
+                .iter()
+                .filter(|p| p.agent.as_deref() == Some(&agent.name))
+                .collect();
             let selected = mine.iter().filter(|p| is_change(p.disposition)).count();
             AgentPlan {
                 name: agent.name.clone(),
@@ -710,6 +843,27 @@ fn agent_plans(prepared: &Prepared, plans: &[SkillPlan]) -> Vec<AgentPlan> {
                 selected,
                 skipped: mine.len() - selected,
                 scope_folder: paths::display(&prepared.root.join(format!(".{}", agent.name))),
+            }
+        })
+        .collect()
+}
+
+fn source_plans(prepared: &Prepared, plans: &[SkillPlan]) -> Vec<SourcePlan> {
+    prepared
+        .sources
+        .iter()
+        .map(|source| {
+            let skill_folder = paths::display(source);
+            let mine: Vec<_> = plans
+                .iter()
+                .filter(|p| p.source_folder() == skill_folder)
+                .collect();
+            let selected = mine.iter().filter(|p| is_change(p.disposition)).count();
+            SourcePlan {
+                skill_folder,
+                candidates: mine.len(),
+                selected,
+                skipped: mine.len() - selected,
             }
         })
         .collect()
@@ -826,8 +980,17 @@ fn push_path_options(base: &mut String, request: &MigrateRequest) {
 }
 
 /// The invocation as parsed, without the run-only flags.
-fn base_command(request: &MigrateRequest) -> String {
-    let mut base = format!("skill-finder migrate --agent {}", request.agents.join(","));
+fn base_command(request: &MigrateRequest, sources: &[PathBuf]) -> String {
+    let mut base = "skill-finder migrate".to_owned();
+    if sources.is_empty() {
+        base.push_str(&format!(" --agent {}", request.agents.join(",")));
+    }
+    for source in sources {
+        base.push_str(&format!(
+            " --skill-source {}",
+            quote(&paths::display(source))
+        ));
+    }
     if let Some(regex) = &request.regex {
         base.push_str(&format!(" --regex {}", quote(regex)));
     }
@@ -846,13 +1009,28 @@ fn push_flag(text: &mut String, on: bool, flag: &str) {
 }
 
 /// The invocation as parsed, and the command that runs the plan.
-fn commands(request: &MigrateRequest) -> (String, String) {
-    let base = base_command(request);
+fn commands(
+    request: &MigrateRequest,
+    sources: &[PathBuf],
+    rebuild_first: bool,
+) -> (String, String) {
+    let base = base_command(request, sources);
     let mut command = base.clone();
-    push_flag(&mut command, request.dry_run, " --dry-run");
     push_flag(&mut command, request.no_confirm, " --no-confirm");
+    push_flag(&mut command, request.force_rebuild, " --force-rebuild");
+    push_flag(&mut command, request.dry_run, " --dry-run");
     let mut real_command = base;
+    push_flag(
+        &mut real_command,
+        request.dry_run && request.regex.is_none(),
+        " --regex \".*\"",
+    );
     real_command.push_str(" --no-confirm");
+    push_flag(
+        &mut real_command,
+        rebuild_first || request.force_rebuild,
+        " --force-rebuild",
+    );
     (command, real_command)
 }
 
@@ -886,11 +1064,16 @@ fn conflict_warnings(plans: &[SkillPlan]) -> Vec<Warning> {
         .map(|p| Warning {
             code: "conflict".to_owned(),
             message: format!(
-                "{} in {} stays in place: the root holds a different skill of this name.",
-                p.name, p.agent
+                "{} in {} stays in place: {}.",
+                p.name,
+                p.holder(),
+                p.reason
+                    .as_deref()
+                    .unwrap_or_default()
+                    .trim_end_matches('.')
             ),
             skill: Some(p.name.clone()),
-            agent: Some(p.agent.clone()),
+            agent: p.agent.clone(),
         })
         .collect()
 }
@@ -934,15 +1117,16 @@ pub fn build(
         });
     }
     let index = index_plan(&ctx, &plans, resolved, &mut warnings);
-    let (command, real_command) = commands(request);
+    let (command, real_command) = commands(request, &prepared.sources, index.rebuild_first);
     Ok(MigratePlan {
-        report_version: 1,
+        report_version: if prepared.sources.is_empty() { 1 } else { 2 },
         dry_run: request.dry_run,
         command,
         real_command,
         skills_root: paths::display(&prepared.root),
         index_path: paths::display(&prepared.index),
         agents: agent_plans(prepared, &plans),
+        sources: source_plans(prepared, &plans),
         selection: Selection {
             mode: prepared.selector.mode(),
             regex: request.regex.clone(),

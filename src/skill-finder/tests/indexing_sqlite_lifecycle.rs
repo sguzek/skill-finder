@@ -3,7 +3,7 @@ use skill_finder::indexing as skill_indexer;
 use skill_indexer::{
     config::{Config, Overrides},
     embed::Embedder,
-    index::{read_snapshot, rebuild},
+    index::{build, read_snapshot},
 };
 use std::fs;
 
@@ -18,7 +18,7 @@ impl Embedder for Encoder {
         if self.fail {
             return Err("Injected encoder failure. Retry with a working encoder.".into());
         }
-        Ok(vec![1.0; skill_indexer::config::LOCAL_DIMENSIONS])
+        Ok(vec![1.0; 384])
     }
 }
 
@@ -42,11 +42,11 @@ fn fixture() -> (tempfile::TempDir, Config) {
 }
 
 #[test]
-fn publishes_standalone_database_outside_library() {
-    // New publications are SQLite with description-only input and never create source storage.
+fn publishes_a_standalone_database_in_the_skills_root() {
+    // New publications are SQLite with description-only input and leave no companion files.
     let (temp, config) = fixture();
     let mut encoder = Encoder::default();
-    let built = rebuild(&config, false, &mut encoder).unwrap();
+    let built = build(&config, &mut encoder).unwrap();
     let path = config.index_path();
     assert!(fs::read(&path).unwrap().starts_with(b"SQLite format 3\0"));
     assert_eq!(built.manifest.schema_version, 5);
@@ -70,7 +70,7 @@ fn publishes_standalone_database_outside_library() {
     assert!(!temp.path().join("library/.index").exists());
     let (_, records) = read_snapshot(&path).unwrap().unwrap();
     assert_eq!(records.len(), 1);
-    assert_eq!(rebuild(&config, false, &mut encoder).unwrap().embedded, 0);
+    assert_eq!(build(&config, &mut encoder).unwrap().embedded, 0);
     assert_eq!(encoder.inputs.len(), 1);
     for suffix in ["-wal", "-shm", "-journal"] {
         assert!(!std::path::PathBuf::from(format!("{}{suffix}", path.display())).exists());
@@ -82,25 +82,28 @@ fn failed_embedding_preserves_database() {
     // A failed new snapshot cannot mutate the currently searchable database.
     let (_temp, config) = fixture();
     let mut encoder = Encoder::default();
-    rebuild(&config, false, &mut encoder).unwrap();
+    build(&config, &mut encoder).unwrap();
+    fs::write(
+        config.skills.root.join("review/SKILL.md"),
+        "---\nname: review\ndescription: Updated skill\n---\n",
+    )
+    .unwrap();
     let before = fs::read(config.index_path()).unwrap();
     encoder.fail = true;
-    assert!(rebuild(&config, true, &mut encoder).is_err());
+    assert!(build(&config, &mut encoder).is_err());
     assert_eq!(fs::read(config.index_path()).unwrap(), before);
 }
 
 #[test]
-fn json_destination_requires_distinct_database() {
-    // A legacy JSON artifact is preserved rather than overwritten with another format.
-    let (temp, mut config) = fixture();
-    let path = temp.path().join("prior.json");
-    let bytes = b"{\"schema_version\":3}";
-    fs::write(&path, bytes).unwrap();
-    config.output = Some(path.clone());
-    let error = rebuild(&config, true, &mut Encoder::default()).unwrap_err();
-    assert!(
-        error.contains("SQLite") && error.contains("--index-path"),
-        "{error}"
-    );
-    assert_eq!(fs::read(path).unwrap(), bytes);
+fn build_replaces_a_corrupt_index_with_a_current_database() {
+    // A corrupt selected index forces fresh vectors and is replaced only on success.
+    let (_temp, config) = fixture();
+    let index = config.index_path();
+    fs::write(&index, b"corrupt").unwrap();
+    let mut encoder = Encoder::default();
+    let result = build(&config, &mut encoder).unwrap();
+
+    assert_eq!(result.embedded, 1);
+    assert_eq!(encoder.inputs, ["review rust code"]);
+    assert_eq!(read_snapshot(&index).unwrap().unwrap().0, result.manifest);
 }

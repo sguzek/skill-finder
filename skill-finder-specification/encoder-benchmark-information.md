@@ -2,6 +2,8 @@
 
 **Information only — non-normative benchmark appendix.**
 
+This appendix has two parts. The first part records the original 17-encoder benchmark, which chose BGE-small as the development default. The [second benchmark](#second-benchmark-granite-selection) selected IBM Granite before the first release. The first-part results are kept as background and are not current selection evidence on their own.
+
 ## What was measured
 
 The experiment compared 17 encoders on the same 153 frozen skill records and 24 practice requests. Each request ran five measured times after three model warmups: 120 observations per encoder, 2,040 in total. Inference used Python FastEmbed/ONNX Runtime on this Windows machine with eight ONNX Runtime threads. Skill text stayed local.
@@ -79,7 +81,7 @@ For example, BGE-small v1.5 uses 384 numbers per text, placed a useful skill fir
 | google/embeddinggemma-300m | 1.000 | 0.979 | 0.979 | 0.976 | 0.979 | 2048 | 52 |
 | Qwen/Qwen3-Embedding-0.6B | 1.000 | 1.000 | 0.917 | 0.908 | 1.000 | 32768 | 0 |
 
-The Snowflake M-long export contains both `model_max_length: 8192` and `max_length: 512`; FastEmbed 0.9.0 selected 512. The benchmark preserved that effective default. The agent consuming finder results can use any language model; only index/query embedding spaces need compatibility.
+The Snowflake M-long export contains both `model_max_length: 8192` and `max_length: 512`; FastEmbed 0.9.0 selected 512. The benchmark preserved that effective default. The agent consuming finder results can use any language model; the index and the query must use the same embedding space.
 
 ## Timing phases
 
@@ -117,4 +119,54 @@ Acquisition covers public model download/cache lookup. Load covers local model i
 - [Practice requests and judgments](../benchmarks/cases.json).
 - [Benchmark runner](../benchmarks/encoder_benchmark.py).
 
-The measured BGE-small baseline uses the Qdrant quantized BGE-small-en-v1.5 ONNX export, with CLS pooling, cosine similarity, and the recommended query prefix. The local default selects that same export. Per-query rankings, raw observations, and individual model-file hashes are retained in the project-local `temp/encoder-benchmark/timed-all-models.json` evidence artifact.
+The measured BGE-small baseline uses the Qdrant quantized BGE-small-en-v1.5 ONNX export, with CLS pooling, cosine similarity, and the recommended query prefix. Per-query rankings, raw observations, and individual model-file hashes are retained in the project-local `temp/encoder-benchmark/timed-all-models.json` evidence artifact.
+
+## Second benchmark: Granite selection
+
+**Information only.** This part records the benchmark that selected `ibm-granite/granite-embedding-small-english-r2` over the development default `BAAI/bge-small-en-v1.5`.
+
+### Setup
+
+The runner is [`benchmarks/rerank_benchmark.py`](../benchmarks/rerank_benchmark.py). It used 204 skills and 77 cases: the 24 cases of the first benchmark ([`cases.json`](../benchmarks/cases.json)) and 53 new cases ([`cases_rerank.json`](../benchmarks/cases_rerank.json)), 6 of which have no matching skill. Inference used Python FastEmbed 0.9.0 with ONNX Runtime, eight CPU threads, on the same Windows machine, with cosine similarity. Hit@1 is the share of cases where a labelled useful skill ranks first. MRR@10 and nDCG@10 are the usual rank measures over the first ten results. The budgets were indexing 500 skills within 120 seconds and under 4 GB of memory. Index time is an estimate for 500 skills.
+
+Granite ran with no query prefix and no document prefix. These were the conditions measured. Granite vectors are not unit length (a measured vector had length 17.4), which does not affect cosine ranking.
+
+### Results on all 77 cases
+
+| Encoder | Hit@1 | MRR@10 | nDCG@10 | Index 500 skills (s) | Query (ms) | Process memory (MB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BAAI/bge-small-en-v1.5 (development default) | 0.718 | 0.809 | 0.805 | 17 | 7 | about 330 |
+| ibm-granite/granite-embedding-small-english-r2 (selected) | 0.873 | 0.919 | 0.892 | 9 | 7 | about 300 |
+| google/embeddinggemma-300m | 0.873 | 0.928 | 0.913 | 29 | 25 | about 650 |
+| snowflake/snowflake-arctic-embed-xs | 0.789 | 0.857 | 0.848 | 7 | 4 | about 325 |
+| snowflake/snowflake-arctic-embed-s | 0.803 | 0.858 | 0.828 | 14 | 8 | about 370 |
+| nomic-ai/nomic-embed-text-v1.5-Q | 0.803 | 0.862 | 0.837 | 23 | 13 | about 330 |
+| Qwen/Qwen3-Embedding-0.6B-Q | 0.789 | 0.870 | 0.855 | 470 | 848 | about 1300 |
+
+On the original 24 cases alone, Granite scored Hit@1 0.958, EmbeddingGemma 0.917 and BGE-small 0.833. Every encoder in the table except Qwen3-Embedding fit the budgets. Granite matched EmbeddingGemma on Hit@1 with about half the memory, one third of the index time and a similar query time to BGE-small.
+
+### Other ideas tested and dropped
+
+- Cross-encoder rerankers over the BGE-small top 20 (ms-marco MiniLM L6 and L12, Jina tiny and turbo, bge-reranker-base, bge-reranker-v2-m3-int8). The best was Hit@1 0.82 (v2-m3-int8), at 5.2 seconds per query and 2.3 GB of memory. The cheaper ones reached 0.76 to 0.79. bge-reranker-base scored 0.62. None beat Granite alone.
+- Late interaction (ColBERT style). answerai-colbert-small scored 0.775. LateOn scored 0.845 but needed 143 seconds to index 500 skills. colbertv2 scored 0.845 but needed 114 seconds. Both were over the memory budget.
+- BM25 keyword search alone scored Hit@1 0.662. Reciprocal rank fusion of BM25 with the dense ranking did not help any candidate.
+- Mean-centering of vectors (subtracting the corpus mean). Granite Hit@1 stayed 0.873 and MRR fell from 0.919 to 0.908. It hurt EmbeddingGemma and both Snowflake models. No reliable gain.
+- CSLS hubness correction (document-to-document neighbours as a penalty). Granite Hit@1 fell from 0.873 to 0.845. It hurt most models.
+- Qwen3-Embedding instruction wording (the "match-skill" variant). No gain.
+
+### Limits
+
+- The relevance labels are provisional and assistant-authored. Unjudged skills count as nonrelevant.
+- The set is small (77 cases) and was not held out. Differences of a few cases are within noise.
+- Score cutoffs and similar settings were tuned on the same cases that were scored.
+- Process memory figures are cumulative within a run, so they overstate what one encoder uses alone. Treat them as upper bounds and as a rough order of size.
+- Results describe the recorded exports and input preparation on one machine.
+
+### Granite export facts
+
+The local files show these facts. FastEmbed lists the model as `ibm-granite/granite-embedding-small-english-r2`, source `onnx-community/granite-embedding-small-english-r2-ONNX`, 384 dimensions, about 0.18 GB, 8192 input tokens, prefixes not necessary, embeddings not normalized. The export is `onnx/model.onnx` with external data `onnx/model.onnx_data` (not quantized). The local config states 8192 maximum positions, the tokenizer config states `model_max_length` 8192, and `tokenizer.json` sets no truncation. FastEmbed uses the model's built-in sentence embedding output, so pooling happens inside the ONNX graph. Which pooling type that graph applies was not checked.
+
+### Provenance of the second benchmark
+
+- [Benchmark runner](../benchmarks/rerank_benchmark.py), [new cases](../benchmarks/cases_rerank.json) and [original cases](../benchmarks/cases.json).
+- Run outputs are in the project-local `temp/encoder-benchmark/` folder (`rerank-2.json`, `rerank-2.md`, `center-1.*`, `csls-1.*`).

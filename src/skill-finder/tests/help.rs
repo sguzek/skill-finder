@@ -1,5 +1,4 @@
-#[path = "../src/help.rs"]
-mod help;
+use skill_finder::help;
 
 #[test]
 fn help_matcher_ignores_option_values_and_inline_values() {
@@ -20,7 +19,7 @@ fn help_matcher_ignores_option_values_and_inline_values() {
 
     let actual = [
         "search",
-        "--model",
+        "--skills-root",
         "-h",
         "--config=-h",
         "--index-path",
@@ -48,7 +47,7 @@ fn help_matcher_skips_supported_and_prefixed_path_values() {
     let ambiguous_prefix = ["build", "--d", "-h"].map(str::to_owned);
     assert!(help::requested(&ambiguous_prefix));
 
-    let unsupported_scope = ["search", "--model", "-h"].map(str::to_owned);
+    let unsupported_scope = ["search", "--description", "-h"].map(str::to_owned);
     assert!(help::requested(&unsupported_scope));
 }
 
@@ -66,7 +65,15 @@ fn help_matcher_keeps_values_scoped_to_the_command() {
 fn supported_selector_prefixes_keep_help_values_literal() {
     // Supported selector prefixes consume help-looking values.
     for command in ["build", "rebuild", "search", "stats"] {
-        for prefix in ["--i", "--in", "--ind", "--inde", "--index-p", "--index-pa"] {
+        for prefix in [
+            "--i",
+            "--in",
+            "--ind",
+            "--inde",
+            "--index",
+            "--index-p",
+            "--index-pa",
+        ] {
             let args = [command, prefix, "--help"].map(str::to_owned);
             assert!(!help::requested(&args), "{command} {prefix}");
         }
@@ -77,7 +84,7 @@ fn supported_selector_prefixes_keep_help_values_literal() {
 
 #[test]
 fn global_help_covers_user_commands_and_paths() {
-    // Help explains useful actions without exposing implementation details or retired names.
+    // Help covers the command interface and keeps internal details out of usage.
     let text = help::render(None);
     for required in [
         "build",
@@ -98,7 +105,7 @@ fn global_help_covers_user_commands_and_paths() {
     ] {
         assert!(normalized(&text).contains(required), "missing {required}");
     }
-    for retired in [
+    for unsupported in [
         "list-model",
         "--skill-root",
         "--skill-index",
@@ -113,7 +120,7 @@ fn global_help_covers_user_commands_and_paths() {
         ".lock",
         "schema",
     ] {
-        assert!(!text.contains(retired), "unexpected {retired}");
+        assert!(!text.contains(unsupported), "unexpected {unsupported}");
     }
 }
 
@@ -136,24 +143,26 @@ fn focused_help_names_the_requested_command() {
 }
 
 #[test]
+fn rebuild_help_uses_the_existing_index() {
+    // Rebuild revisits recorded sources and offers only controls for that index.
+    let text = normalized(&help::render(Some("rebuild")));
+    assert!(text.contains("Read the source files for skills already in the selected index."));
+    assert!(text.contains("Remove missing or invalid skills with a warning."));
+    assert!(text.contains("Run skill-finder build to create an index"));
+    for option in ["--skills-root", "--discovery-depth", "--exclude-path"] {
+        assert!(!text.contains(option), "{option} in rebuild help");
+        assert!(help::render(Some("build")).contains(option));
+    }
+}
+
+#[test]
 fn help_has_no_public_model_chooser() {
-    // Help omits internal model details and offers no chooser.
+    // Help keeps model details out of command usage.
     for topic in [None, Some("build"), Some("rebuild"), Some("search")] {
         let text = help::render(topic);
         assert!(!text.contains("--model"), "{text}");
-        assert!(!text.contains("BAAI/bge-small-en-v1.5"), "{text}");
+        assert!(!text.contains("ibm-granite"), "{text}");
     }
-    let removed = ["build", "--model", "--help"].map(str::to_owned);
-    assert!(help::requested(&removed));
-    let literal = [
-        "build",
-        "--description",
-        "--model",
-        "--exclude-path",
-        "--help",
-    ]
-    .map(str::to_owned);
-    assert!(!help::requested(&literal));
 }
 
 #[test]
@@ -225,14 +234,22 @@ fn global_help_lists_migrate_its_prefix_and_its_options() {
 #[test]
 fn migrate_help_shows_usage_options_and_examples_within_seventy_columns() {
     let text = help::render(Some("migrate"));
-    assert!(text.contains("Usage: skill-finder migrate --agent NAME[,NAME...]"));
+    assert!(text.contains("Usage: skill-finder migrate SOURCE_OPTIONS [options]"));
+    let help = normalized(&text);
+    assert!(
+        help.contains("Select sources with --agent NAME[,NAME...] or repeat --skill-source PATH.")
+    );
+    assert!(help.contains("skill-finder migrate --agent claude,codex --dry-run"));
+    assert!(help.contains("skill-finder migrate --skill-source \"~/skills\" --dry-run"));
     for required in [
         "--regex PATTERN",
         "--skills-root PATH",
+        "--skill-source PATH",
+        "--force-rebuild",
         "--config PATH",
         "--index-path PATH",
     ] {
-        assert!(normalized(&text).contains(required), "missing {required}");
+        assert!(help.contains(required), "missing {required}");
     }
     assert!(!text.contains("--summary"));
     assert!(!text.contains("--top-n"));

@@ -11,11 +11,9 @@ fn sample() -> (Manifest, Vec<SkillRecord>) {
     (
         Manifest {
             schema_version: 5,
-            embedding_parameters: json!({"provider":"api","model":"embed-v1","endpoint":"https://example.test/v1/embeddings","dimensions":2,"preprocessing_version":2}),
+            embedding_parameters: json!({"model":"embed-v1","dimensions":2,"preprocessing_version":2}),
             built_at: "2026-11-13T12:00:00Z".into(),
             skill_count: 1,
-            skills_md5: String::new(),
-            file_md5: BTreeMap::from([(file.clone(), "d41d8cd98f00b204e9800998ecf8427e".into())]),
             description: None,
         },
         vec![SkillRecord {
@@ -46,16 +44,16 @@ where
 }
 
 #[test]
-fn read_rejects_unsupported_embedding_identity() {
-    // Provider identity must be independently supported by the reader.
+fn read_rejects_an_empty_identity_model() {
+    // A recorded identity needs a nonempty model identifier.
     assert!(mutate_snapshot(|connection| {
-        connection.execute("UPDATE metadata SET value=json_set(value,'$.provider','mystery') WHERE key='embedding_parameters'", []).unwrap();
+        connection.execute("UPDATE metadata SET value=json_set(value,'$.model','') WHERE key='embedding_parameters'", []).unwrap();
     }).is_err());
 }
 
 #[test]
-fn read_rejects_wrong_identity_preprocessing_version() {
-    // The dense profile and immutable embedding identity must use preprocessing v2.
+fn read_rejects_identity_preprocessing_mismatch() {
+    // The dense profile and immutable embedding identity must agree.
     assert!(mutate_snapshot(|connection| {
         connection.execute("UPDATE metadata SET value=json_set(value,'$.preprocessing_version',1) WHERE key='embedding_parameters'", []).unwrap();
     }).is_err());
@@ -70,24 +68,8 @@ fn read_rejects_unknown_identity_fields() {
 }
 
 #[test]
-fn read_rejects_api_identity_without_endpoint() {
-    // API identities require the endpoint actually used for indexing.
-    assert!(mutate_snapshot(|connection| {
-        connection.execute("UPDATE metadata SET value=json_remove(value,'$.endpoint') WHERE key='embedding_parameters'", []).unwrap();
-    }).is_err());
-}
-
-#[test]
-fn read_rejects_endpoint_for_local_identity() {
-    // Local identities omit provider endpoints from their stable identity.
-    assert!(mutate_snapshot(|connection| {
-        connection.execute("UPDATE metadata SET value=json_set(value,'$.provider','local') WHERE key='embedding_parameters'", []).unwrap();
-    }).is_err());
-}
-
-#[test]
 fn read_rejects_identity_dimension_mismatch() {
-    // Optional identity dimensions must agree with the stored vector dimension.
+    // The recorded dimensions must agree with the stored vector dimension.
     assert!(mutate_snapshot(|connection| {
         connection.execute("UPDATE metadata SET value=json_set(value,'$.dimensions',3) WHERE key='embedding_parameters'", []).unwrap();
     }).is_err());

@@ -53,7 +53,7 @@ fn an_explicit_index_file_overrides_the_configured_index_file() {
     fs::write(
         &custom,
         format!(
-            "[index]\npath='{}'\n[embedding]\nprovider='external'\n",
+            "[index]\npath='{}'\n",
             configured.display().to_string().replace('\\', "/")
         ),
     )
@@ -93,18 +93,97 @@ fn owned(args: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn startup_options_reject_a_retired_selector_by_its_name() {
-    // A retired selector stops startup parsing, even when written as name=value.
-    let error = app::startup_options(owned(&["search", "--index", "a.sqlite"])).unwrap_err();
-    assert_eq!(
-        error,
-        "The option `--index` is not supported. Use --index-path to select an index file."
+fn a_punctuation_only_command_search_pretty_prints_its_debug_error() {
+    // A request rejected before index access still formats its error like a debug response.
+    let root = tempfile::tempdir().unwrap();
+    let config =
+        Config::load_selected(&binary_in(root.path()), root.path().to_str(), None).unwrap();
+    let args = owned(&["search", "!!!", "--debug"]);
+    let outcome = app::execute_at(&config, Input::Command(&args), None);
+    assert_error_format(outcome, 0, skill_finder::errors::EMPTY_QUERY, true);
+}
+
+#[test]
+fn a_command_search_without_a_query_pretty_prints_its_debug_error() {
+    // A missing query uses the same indentation as other rejected debug searches.
+    let root = tempfile::tempdir().unwrap();
+    let config =
+        Config::load_selected(&binary_in(root.path()), root.path().to_str(), None).unwrap();
+    let args = owned(&["search", "--debug"]);
+    let outcome = app::execute_at(&config, Input::Command(&args), None);
+    assert_error_format(outcome, 0, skill_finder::errors::NO_COMMAND_QUERY, true);
+}
+
+#[test]
+fn invalid_searches_keep_errors_compact_when_debug_flag_is_not_applied() {
+    // Redirected requests and repeated flags retain the one-line error shape.
+    let root = tempfile::tempdir().unwrap();
+    let config =
+        Config::load_selected(&binary_in(root.path()), root.path().to_str(), None).unwrap();
+    let redirected = app::execute_at(
+        &config,
+        Input::Json(r#"{"query":"!!!","debug":true}"#),
+        None,
     );
-    let inline = app::startup_options(owned(&["--out=a.sqlite"])).unwrap_err();
-    assert_eq!(
-        inline,
-        "The option `--out` is not supported. Use --index-path to select an index file."
+    assert_error_format(redirected, 0, skill_finder::errors::EMPTY_QUERY, false);
+    for args in [
+        &["search", "alpha", "--debug", "--debug"][..],
+        &["search", "alpha", "--top-n", "--debug"][..],
+    ] {
+        let outcome = app::execute_at(&config, Input::Command(&owned(args)), None);
+        let message = error_text(&outcome.line);
+        assert_error_format(outcome, 0, &message, false);
+    }
+}
+
+#[test]
+fn conflicting_command_selectors_pretty_print_their_debug_error() {
+    // Selector errors keep their startup status and use the same JSON shape.
+    let root = tempfile::tempdir().unwrap();
+    let binary = binary_in(root.path());
+    let conflict = owned(&[
+        "search",
+        "alpha",
+        "--index-path=one.sqlite",
+        "--index-path=two.sqlite",
+        "--debug",
+    ]);
+    let outcome = app::execute(&binary, None, Input::Command(&conflict));
+    assert_error_format(
+        outcome,
+        2,
+        "Conflicting index file selections were supplied. Choose one --index-path path.",
+        true,
     );
+}
+
+#[test]
+fn invalid_command_settings_pretty_print_their_debug_error() {
+    // Settings failures retain exit one when their error is indented.
+    let root = tempfile::tempdir().unwrap();
+    let binary = binary_in(root.path());
+    fs::write(
+        binary.parent().unwrap().join("skill-finder.toml"),
+        "invalid TOML [",
+    )
+    .unwrap();
+    let message = Config::load_selected(&binary, None, None).unwrap_err();
+    let args = owned(&["search", "alpha", "--debug"]);
+    let outcome = app::execute(&binary, None, Input::Command(&args));
+    assert_error_format(outcome, 1, &message, true);
+}
+
+fn assert_error_format(outcome: app::Outcome, code: i32, message: &str, pretty: bool) {
+    assert_eq!(outcome.exit_code, code);
+    let value: Value = serde_json::from_str(&outcome.line).unwrap();
+    assert_eq!(value, serde_json::json!({ "error": message }));
+    assert_eq!(outcome.line.lines().count() > 1, pretty, "{}", outcome.line);
+    let expected = if pretty {
+        serde_json::to_string_pretty(&value).unwrap()
+    } else {
+        value.to_string()
+    };
+    assert_eq!(outcome.line, expected);
 }
 
 #[test]
@@ -191,121 +270,4 @@ fn startup_options_report_two_different_index_paths_as_a_conflict() {
         error,
         "Conflicting index file selections were supplied. Choose one --index-path path."
     );
-}
-
-fn write_empty_json_index(root: &std::path::Path) {
-    let data = root.join(".index/data");
-    fs::create_dir_all(&data).unwrap();
-    let bytes = b"[]".to_vec();
-    fs::write(data.join("skills.json"), &bytes).unwrap();
-    let identity = serde_json::json!({"provider":"api","model":"fixture-model","endpoint":"http://127.0.0.1:9/v1/embeddings","preprocessing_version":2});
-    let manifest = serde_json::json!({
-        "schema_version": 2,
-        "built_at": "2026-11-12T00:00:00Z",
-        "skill_count": 0,
-        "skills_md5": format!("{:x}", md5::compute(&bytes)),
-        "file_md5": {},
-        "embedding_parameters": identity
-    });
-    fs::write(data.join("manifest.json"), manifest.to_string()).unwrap();
-    fs::write(data.join("index.log"), b"sentinel indexer log").unwrap();
-}
-
-#[test]
-fn debug_search_on_an_empty_index_reports_tokens_without_calling_the_encoder() {
-    // An empty index returns no results and never asks the encoder for a vector, even in debug output.
-    let root = tempfile::tempdir().unwrap();
-    write_empty_json_index(root.path());
-    let bin = root.path().join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    fs::write(
-        bin.join("skill-finder.toml"),
-        "[embedding]\nprovider='api'\nmodel='fixture-model'\napi_url='http://127.0.0.1:9/v1/embeddings'\napi_key_env='REFACTOR_U7_KEY'\n",
-    )
-    .unwrap();
-    fs::copy(
-        env!("CARGO_BIN_EXE_skill-finder"),
-        bin.join("skill-finder.exe"),
-    )
-    .unwrap();
-    let mut child = std::process::Command::new(bin.join("skill-finder.exe"))
-        .env("SKILL_ROOT", root.path())
-        .env("REFACTOR_U7_KEY", "not-used-for-empty-index")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::io::Write::write_all(
-        child.stdin.as_mut().unwrap(),
-        br#"{"query":"code review","debug":true}"#,
-    )
-    .unwrap();
-    drop(child.stdin.take());
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(value["results"], serde_json::json!([]), "{value}");
-    assert!(value.get("error").is_none(), "{value}");
-    assert!(value["query-tokens"].is_array(), "{value}");
-}
-fn write_one_row_api_index(root: &std::path::Path) {
-    let data = root.join(".index/data");
-    fs::create_dir_all(&data).unwrap();
-    let file = root
-        .join("code-review/SKILL.md")
-        .to_string_lossy()
-        .replace('\\', "/");
-    let rows = serde_json::json!([{"name":"code-review","description":"Review source changes","file":file,"embedding_text":"code review","embedding":[1.0,0.0],"nested":false,"duplicate":false}]);
-    let bytes = serde_json::to_vec(&rows).unwrap();
-    fs::write(data.join("skills.json"), &bytes).unwrap();
-    let identity = serde_json::json!({"provider":"api","model":"fixture-model","endpoint":"http://127.0.0.1:9/v1/embeddings","preprocessing_version":2});
-    let manifest = serde_json::json!({
-        "schema_version": 2,
-        "built_at": "2026-11-12T00:00:00Z",
-        "skill_count": 1,
-        "skills_md5": format!("{:x}", md5::compute(&bytes)),
-        "file_md5": {(file): "00000000000000000000000000000000"},
-        "embedding_parameters": identity
-    });
-    fs::write(data.join("manifest.json"), manifest.to_string()).unwrap();
-    fs::write(data.join("index.log"), b"sentinel indexer log").unwrap();
-}
-
-#[test]
-fn a_batch_entry_whose_encoder_call_fails_stops_the_batch_with_its_position() {
-    // An automatic batch entry that cannot reach its encoder fails the whole batch at that entry.
-    let root = tempfile::tempdir().unwrap();
-    write_one_row_api_index(root.path());
-    let bin = root.path().join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    fs::copy(
-        env!("CARGO_BIN_EXE_skill-finder"),
-        bin.join("skill-finder.exe"),
-    )
-    .unwrap();
-    fs::write(
-        bin.join("skill-finder.toml"),
-        "[embedding]\nprovider='api'\nmodel='fixture-model'\napi_url='http://127.0.0.1:9/v1/embeddings'\napi_key_env='REFACTOR_U7_KEY'\n",
-    )
-    .unwrap();
-    let mut child = std::process::Command::new(bin.join("skill-finder.exe"))
-        .env("SKILL_ROOT", root.path())
-        .env("REFACTOR_U7_KEY", "not-used-by-a-refused-connection")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::io::Write::write_all(
-        child.stdin.as_mut().unwrap(),
-        br#"[{"query":"code review"}]"#,
-    )
-    .unwrap();
-    drop(child.stdin.take());
-    let output = child.wait_with_output().unwrap();
-    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let text = value["error"].as_str().unwrap_or_default();
-    assert!(text.starts_with("Batch entry 1: "), "{value}");
-    assert!(value.get("results").is_none(), "{value}");
 }

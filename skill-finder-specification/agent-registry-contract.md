@@ -40,11 +40,11 @@ opencode = "XDG_CONFIG_HOME/opencode"
 
 An invalid name or value is a configuration error that names the key. A `[agents.redirect]` key with no matching `[agents.home]` key is an error. User-chosen keys are kept as they are; the program never removes or rewrites a user's entries.
 
-The user may add, change or delete entries. An agent deleted from `[agents.home]` is no longer known by name; its scope folder in a skills root is still discovered by the [discovery module](skill-indexer-discovery.md#agent-scopes).
+The user may add, change or delete entries. An agent deleted from `[agents.home]` is not known by name; its scope folder in a skills root is still discovered by the [discovery module](skill-indexer-discovery.md#agent-scopes).
 
 ### Initialisation
 
-The seed is written by commands that already write: `build`, `rebuild` and `migrate`. `search`, `list` and `stats` never write configuration; they use the section when present and the seed in memory when not.
+`build` and `rebuild` write the seed after a successful index publication. Named-agent `migrate` writes it according to the [migration contract](migrate-contract.md#supported-agents). `search`, `list` and `stats` use the section when present and the seed in memory otherwise. They never write configuration.
 
 | Situation | Action |
 | --- | --- |
@@ -166,7 +166,7 @@ Inside any agent skill folder, configured or discovered:
 - A child whose name starts with a dot (`.system`, `.trash`, `.git`): bundled, removed or managed skills.
 - A symbolic link, a junction, or a folder that contains one.
 - Folders named `plugins`, `commands` or `prompts`: plugin-managed items or single-file commands.
-- The skill named `skill-finder`.
+- The `skill-finder` bootstrap folder, comparing its name without regard to ASCII case.
 
 ## `--agent` name validation
 

@@ -61,6 +61,9 @@ pub fn list(
 ) -> Result<i32, String> {
     let filter = NameFilter::new(pattern, regex)?;
     let snapshot = load_snapshot(resolved)?;
+    if snapshot.embedding_parameters != crate::granite::identity() {
+        return Err(crate::errors::identity_mismatch(&snapshot.index_path));
+    }
     let text = render(&snapshot.records, root_only, verbose, &filter, agent)?;
     print!("{text}");
     Ok(0)
@@ -125,7 +128,7 @@ fn load_snapshot(resolved: &Resolved) -> Result<snapshot::Snapshot, String> {
     if resolved.explicit_index {
         return snapshot::load_file(&resolved.index_path);
     }
-    snapshot::load_default(&resolved.installation_root, &resolved.root)
+    snapshot::load_default(&resolved.root)
 }
 
 fn record_line(record: &snapshot::SkillRecord, verbose: bool) -> String {

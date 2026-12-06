@@ -70,3 +70,48 @@ The JSON report contains:
 - Corpus, cases, runner, and actual model artifact SHA-256 hashes; package versions, CPU thread setting, model snapshot revision, and query prefixes. MiniLM also reports vector agreement with the Rust-published baseline when applicable.
 
 A Markdown table is updated alongside the JSON report after each completed model. Its status remains `incomplete` until the requested suite finishes; only `complete` runs represent a successful full comparison. With `--continue-on-error`, every requested model is attempted and failures are retained in `errors`; such a run ends as `complete_with_errors` and lists failed models in Markdown too. Review per-query regressions and label coverage alongside aggregate scores. This small development set cannot establish a general model winner; add independent held-out queries before deployment. Timing is sequential on one machine, not a controlled cross-machine performance study; comparisons retain the models' differing effective context limits and exports.
+
+## Rerank and asymmetric encoder benchmark
+
+`rerank_benchmark.py` extends this experiment without changing `encoder_benchmark.py`. It compares four kinds of candidate on the same frozen corpus:
+
+- **dense**: asymmetric bi-encoders, where the request and the description get different prefixes or instructions. The list includes BGE-small (baseline), Snowflake Arctic xs and s, quantized Nomic, Granite small, EmbeddingGemma and the quantized Qwen3-Embedding-0.6B. Qwen accepts a named instruction through `@match-skill`.
+- **rerank**: cross-encoders that read the request and one description together. They rescore the dense top 20 (`--rerank-n`) and need no index time.
+- **late**: ColBERT-style token-level matching over the whole corpus. This makes indexing slower and the index larger.
+- **bm25**: a keyword control fused with the dense ranking.
+- **judge** (optional, `--llm-rerank`): the small Qwen3 reranker, scored through yes/no probabilities. It needs `torch` and `transformers`, which are not in `requirements.txt`.
+
+Each second-stage candidate reports its own order and a reciprocal-rank-fusion order with the dense ranking (`+rrf`).
+
+Steps, from the repository root:
+
+```powershell
+python -m pip install -r benchmarks/requirements.txt
+python -m unittest discover -s benchmarks -p 'test_*.py'
+
+# Freeze a corpus from a published SQLite index (opened read-only), plus the fixture skills.
+python benchmarks/rerank_benchmark.py snapshot-sqlite `
+  --db <path-to>/skill-finder.index.sqlite `
+  --fixtures benchmarks/fixtures/user_reported_skills.json `
+  --output temp/encoder-benchmark/corpus-rerank.json
+
+# Dry run: probe each candidate on a few skills and print an execution estimate.
+python benchmarks/rerank_benchmark.py run --dry-run --continue-on-error `
+  --corpus temp/encoder-benchmark/corpus-rerank.json --threads 8 `
+  --output temp/encoder-benchmark/rerank-1.json
+
+# Full run. Defaults to cases.json plus cases_rerank.json.
+python benchmarks/rerank_benchmark.py run --continue-on-error --max-estimated-seconds 300 `
+  --corpus temp/encoder-benchmark/corpus-rerank.json --threads 8 `
+  --output temp/encoder-benchmark/rerank-2.json
+```
+
+`snapshot-sqlite` keeps root-level, non-duplicate skills by default; `--include-nested` also keeps nested skills whose name is unique. The fixture holds five skills copied from a search run on a fresh-install test machine (`C:/skills`, not a real library). They reproduce the reported `evaluate my chatbot` result.
+
+**Estimate before the full run.** Every run first probes each candidate on `min(5, ceil(5% of the corpus))` skills, which is always fewer than six, after one warmup. It prints load time, seconds per skill, estimated index time for the corpus and for `--target-skills` (default 500), estimated evaluation time, memory, and whether the candidate fits the budgets (`--index-budget-seconds` 120, `--memory-budget-mb` 4096). `--dry-run` stops after this and writes only `<output>.dryrun.json`. `--max-estimated-seconds` skips a candidate whose estimated corpus index time is above the limit and records the skip. Rerankers are probed on five request and description pairs. Estimates extrapolate linearly from a few skills, so use them to rank candidates by cost and to catch unusable ones, not to predict exact times. In the recorded run, measured indexing took 1.1 to 1.7 times the estimate for the slower dense models, about 4 to 5 times for the fastest small models, and about 9 to 10 times for the late-interaction models.
+
+**Cases.** `cases_rerank.json` adds 53 provisional, assistant-authored cases: vague short requests, topic versus intent, paraphrases with no shared words, multi-intent requests, asymmetry probes (very long and one-word requests) and six no-match requests. No-match cases list no relevant skill and feed only the cutoff measurement. Review the labels before choosing a model.
+
+**Cutoff.** For each candidate the report picks the score threshold that best keeps relevant results and drops filler results, and shows how many no-match requests then return nothing. The threshold is tuned on the same cases, so treat it as a direction, not a setting. Reciprocal-rank-fusion views have no comparable score and show `n/a`.
+
+**Memory** is the process's resident memory after loading and indexing. It can include memory not yet returned by an earlier candidate, so run one candidate alone with `--models` for a clean figure.

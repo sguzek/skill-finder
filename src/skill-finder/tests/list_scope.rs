@@ -13,7 +13,6 @@ struct Fixture {
     binary: PathBuf,
     index: PathBuf,
     records: Vec<Row>,
-    identity: Value,
 }
 
 impl Fixture {
@@ -49,17 +48,16 @@ impl Fixture {
                 .join(format!("record-{id}/{name}/SKILL.md"))
                 .to_string_lossy()
                 .replace('\\', "/"),
-            embedding,
+            embedding: agent_support::granite_vector(&embedding),
             nested: nested || only_nested,
             agent: None,
         })
         .collect::<Vec<_>>();
-        let identity = agent_support::identity(2);
         agent_support::write(&index, &records);
         fs::write(
             bin.join("skill-finder.toml"),
             format!(
-                "[skills]\nroot='{}'\n[index]\npath='{}'\n[embedding]\nprovider='external'\nmodel='unused-build-setting'\n",
+                "[skills]\nroot='{}'\n[index]\npath='{}'\n",
                 source.display().to_string().replace('\\', "/"),
                 index.display().to_string().replace('\\', "/")
             ),
@@ -70,7 +68,6 @@ impl Fixture {
             binary,
             index,
             records,
-            identity,
         }
     }
 
@@ -87,8 +84,12 @@ impl Fixture {
         process.wait_with_output().unwrap()
     }
 
-    fn request(&self, query: &str, top_n: usize) -> Value {
-        json!({"query":query,"top_n":top_n,"embedding":[1.0,0.0],"embedding_parameters":self.identity})
+    fn enable_model(&self) {
+        agent_support::install_cached_model(self.index.parent().unwrap());
+    }
+
+    fn request(query: &str, top_n: usize) -> Value {
+        json!({"query":query,"top_n":top_n})
     }
 
     fn search(&self, args: &[&str], request: Value) -> Value {
@@ -133,6 +134,32 @@ fn list_defaults_to_all_names_and_root_filter_is_explicit() {
     for suffix in ["-wal", "-shm", "-journal"] {
         assert!(!PathBuf::from(format!("{}{suffix}", fixture.index.display())).exists());
     }
+}
+
+#[test]
+fn list_rejects_an_index_from_a_different_encoder() {
+    // A readable index with a different identity directs the caller to rebuild.
+    let fixture = Fixture::new(false);
+    let connection = rusqlite::Connection::open(&fixture.index).unwrap();
+    connection
+        .execute(
+            "UPDATE metadata SET value = json_set(value, '$.model', 'another-encoder') WHERE key = 'embedding_parameters'",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+
+    let output = fixture.run(&["list"], b"");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    let path = fixture.index.to_string_lossy().replace('\\', "/");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!(
+            "Failed: The index at {path} was built by a different skill-finder version or encoder, so it cannot be searched. Rebuild it by running: skill-finder rebuild --index-path \"{path}\"\n"
+        )
+    );
 }
 
 #[test]
@@ -192,28 +219,35 @@ fn invalid_filters_and_scope_conflicts_fail_before_configuration() {
 }
 
 #[test]
+#[ignore = "requires an explicit existing Granite cache"]
 fn search_defaults_to_roots_before_top_n_and_literal_priority() {
     // Excluded nested matches cannot consume slots or win literal-name priority.
     let fixture = Fixture::new(false);
-    let roots = fixture.search(&["search"], fixture.request("work", 2));
+    fixture.enable_model();
+    let roots = fixture.search(&["search"], Fixture::request("work", 2));
     assert_eq!(roots["results"].as_array().unwrap().len(), 2);
-    assert_eq!(roots["results"][0]["name"], "Beta");
-    assert_eq!(roots["results"][1]["name"], "alpha");
-    let literal = fixture.search(&["search"], fixture.request("alpha", 1));
+    for result in roots["results"].as_array().unwrap() {
+        assert!(
+            result["file"] == fixture.records[0].file || result["file"] == fixture.records[2].file
+        );
+    }
+    let literal = fixture.search(&["search"], Fixture::request("alpha", 1));
     assert_eq!(literal["results"][0]["file"], fixture.records[2].file);
-    let all = fixture.search(&["search", "--all"], fixture.request("alpha", 1));
-    assert_eq!(all["results"][0]["file"], fixture.records[1].file);
-    let explicit = fixture.search(&["search", "--root-only"], fixture.request("alpha", 1));
+    let all = fixture.search(&["search", "--all"], Fixture::request("gamma", 1));
+    assert_eq!(all["results"][0]["file"], fixture.records[3].file);
+    let explicit = fixture.search(&["search", "--root-only"], Fixture::request("alpha", 1));
     assert_eq!(literal, explicit);
 }
 
 #[test]
+#[ignore = "requires an explicit existing Granite cache"]
 fn search_scope_applies_to_batches_and_debug() {
     // The invocation scope survives redirected JSON and applies before each batch limit.
     let fixture = Fixture::new(false);
-    let mut first = fixture.request("alpha", 1);
+    fixture.enable_model();
+    let mut first = Fixture::request("gamma", 1);
     first["debug"] = json!(true);
-    let request = json!([first, fixture.request("work", 2)]);
+    let request = json!([first, Fixture::request("work", 2)]);
     let root = fixture.search(&["search"], request.clone());
     let all = fixture.search(&["search", "--all"], request);
     assert!(root["results"].as_array().unwrap().iter().all(|r| {
@@ -228,21 +262,19 @@ fn search_scope_applies_to_batches_and_debug() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|r| r["file"] == fixture.records[1].file)
+            .any(|r| r["file"] == fixture.records[3].file)
     );
     assert!(root.get("queries").is_some());
 }
 
 #[test]
-fn empty_root_scope_preserves_vector_validation() {
-    // Visibility filtering cannot erase the original index's vector-dimension requirement.
+#[ignore = "requires an explicit existing Granite cache"]
+fn empty_root_scope_returns_no_results() {
+    // A valid index with only nested skills has no candidates in the default scope.
     let fixture = Fixture::new(true);
-    let valid = fixture.search(&["search"], fixture.request("work", 2));
+    fixture.enable_model();
+    let valid = fixture.search(&["search"], Fixture::request("work", 2));
     assert_eq!(valid["results"], json!([]));
-    let mut invalid = fixture.request("work", 2);
-    invalid["embedding"] = json!([1.0]);
-    let failure = fixture.search(&["search"], invalid);
-    assert!(failure["error"].as_str().unwrap().contains("dimensions"));
 }
 
 #[test]

@@ -18,8 +18,6 @@ pub struct DiscoveredSkill {
     pub file: String,
     /// Complete UTF-8 file contents.
     pub raw: String,
-    /// Lowercase hexadecimal MD5 of `raw`.
-    pub md5: String,
     /// Whether the skill directory is deeper than a direct child of root.
     pub nested: bool,
     /// Whether another record with this name is the canonical winner.
@@ -302,7 +300,7 @@ fn folder_name(dir: &Path) -> &str {
 }
 
 /// The result of reading and validating one `SKILL.md` file.
-enum SkillCheck {
+pub(crate) enum SkillCheck {
     /// The file is a valid skill with these frontmatter values and contents.
     Valid {
         name: String,
@@ -346,6 +344,10 @@ fn present_skill_file(ctx: &Ctx, path: &Path) -> Result<Option<fs::Metadata>, St
     if excluded(ctx.excludes, &relative_slashes(ctx.root, path)) {
         return Ok(None);
     }
+    skill_metadata(path)
+}
+
+fn skill_metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => Ok(Some(meta)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -354,6 +356,39 @@ fn present_skill_file(ctx: &Ctx, path: &Path) -> Result<Option<fs::Metadata>, St
             path.display()
         )),
     }
+}
+
+/// Inspect an explicitly recorded file using the same validation as discovery.
+pub(crate) fn read_recorded_skill(path: &Path) -> Result<Option<SkillCheck>, String> {
+    let Some(meta) = skill_metadata(path)? else {
+        return Ok(None);
+    };
+    let check = if meta.is_file() {
+        let folder = path.parent().map_or("", folder_name);
+        check_skill_file(path, folder)?
+    } else {
+        SkillCheck::Broken(vec!["not_a_file".into()])
+    };
+    Ok(Some(check))
+}
+
+/// Translate discovery's validation codes for a human-facing rebuild warning.
+pub(crate) fn describe_validation(codes: &[String]) -> String {
+    codes
+        .iter()
+        .map(|code| match code.as_str() {
+            "not_a_file" => "the path is not a regular file",
+            "not_utf8" => "the file is not valid UTF-8",
+            "no_frontmatter" => "missing frontmatter",
+            "unclosed_frontmatter" => "the frontmatter is not closed",
+            "invalid_yaml" => "the frontmatter is not valid YAML",
+            "missing_name" => "the frontmatter has no skill name",
+            "missing_description" => "the frontmatter has no skill description",
+            "name_mismatch" => "the skill name does not match its folder name",
+            _ => "the skill file failed validation",
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Reads a skill file and validates its contents; an error only when the file cannot be read.
@@ -387,7 +422,6 @@ fn record_valid(
     description: String,
     raw: String,
 ) {
-    let md5 = digest(raw.as_bytes());
     let nested = dir_depth > 1;
     if nested {
         out.warnings.push(Warning {
@@ -400,7 +434,6 @@ fn record_valid(
         description,
         file,
         raw,
-        md5,
         nested,
         duplicate: false,
         canonical: None,
@@ -600,9 +633,4 @@ fn scoped_message(message: &str, agent: Option<&str>) -> String {
         Some(agent) => format!("{message} in scope {agent}"),
         None => message.to_string(),
     }
-}
-
-/// Lowercase hexadecimal MD5 of a skill file's bytes: the digest incremental builds compare.
-pub fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", md5::compute(bytes))
 }

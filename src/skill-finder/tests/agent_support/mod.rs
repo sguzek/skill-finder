@@ -3,7 +3,10 @@
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 /// One skill row of a fixture index.
 #[derive(Clone)]
@@ -48,9 +51,12 @@ impl Row {
     }
 }
 
-/// Embedding identity used by every fixture.
+pub const MODEL: &str = "ibm-granite/granite-embedding-small-english-r2";
+pub const DIMENSIONS: usize = 384;
+
+/// Complete identity for fixture indexes, with an optionally different embedding dimension.
 pub fn identity(dimensions: usize) -> Value {
-    json!({"provider":"cli","model":"fixture","preprocessing_version":2,"dimensions":dimensions})
+    json!({"model":MODEL,"preprocessing_version":2,"dimensions":dimensions})
 }
 
 fn register_vec() {
@@ -69,11 +75,11 @@ fn register_vec() {
 /// Write a schema 5 index with the given application version.
 pub fn write_with_version(path: &Path, rows: &[Row], version: i64) {
     register_vec();
-    let dims = rows.first().map_or(2, |row| row.embedding.len());
+    let dims = rows.first().map_or(DIMENSIONS, |row| row.embedding.len());
     let c = Connection::open(path).unwrap();
     let agent_column = if version >= 5 { ",agent TEXT" } else { "" };
     c.execute_batch(&format!(
-        "PRAGMA user_version={version}; CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE metadata_keys(key TEXT PRIMARY KEY,mandatory INTEGER NOT NULL,description TEXT NOT NULL); CREATE TABLE skills(skill_id INTEGER PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,file TEXT UNIQUE NOT NULL,embedding_text TEXT NOT NULL,nested INTEGER NOT NULL,duplicate INTEGER NOT NULL{agent_column}); CREATE TABLE source_digests(skill_id INTEGER PRIMARY KEY REFERENCES skills(skill_id),md5 TEXT NOT NULL); CREATE VIRTUAL TABLE skill_vectors USING vec0(skill_id INTEGER PRIMARY KEY,embedding float[{dims}] distance_metric=cosine); CREATE VIRTUAL TABLE skill_fts USING fts5(description,tokenize='unicode61');"
+        "PRAGMA user_version={version}; CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE metadata_keys(key TEXT PRIMARY KEY,mandatory INTEGER NOT NULL,description TEXT NOT NULL); CREATE TABLE skills(skill_id INTEGER PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,file TEXT UNIQUE NOT NULL,embedding_text TEXT NOT NULL,nested INTEGER NOT NULL,duplicate INTEGER NOT NULL{agent_column}); CREATE VIRTUAL TABLE skill_vectors USING vec0(skill_id INTEGER PRIMARY KEY,embedding float[{dims}] distance_metric=cosine); CREATE VIRTUAL TABLE skill_fts USING fts5(description,tokenize='unicode61');"
     ))
     .unwrap();
     let values = [
@@ -108,11 +114,6 @@ pub fn write_with_version(path: &Path, rows: &[Row], version: i64) {
             )
             .unwrap();
         }
-        c.execute(
-            "INSERT INTO source_digests VALUES(?1,'0123456789abcdef0123456789abcdef')",
-            [id],
-        )
-        .unwrap();
         let blob: Vec<u8> = row.embedding.iter().flat_map(|v| v.to_le_bytes()).collect();
         c.execute(
             "INSERT INTO skill_vectors(skill_id,embedding) VALUES(?1,?2)",
@@ -130,4 +131,43 @@ pub fn write_with_version(path: &Path, rows: &[Row], version: i64) {
 /// Write a current (schema 5) index.
 pub fn write(path: &Path, rows: &[Row]) {
     write_with_version(path, rows, 5);
+}
+
+/// Extend a short test vector to the application's embedding dimension.
+pub fn granite_vector(values: &[f32]) -> Vec<f32> {
+    let mut vector = values.to_vec();
+    vector.resize(DIMENSIONS, 0.0);
+    vector
+}
+
+/// Locate the built-in cache next to the selected index.
+pub fn model_path(index_directory: &Path) -> PathBuf {
+    index_directory
+        .join("models")
+        .join("ibm-granite_granite-embedding-small-english-r2")
+}
+
+/// Place model artifacts in an isolated test cache for opt-in inference checks.
+pub fn install_cached_model(index_directory: &Path) {
+    let root = std::env::var_os("SKILL_FINDER_GRANITE_SMOKE_ROOT")
+        .expect("set SKILL_FINDER_GRANITE_SMOKE_ROOT to a directory containing models/");
+    let source = model_path(Path::new(&root));
+    link_cache(&source, &model_path(index_directory));
+}
+
+fn link_cache(source: &Path, destination: &Path) {
+    fs::create_dir_all(destination).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let source = entry.path();
+        let destination = destination.join(entry.file_name());
+        if source.is_dir() {
+            link_cache(&source, &destination);
+        } else {
+            let source = source.canonicalize().unwrap();
+            if fs::hard_link(&source, &destination).is_err() {
+                fs::copy(source, destination).unwrap();
+            }
+        }
+    }
 }

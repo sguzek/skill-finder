@@ -19,12 +19,16 @@ pub fn rows(prepared: &Prepared) -> Result<Vec<ChecklistRow>, MigrateError> {
     }
     let mut rows = Vec::new();
     for (name, holders) in by_name {
-        rows.extend(group_rows(&name, &holders));
+        rows.extend(group_rows(&name, &holders, !prepared.sources.is_empty()));
     }
     Ok(rows)
 }
 
-fn group_rows(name: &str, holders: &[(String, Option<String>)]) -> Vec<ChecklistRow> {
+fn group_rows(
+    name: &str,
+    holders: &[(String, Option<String>)],
+    explicit: bool,
+) -> Vec<ChecklistRow> {
     let agents: Vec<String> = holders.iter().map(|(a, _)| a.clone()).collect();
     if holders.len() == 1 {
         return vec![row(
@@ -41,12 +45,12 @@ fn group_rows(name: &str, holders: &[(String, Option<String>)]) -> Vec<Checklist
     agents
         .iter()
         .map(|agent| {
-            row(
-                name,
-                vec![agent.clone()],
-                SkillClass::Differing,
-                format!("{agent}'s copy differs from the other agents"),
-            )
+            let label = if explicit {
+                format!("the copy in {agent} differs from the other sources")
+            } else {
+                format!("{agent}'s copy differs from the other agents")
+            };
+            row(name, vec![agent.clone()], SkillClass::Differing, label)
         })
         .collect()
 }

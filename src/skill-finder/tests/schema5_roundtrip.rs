@@ -2,9 +2,9 @@
 //! search-side reader through the real binary. The two sides share no code on purpose.
 
 use skill_finder::indexing as skill_indexer;
-use skill_indexer::config::{Config, EmbeddingConfig, SkillsConfig};
+use skill_indexer::config::{Config, SkillsConfig};
 use skill_indexer::embed::Embedder;
-use skill_indexer::index::rebuild;
+use skill_indexer::index::build;
 use std::{fs, path::PathBuf, process::Command};
 use tempfile::TempDir;
 
@@ -12,7 +12,7 @@ struct Fake;
 
 impl Embedder for Fake {
     fn embed(&mut self, _text: &str) -> Result<Vec<f32>, String> {
-        Ok(vec![1.0, 0.0])
+        Ok(vec![2.0; 384])
     }
 }
 
@@ -40,25 +40,15 @@ fn library() -> Library {
     let config = Config {
         output: Some(index.clone()),
         description: None,
-        installation_root: root.path().to_path_buf(),
         skills: SkillsConfig {
             root: root.path().to_path_buf(),
             discovery_depth: 1,
             exclude_paths: vec!["**/.archive/**".into()],
             include_dirs: Vec::new(),
         },
-        embedding: EmbeddingConfig {
-            provider: "local".into(),
-            model: "test-model".into(),
-            ollama_url: "http://localhost:11434".into(),
-            ollama_model: None,
-            api_url: None,
-            api_key_env: None,
-            options: Default::default(),
-        },
         inferred_root: false,
     };
-    rebuild(&config, false, &mut Fake).unwrap();
+    build(&config, &mut Fake).unwrap();
     let bin = root.path().join("bin");
     fs::create_dir(&bin).unwrap();
     let binary = bin.join(if cfg!(windows) {

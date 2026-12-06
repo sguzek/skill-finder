@@ -70,7 +70,7 @@ impl World {
     pub fn failing_build(&self) {
         fs::write(
             self.install.join("skill-finder.toml"),
-            "[embedding]\nprovider = 'none-such'\n",
+            "[skills]\ndiscovery_depth = -1\n",
         )
         .unwrap();
     }

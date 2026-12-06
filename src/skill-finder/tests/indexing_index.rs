@@ -6,14 +6,14 @@ use std::time::{Duration, SystemTime};
 
 use rusqlite::{Connection, params};
 use serde_json::json;
-use skill_indexer::config::{Config, EmbeddingConfig, SkillsConfig};
+use skill_indexer::config::{Config, SkillsConfig};
 use skill_indexer::embed::Embedder;
-use skill_indexer::index::{SCHEMA_VERSION, read_selected, read_snapshot, rebuild};
+use skill_indexer::index::{SCHEMA_VERSION, build, read_snapshot};
 use tempfile::TempDir;
 
 #[test]
 fn invalid_vectors_have_no_reported_size() {
-    // A rejected provider vector is not an available vector for summary dimensions.
+    // A rejected encoder vector is not an available vector for summary dimensions.
     struct InvalidVector;
     impl Embedder for InvalidVector {
         fn embed(&mut self, _: &str) -> Result<Vec<f32>, String> {
@@ -24,16 +24,10 @@ fn invalid_vectors_have_no_reported_size() {
     write_skill(&root, "alpha", "alpha", "body");
     let mut stats = skill_indexer::summary::RebuildStats::default();
     assert!(
-        skill_indexer::index::rebuild_with_stats(
-            &config(&root),
-            false,
-            &mut InvalidVector,
-            &mut stats
-        )
-        .is_err()
+        skill_indexer::index::build_with_stats(&config(&root), &mut InvalidVector, &mut stats)
+            .is_err()
     );
     assert_eq!(stats.attempted, 1);
-    assert_eq!(stats.failed, 1);
     assert_eq!(stats.vector_length, None);
 }
 
@@ -43,82 +37,22 @@ fn rebuild_stats_reset_between_runs() {
     let root = TempDir::new().unwrap();
     write_skill(&root, "alpha", "alpha", "body");
     let cfg = config(&root);
-    let mut provider = FakeEmbedder {
+    let mut encoder = FakeEmbedder {
         fail_on: Some("alpha".into()),
         ..Default::default()
     };
     let mut stats = skill_indexer::summary::RebuildStats::default();
-    assert!(
-        skill_indexer::index::rebuild_with_stats(&cfg, false, &mut provider, &mut stats).is_err()
-    );
-    assert_eq!((stats.attempted, stats.failed, stats.reused), (1, 1, 0));
-    provider.fail_on = None;
-    skill_indexer::index::rebuild_with_stats(&cfg, false, &mut provider, &mut stats).unwrap();
-    assert_eq!((stats.attempted, stats.failed, stats.reused), (1, 0, 0));
-    assert_eq!(stats.vector_length, Some(2));
-    let calls = provider.calls;
-    skill_indexer::index::rebuild_with_stats(&cfg, false, &mut provider, &mut stats).unwrap();
-    assert_eq!((stats.attempted, stats.failed, stats.reused), (0, 0, 1));
-    assert_eq!(provider.calls, calls);
-    assert!(
-        stats
-            .render(&cfg.embedding, provider.retry_stats())
-            .contains("n/a (no skills embedded)")
-    );
-}
-
-#[test]
-fn default_reads_the_installation_sqlite_before_legacy_fallbacks() {
-    // The installation's completed SQLite default must be visible to stats and search.
-    let root = TempDir::new().unwrap();
-    write_skill(&root, "alpha", "alpha", "body");
-    let mut cfg = config(&root);
-    let mut provider = FakeEmbedder::default();
-    rebuild(&cfg, false, &mut provider).unwrap();
-
-    let installed = root.path().join("index/index.sqlite");
-    fs::create_dir_all(installed.parent().unwrap()).unwrap();
-    fs::copy(cfg.index_path(), &installed).unwrap();
-    cfg.output = None;
-
-    let (_, records) = read_selected(&cfg).unwrap().unwrap();
-
-    assert_eq!(records[0].name, "alpha");
-    fs::write(&installed, b"invalid sqlite database").unwrap();
-    let error = read_selected(&cfg).unwrap_err();
-    assert!(error.contains(&installed.display().to_string()), "{error}");
-}
-
-#[test]
-fn previous_default_is_migrated_to_new_default_with_metadata_and_vectors_reused() {
-    // Incremental build publishes the renamed default while preserving the old file and reusable data.
-    let root = TempDir::new().unwrap();
-    write_skill(&root, "alpha", "alpha", "body");
-    let mut cfg = config(&root);
-    cfg.output = None;
-    cfg.description = Some("preserved description".into());
-    let mut provider = FakeEmbedder::default();
-    rebuild(&cfg, false, &mut provider).unwrap();
-
-    let current = root.path().join("skill-finder.index.sqlite");
-    let previous = root.path().join("skill-index.sqlite");
-    fs::copy(&current, &previous).unwrap();
-    fs::remove_file(&current).unwrap();
-    let previous_bytes = fs::read(&previous).unwrap();
-    cfg.description = None;
-    let before_calls = provider.calls;
-
-    rebuild(&cfg, false, &mut provider).unwrap();
-
-    assert_eq!(provider.calls, before_calls);
-    assert_eq!(fs::read(&previous).unwrap(), previous_bytes);
-    let (manifest, records) = read_selected(&cfg).unwrap().unwrap();
-    assert_eq!(
-        manifest.description.as_deref(),
-        Some("preserved description")
-    );
-    assert_eq!(records[0].name, "alpha");
-    assert!(current.exists());
+    assert!(skill_indexer::index::build_with_stats(&cfg, &mut encoder, &mut stats).is_err());
+    assert_eq!((stats.attempted, stats.reused), (1, 0));
+    encoder.fail_on = None;
+    skill_indexer::index::build_with_stats(&cfg, &mut encoder, &mut stats).unwrap();
+    assert_eq!((stats.attempted, stats.reused), (1, 0));
+    assert_eq!(stats.vector_length, Some(384));
+    let calls = encoder.calls;
+    skill_indexer::index::build_with_stats(&cfg, &mut encoder, &mut stats).unwrap();
+    assert_eq!((stats.attempted, stats.reused), (0, 1));
+    assert_eq!(encoder.calls, calls);
+    assert!(stats.render().contains("n/a (no skills embedded)"));
 }
 
 #[derive(Default)]
@@ -143,9 +77,9 @@ impl Embedder for FakeEmbedder {
             .as_ref()
             .is_some_and(|value| text.contains(value))
         {
-            return Err("injected provider failure".into());
+            return Err("injected encoder failure".into());
         }
-        Ok(vec![self.calls as f32, 2.0])
+        Ok(vec![self.calls as f32; 384])
     }
 }
 
@@ -170,23 +104,13 @@ impl FakeEmbedder {
 
 fn config(root: &TempDir) -> Config {
     Config {
-        output: Some(root.path().join(".index/data/index.sqlite")),
+        output: Some(root.path().join("skill-finder.index.sqlite")),
         description: None,
-        installation_root: root.path().to_path_buf(),
         skills: SkillsConfig {
             root: root.path().to_path_buf(),
             discovery_depth: 0,
             exclude_paths: Vec::new(),
             include_dirs: Vec::new(),
-        },
-        embedding: EmbeddingConfig {
-            provider: "local".into(),
-            model: "test-model".into(),
-            ollama_url: "http://localhost:11434".into(),
-            ollama_model: None,
-            api_url: None,
-            api_key_env: None,
-            options: Default::default(),
         },
         inferred_root: false,
     }
@@ -203,7 +127,7 @@ fn write_skill(root: &TempDir, folder: &str, name: &str, body: &str) {
 }
 
 fn data(root: &TempDir) -> std::path::PathBuf {
-    root.path().join(".index/data")
+    root.path().join("skill-finder.index.sqlite")
 }
 
 fn set_metadata(path: &std::path::Path, key: &str, value: serde_json::Value) {
@@ -233,8 +157,8 @@ fn absolute_skill_path(root: &TempDir, relative: &str) -> String {
 }
 
 #[test]
-fn changed_skills_use_batches_and_unchanged_records_skip_the_provider() {
-    // A batch provider must be called once per configured chunk, never once per skill.
+fn changed_skills_use_batches_and_unchanged_records_skip_the_encoder() {
+    // Changed skills are batched. An unchanged index makes no encoder calls.
     struct BatchOnly {
         calls: usize,
     }
@@ -244,32 +168,30 @@ fn changed_skills_use_batches_and_unchanged_records_skip_the_provider() {
         }
         fn embed_batch(&mut self, texts: &[String]) -> Vec<Result<Vec<f32>, String>> {
             self.calls += 1;
-            assert!(texts.iter().all(|text| text.starts_with("document: ")));
-            texts.iter().map(|_| Ok(vec![1.0, 2.0])).collect()
+            assert!(texts.iter().all(|text| text.ends_with(" description")));
+            texts.iter().map(|_| Ok(vec![2.0; 384])).collect()
         }
     }
     let root = TempDir::new().unwrap();
     for name in ["alpha", "beta", "gamma"] {
         write_skill(&root, name, name, "body");
     }
-    let mut cfg = config(&root);
-    cfg.embedding.options.batch_size = 2;
-    cfg.embedding.options.document_prefix = "document: ".into();
-    let mut provider = BatchOnly { calls: 0 };
-    assert_eq!(rebuild(&cfg, false, &mut provider).unwrap().embedded, 3);
-    assert_eq!(provider.calls, 2);
-    assert_eq!(rebuild(&cfg, false, &mut provider).unwrap().embedded, 0);
-    assert_eq!(provider.calls, 2);
+    let cfg = config(&root);
+    let mut encoder = BatchOnly { calls: 0 };
+    assert_eq!(build(&cfg, &mut encoder).unwrap().embedded, 3);
+    assert_eq!(encoder.calls, 1);
+    assert_eq!(build(&cfg, &mut encoder).unwrap().embedded, 0);
+    assert_eq!(encoder.calls, 1);
     let (_, records) = read_snapshot(&data(&root)).unwrap().unwrap();
     assert!(
         records
             .iter()
-            .all(|record| record.embedding_text.starts_with("document: "))
+            .all(|record| record.embedding_text.ends_with(" description"))
     );
 }
 
 #[test]
-fn published_paths_and_digest_keys_are_absolute_and_reuse_unchanged_vectors() {
+fn published_paths_are_absolute_and_reuse_unchanged_vectors() {
     // Persist absolute slash-normalized paths consistently and use them for incremental reuse.
     let root = TempDir::new().unwrap();
     write_skill(&root, "alpha", "alpha", "alpha body");
@@ -277,7 +199,7 @@ fn published_paths_and_digest_keys_are_absolute_and_reuse_unchanged_vectors() {
     let config = config(&root);
     let mut embedder = FakeEmbedder::default();
 
-    let built = rebuild(&config, false, &mut embedder).unwrap();
+    build(&config, &mut embedder).unwrap();
     let (_, records) = read_snapshot(&data(&root)).unwrap().unwrap();
     let paths = records
         .iter()
@@ -291,21 +213,12 @@ fn published_paths_and_digest_keys_are_absolute_and_reuse_unchanged_vectors() {
     .collect::<std::collections::BTreeSet<_>>();
 
     assert_eq!(paths, expected);
-    assert_eq!(
-        built
-            .manifest
-            .file_md5
-            .keys()
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>(),
-        expected
-    );
-    assert_eq!(rebuild(&config, false, &mut embedder).unwrap().embedded, 0);
+    assert_eq!(build(&config, &mut embedder).unwrap().embedded, 0);
 }
 
 #[test]
 fn embedding_input_is_persisted_exactly_and_retained_on_reuse() {
-    // A single configured prefix and normalized description are the complete provider input.
+    // The normalized description is the complete encoder input.
     let root = TempDir::new().unwrap();
     fs::create_dir_all(root.path().join("alpha")).unwrap();
     fs::write(
@@ -313,84 +226,30 @@ fn embedding_input_is_persisted_exactly_and_retained_on_reuse() {
         "---\nname: alpha\ndescription: Review Rust **code**\n---\nBody must not appear.\n",
     )
     .unwrap();
-    let mut config = config(&root);
-    config.embedding.options.document_prefix = "document: ".into();
+    let config = config(&root);
     let mut embedder = FakeEmbedder::default();
-    rebuild(&config, false, &mut embedder).unwrap();
-    let expected = "document: review rust code";
+    build(&config, &mut embedder).unwrap();
+    let expected = "review rust code";
     let (_, first) = snapshot(&config.index_path());
 
     assert_eq!(embedder.inputs, vec![expected.to_owned()]);
     assert_eq!(first[0].embedding_text, expected);
-    assert_eq!(rebuild(&config, false, &mut embedder).unwrap().embedded, 0);
+    assert_eq!(build(&config, &mut embedder).unwrap().embedded, 0);
     let (_, reused) = snapshot(&config.index_path());
     assert_eq!(reused[0].embedding_text, embedder.inputs[0]);
     assert_eq!(embedder.inputs.len(), 1);
 }
 
 #[test]
-fn version_one_snapshot_forces_full_rebuild_with_unchanged_digests() {
-    // Version-one vectors cannot be reused after the description-only input change.
-    let root = TempDir::new().unwrap();
-    write_skill(&root, "alpha", "alpha", "alpha body");
-    write_skill(&root, "beta", "beta", "beta body");
-    let config = config(&root);
-    let mut embedder = FakeEmbedder::default();
-    rebuild(&config, false, &mut embedder).unwrap();
-    let path = config.index_path();
-    assert_eq!(
-        read_snapshot(&path)
-            .unwrap()
-            .unwrap()
-            .0
-            .embedding_parameters["preprocessing_version"],
-        2
-    );
-    let prior_digests = snapshot(&path).0.file_md5;
-    legacy_pair(&root);
-    let manifest_path = data(&root).join("manifest.json");
-    let mut legacy_manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-    let mut identity = legacy_manifest["embedding_parameters"].clone();
-    identity["preprocessing_version"] = json!(1);
-    legacy_manifest["embedding_parameters"] = identity;
-    fs::write(
-        &manifest_path,
-        serde_json::to_vec(&legacy_manifest).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        read_snapshot(&data(&root))
-            .unwrap()
-            .unwrap()
-            .0
-            .embedding_parameters["preprocessing_version"],
-        1
-    );
-    let mut config = config;
-    config.output = None;
-
-    let upgraded = rebuild(&config, false, &mut embedder).unwrap();
-
-    assert_eq!(upgraded.embedded, 2);
-    assert_eq!(embedder.inputs.len(), 4);
-    assert_eq!(
-        upgraded.manifest.embedding_parameters["preprocessing_version"],
-        2
-    );
-    assert_eq!(upgraded.manifest.file_md5, prior_digests);
-}
-
-#[test]
-fn rebuild_reuses_unchanged_vectors_and_tracks_source_changes_and_removals() {
-    // Only new or byte-changed skill files are embedded on an incremental build.
+fn build_reuses_unchanged_vectors_and_tracks_source_changes_and_removals() {
+    // A body or timestamp change leaves the prepared description and vector unchanged.
     let root = TempDir::new().unwrap();
     write_skill(&root, "alpha", "alpha", "alpha body");
     write_skill(&root, "beta", "beta", "beta body");
     let config = config(&root);
     let mut embedder = FakeEmbedder::default();
 
-    let first = rebuild(&config, false, &mut embedder).unwrap();
+    let first = build(&config, &mut embedder).unwrap();
     assert_eq!(first.embedded, 2);
     assert_eq!(embedder.calls, 2);
     let alpha_md = root.path().join("alpha/SKILL.md");
@@ -402,39 +261,83 @@ fn rebuild_reuses_unchanged_vectors_and_tracks_source_changes_and_removals() {
         .unwrap()
         .set_times(fs::FileTimes::new().set_modified(timestamp))
         .unwrap();
-    assert_eq!(rebuild(&config, false, &mut embedder).unwrap().embedded, 0);
+    assert_eq!(build(&config, &mut embedder).unwrap().embedded, 0);
     assert_eq!(embedder.calls, 2);
 
     write_skill(&root, "alpha", "alpha", "changed body");
     fs::remove_dir_all(root.path().join("beta")).unwrap();
-    let third = rebuild(&config, false, &mut embedder).unwrap();
-    assert_eq!(third.embedded, 1);
+    let third = build(&config, &mut embedder).unwrap();
+    assert_eq!(third.embedded, 0);
     let (_, records) = read_snapshot(&data(&root)).unwrap().unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(
         records[0].file,
         absolute_skill_path(&root, "alpha/SKILL.md")
     );
-    assert!(
-        !third
-            .manifest
-            .file_md5
-            .contains_key(&absolute_skill_path(&root, "beta/SKILL.md"))
-    );
 }
 
 #[test]
-fn force_and_embedding_identity_changes_recompute_every_skill() {
-    // A force flag or changed provider identity invalidates every cached vector.
+fn cosmetic_description_edits_keep_the_vector_and_save_the_new_text() {
+    // Punctuation and spacing are ignored for reuse while the new display text is published.
+    let root = TempDir::new().unwrap();
+    let skill = root.path().join("alpha/SKILL.md");
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    fs::write(
+        &skill,
+        "---\nname: alpha\ndescription: Review Rust code!\n---\n",
+    )
+    .unwrap();
+    let config = config(&root);
+    let mut embedder = FakeEmbedder::default();
+    build(&config, &mut embedder).unwrap();
+    let before = snapshot(&config.index_path()).1.remove(0);
+    fs::write(
+        &skill,
+        "---\nname: alpha\ndescription: review  rust-code\n---\n",
+    )
+    .unwrap();
+
+    assert_eq!(build(&config, &mut embedder).unwrap().embedded, 0);
+    let after = snapshot(&config.index_path()).1.remove(0);
+    assert_eq!(after.description, "review  rust-code");
+    assert_eq!(after.embedding_text, "review rust-code");
+    assert_eq!(after.embedding, before.embedding);
+    assert_eq!(embedder.inputs.len(), 1);
+}
+
+#[test]
+fn published_schema_omits_digests() {
+    // Fresh schema 5 has no storage for source digests.
+    let root = TempDir::new().unwrap();
+    write_skill(&root, "alpha", "alpha", "body");
+    let config = config(&root);
+    build(&config, &mut FakeEmbedder::default()).unwrap();
+    let conn = rusqlite::Connection::open(config.index_path()).unwrap();
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='source_digests')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!exists);
+}
+
+#[test]
+fn embedding_identity_changes_recompute_every_skill() {
+    // A different recorded encoder identity invalidates every cached vector.
     let root = TempDir::new().unwrap();
     write_skill(&root, "alpha", "alpha", "alpha body");
     write_skill(&root, "beta", "beta", "beta body");
-    let mut config = config(&root);
+    let config = config(&root);
     let mut embedder = FakeEmbedder::default();
-    rebuild(&config, false, &mut embedder).unwrap();
-    assert_eq!(rebuild(&config, true, &mut embedder).unwrap().embedded, 2);
-    config.embedding.model = "changed-model".into();
-    assert_eq!(rebuild(&config, false, &mut embedder).unwrap().embedded, 2);
+    build(&config, &mut embedder).unwrap();
+    let path = config.index_path();
+    let mut identity = snapshot(&path).0.embedding_parameters;
+    identity["model"] = json!("another-fixture-encoder");
+    set_metadata(&path, "embedding_parameters", identity);
+    assert_eq!(build(&config, &mut embedder).unwrap().embedded, 2);
+    assert_eq!(snapshot(&path).0.embedding_parameters, config.identity());
 }
 
 #[test]
@@ -444,7 +347,7 @@ fn embedding_failure_preserves_previous_index() {
     write_skill(&root, "alpha", "alpha", "alpha body");
     let config = config(&root);
     let mut embedder = FakeEmbedder::default();
-    rebuild(&config, false, &mut embedder).unwrap();
+    build(&config, &mut embedder).unwrap();
     let old_index = fs::read(config.index_path()).unwrap();
     fs::write(
         root.path().join("alpha/SKILL.md"),
@@ -453,7 +356,7 @@ fn embedding_failure_preserves_previous_index() {
     .unwrap();
     embedder.fail_on = Some("failure".into());
 
-    let error = rebuild(&config, false, &mut embedder).unwrap_err();
+    let error = build(&config, &mut embedder).unwrap_err();
 
     assert!(error.contains("1 of 1 skills could not be embedded"));
     assert_eq!(fs::read(config.index_path()).unwrap(), old_index);
@@ -466,11 +369,11 @@ fn empty_or_all_invalid_discovery_fails_without_replacing_existing_index() {
     write_skill(&root, "alpha", "alpha", "alpha body");
     let config = config(&root);
     let mut embedder = FakeEmbedder::default();
-    rebuild(&config, false, &mut embedder).unwrap();
+    build(&config, &mut embedder).unwrap();
     let prior = fs::read(config.index_path()).unwrap();
     fs::remove_dir_all(root.path().join("alpha")).unwrap();
 
-    let error = rebuild(&config, false, &mut embedder).unwrap_err();
+    let error = build(&config, &mut embedder).unwrap_err();
 
     assert!(error.contains("No valid skills were found under"));
     assert_eq!(fs::read(config.index_path()).unwrap(), prior);
@@ -487,7 +390,7 @@ fn excluded_skills_are_removed_and_classifications_are_published() {
     config.skills.exclude_paths = vec!["excluded/**".into()];
     let mut embedder = FakeEmbedder::default();
 
-    let build = rebuild(&config, false, &mut embedder).unwrap();
+    let build = build(&config, &mut embedder).unwrap();
     let (_, records) = read_snapshot(&data(&root)).unwrap().unwrap();
 
     assert_eq!(build.nested, 1);
@@ -506,13 +409,13 @@ fn excluded_skills_are_removed_and_classifications_are_published() {
 }
 
 #[test]
-fn snapshot_rejects_corrupt_data_and_rebuild_recovers_schema_mismatch() {
-    // Corrupt current-schema data is rejected; an older schema triggers a complete rebuild.
+fn build_repairs_corrupt_data_and_unsupported_schema() {
+    // Corrupt current-schema data is rejected; an incompatible schema triggers full recomputation.
     let root = TempDir::new().unwrap();
     write_skill(&root, "alpha", "alpha", "alpha body");
     let config = config(&root);
     let mut embedder = FakeEmbedder::default();
-    rebuild(&config, false, &mut embedder).unwrap();
+    build(&config, &mut embedder).unwrap();
     let manifest_path = config.index_path();
     Connection::open(&manifest_path)
         .unwrap()
@@ -523,16 +426,15 @@ fn snapshot_rejects_corrupt_data_and_rebuild_recovers_schema_mismatch() {
             .unwrap_err()
             .contains("schema version")
     );
-    assert_eq!(rebuild(&config, false, &mut embedder).unwrap().embedded, 1);
+    assert_eq!(build(&config, &mut embedder).unwrap().embedded, 1);
 
     Connection::open(&manifest_path)
         .unwrap()
         .execute("UPDATE skills SET description = 'tampered'", [])
         .unwrap();
     assert!(read_snapshot(&data(&root)).is_err());
-    let bad_index = fs::read(&manifest_path).unwrap();
-    assert!(rebuild(&config, false, &mut embedder).is_err());
-    assert_eq!(fs::read(&manifest_path).unwrap(), bad_index);
+    assert_eq!(build(&config, &mut embedder).unwrap().embedded, 1);
+    assert!(read_snapshot(&manifest_path).is_ok());
 }
 
 #[cfg(windows)]
@@ -543,7 +445,7 @@ fn completion_log_failure_after_publication_returns_success_with_snapshot() {
     write_skill(&root, "alpha", "alpha", "initial body");
     let config = config(&root);
     let mut embedder = FakeEmbedder::default();
-    rebuild(&config, false, &mut embedder).unwrap();
+    build(&config, &mut embedder).unwrap();
     fs::write(
         root.path().join("alpha/SKILL.md"),
         "---\nname: alpha\ndescription: changed description\n---\nBody is irrelevant.\n",
@@ -553,7 +455,7 @@ fn completion_log_failure_after_publication_returns_success_with_snapshot() {
         Some(skill_indexer::publication::state_dir(&config.index_path()).join("index.log"));
     embedder.lock_on_call = Some(embedder.calls + 1);
 
-    let result = rebuild(&config, false, &mut embedder);
+    let result = build(&config, &mut embedder);
 
     assert!(result.is_ok());
     let (_, records) = read_snapshot(&data(&root)).unwrap().unwrap();
@@ -568,7 +470,7 @@ fn locked_index_preserves_previous_snapshot() {
     write_skill(&root, "alpha", "alpha", "initial body");
     let config = config(&root);
     let mut embedder = FakeEmbedder::default();
-    rebuild(&config, false, &mut embedder).unwrap();
+    build(&config, &mut embedder).unwrap();
     let old_index = fs::read(config.index_path()).unwrap();
     let graph = config.index_path();
     fs::write(
@@ -579,7 +481,7 @@ fn locked_index_preserves_previous_snapshot() {
     embedder.lock_path = Some(graph);
     embedder.lock_on_call = Some(embedder.calls + 1);
 
-    let error = rebuild(&config, false, &mut embedder).unwrap_err();
+    let error = build(&config, &mut embedder).unwrap_err();
 
     assert!(error.contains("index.sqlite"));
     drop(embedder);
@@ -593,7 +495,7 @@ fn sqlite_rejects_duplicate_record_paths() {
     write_skill(&root, "alpha", "alpha", "alpha body");
     let config = config(&root);
     let mut embedder = FakeEmbedder::default();
-    rebuild(&config, false, &mut embedder).unwrap();
+    build(&config, &mut embedder).unwrap();
     let path = config.index_path();
     let connection = Connection::open(&path).unwrap();
     let error = connection
@@ -608,80 +510,6 @@ fn sqlite_rejects_duplicate_record_paths() {
 }
 
 #[test]
-fn legacy_relative_schema_one_snapshot_rebuilds_with_absolute_paths() {
-    // Relative paths from existing unpublished schema-one indexes require full migration.
-    let root = TempDir::new().unwrap();
-    write_skill(&root, "alpha", "alpha", "alpha body");
-    let mut config = config(&root);
-    let mut embedder = FakeEmbedder::default();
-    rebuild(&config, false, &mut embedder).unwrap();
-    legacy_pair(&root);
-    let skills_path = data(&root).join("skills.json");
-    let manifest_path = data(&root).join("manifest.json");
-    let mut skills: serde_json::Value =
-        serde_json::from_slice(&fs::read(&skills_path).unwrap()).unwrap();
-    skills[0]["file"] = json!("alpha/SKILL.md");
-    let skills_bytes = serde_json::to_vec_pretty(&skills).unwrap();
-    fs::write(&skills_path, &skills_bytes).unwrap();
-    let mut manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-    let digest = manifest["file_md5"][absolute_skill_path(&root, "alpha/SKILL.md")].clone();
-    manifest["file_md5"] = json!({"alpha/SKILL.md": digest});
-    manifest["skills_md5"] = json!(format!("{:x}", md5::compute(&skills_bytes)));
-    fs::write(
-        &manifest_path,
-        serde_json::to_vec_pretty(&manifest).unwrap(),
-    )
-    .unwrap();
-    config.output = None;
-
-    let migrated = rebuild(&config, false, &mut embedder).unwrap();
-    let (_, records) = read_snapshot(&config.index_path()).unwrap().unwrap();
-
-    assert_eq!(migrated.embedded, 1);
-    assert_eq!(
-        records[0].file,
-        absolute_skill_path(&root, "alpha/SKILL.md")
-    );
-}
-
-#[test]
-fn legacy_schema_one_snapshot_without_embedding_text_rebuilds_full() {
-    // A schema-one snapshot missing provider input text must not reuse its cached vector.
-    let root = TempDir::new().unwrap();
-    write_skill(&root, "alpha", "alpha", "alpha body");
-    let mut config = config(&root);
-    let mut embedder = FakeEmbedder::default();
-    rebuild(&config, false, &mut embedder).unwrap();
-    legacy_pair(&root);
-    let skills_path = data(&root).join("skills.json");
-    let manifest_path = data(&root).join("manifest.json");
-    let mut skills: serde_json::Value =
-        serde_json::from_slice(&fs::read(&skills_path).unwrap()).unwrap();
-    skills[0].as_object_mut().unwrap().remove("embedding_text");
-    let skills_bytes = serde_json::to_vec_pretty(&skills).unwrap();
-    fs::write(&skills_path, &skills_bytes).unwrap();
-    let mut manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-    manifest["skills_md5"] = json!(format!("{:x}", md5::compute(&skills_bytes)));
-    fs::write(
-        &manifest_path,
-        serde_json::to_vec_pretty(&manifest).unwrap(),
-    )
-    .unwrap();
-    config.output = None;
-
-    let read_error = read_snapshot(&data(&root)).unwrap_err();
-    let migrated = rebuild(&config, false, &mut embedder).unwrap();
-    read_snapshot(&config.index_path()).unwrap().unwrap();
-    let (_, migrated_records) = snapshot(&config.index_path());
-
-    assert!(read_error.contains("embedding text"));
-    assert_eq!(migrated.embedded, 1);
-    assert!(!migrated_records[0].embedding_text.is_empty());
-}
-
-#[test]
 fn snapshot_rejects_vector_profile_dimension_mismatch() {
     // The resolved vector dimensions must match stored vectors and their retrieval profile.
     let root = TempDir::new().unwrap();
@@ -689,7 +517,7 @@ fn snapshot_rejects_vector_profile_dimension_mismatch() {
     write_skill(&root, "beta", "beta", "beta body");
     let config = config(&root);
     let mut embedder = FakeEmbedder::default();
-    rebuild(&config, false, &mut embedder).unwrap();
+    build(&config, &mut embedder).unwrap();
     let path = config.index_path();
     set_metadata(
         &path,
@@ -700,39 +528,22 @@ fn snapshot_rejects_vector_profile_dimension_mismatch() {
     assert!(read_snapshot(&path).is_err());
 }
 
-fn legacy_pair(root: &TempDir) {
-    let path = config(root).index_path();
-    let (mut manifest, records) = snapshot(&path);
-    manifest.schema_version = 2;
-    let bytes = serde_json::to_vec(&records).unwrap();
-    manifest.skills_md5 = format!("{:x}", md5::compute(&bytes));
-    fs::write(data(root).join("skills.json"), bytes).unwrap();
-    fs::write(
-        data(root).join("manifest.json"),
-        serde_json::to_vec(&manifest).unwrap(),
-    )
-    .unwrap();
-    fs::remove_file(path).unwrap();
-}
-
 #[test]
-fn selected_outputs_keep_distinct_spaces() {
-    // Both spaces retain their own incremental vectors, diagnostics and default isolation.
+fn selected_outputs_keep_independent_snapshots() {
+    // Both outputs retain their own incremental vectors and diagnostic state.
     let root = TempDir::new().unwrap();
     write_skill(&root, "alpha", "alpha", "body");
     let mut first = config(&root);
     first.output = Some(root.path().join("outputs/a.sqlite"));
     let mut second = first.clone();
     second.output = Some(root.path().join("outputs/b.sqlite"));
-    second.embedding.model = "another-encoder".into();
-    second.embedding.options.query_prefix = Some("query: ".into());
     let mut encoder = FakeEmbedder::default();
-    rebuild(&first, false, &mut encoder).unwrap();
+    build(&first, &mut encoder).unwrap();
     let first_bytes = fs::read(first.index_path()).unwrap();
-    rebuild(&second, false, &mut encoder).unwrap();
+    build(&second, &mut encoder).unwrap();
     let second_bytes = fs::read(second.index_path()).unwrap();
     assert_eq!(fs::read(first.index_path()).unwrap(), first_bytes);
-    assert_eq!(rebuild(&first, false, &mut encoder).unwrap().embedded, 0);
+    assert_eq!(build(&first, &mut encoder).unwrap().embedded, 0);
     assert_eq!(fs::read(second.index_path()).unwrap(), second_bytes);
     for config in [&first, &second] {
         let (_, records) = read_snapshot(&config.index_path()).unwrap().unwrap();
@@ -743,8 +554,6 @@ fn selected_outputs_keep_distinct_spaces() {
                 .exists()
         );
     }
-    assert!(!data(&root).join("index.json").exists());
-    assert!(!root.path().join("outputs/manifest.json").exists());
 }
 
 #[test]
@@ -753,7 +562,7 @@ fn envelope_dimension_must_match_records() {
     let root = TempDir::new().unwrap();
     write_skill(&root, "alpha", "alpha", "body");
     let config = config(&root);
-    rebuild(&config, false, &mut FakeEmbedder::default()).unwrap();
+    build(&config, &mut FakeEmbedder::default()).unwrap();
     let path = config.index_path();
     let original_identity = snapshot(&path).0.embedding_parameters;
     for changes in [json!({"dimensions":7}), json!({"preprocessing_version":99})] {
@@ -771,30 +580,12 @@ fn envelope_dimension_must_match_records() {
 }
 
 #[test]
-fn valid_legacy_pair_migrates_without_reembedding() {
-    // Moving metadata and records into one artifact does not change their embedding space.
-    let root = TempDir::new().unwrap();
-    write_skill(&root, "alpha", "alpha", "body");
-    let mut config = config(&root);
-    let mut encoder = FakeEmbedder::default();
-    rebuild(&config, false, &mut encoder).unwrap();
-    legacy_pair(&root);
-    let legacy = fs::read(data(&root).join("skills.json")).unwrap();
-    config.output = None;
-    let migrated = rebuild(&config, false, &mut encoder).unwrap();
-    assert_eq!(migrated.embedded, 0);
-    assert_eq!(migrated.manifest.schema_version, SCHEMA_VERSION);
-    assert_eq!(fs::read(data(&root).join("skills.json")).unwrap(), legacy);
-    assert!(config.index_path().is_file());
-}
-
-#[test]
 fn database_rejects_metadata_without_dictionary_entry() {
     // Every stored metadata value must be declared in the metadata key dictionary.
     let root = TempDir::new().unwrap();
     write_skill(&root, "alpha", "alpha", "body");
     let config = config(&root);
-    rebuild(&config, false, &mut FakeEmbedder::default()).unwrap();
+    build(&config, &mut FakeEmbedder::default()).unwrap();
     let path = config.index_path();
     let error = Connection::open(&path)
         .unwrap()

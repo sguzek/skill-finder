@@ -13,7 +13,7 @@ const REQUIRED_KEYS: [&str; 6] = [
     "retrieval_profile",
 ];
 
-/// One skill row joined with its source digest, as read from the database.
+/// One skill row, as read from the database.
 type SkillRow = (
     i64,
     String,
@@ -23,7 +23,6 @@ type SkillRow = (
     i64,
     i64,
     Option<String>,
-    String,
 );
 
 /// One dictionary row: key, mandatory flag, whether a value exists, description.
@@ -56,8 +55,6 @@ pub fn open(
     let profile = read_metadata(&connection, path, "retrieval_profile")?;
     let dims = profile_dimensions(&profile, path)?;
     check_profile(&profile, &parameters, dims, path)?;
-    crate::snapshot::validate_database_identity(&parameters)
-        .map_err(|_| crate::errors::index_file(path))?;
     check_vector_table(&connection, path, dims)?;
     check_fts_table(&connection, path)?;
     let expected = count
@@ -138,7 +135,7 @@ fn check_identity_metadata(
     count: &Value,
     path: &Path,
 ) -> Result<(), String> {
-    if !parameters.is_object()
+    if !crate::granite::valid_identity(parameters)
         || !built_at
             .as_str()
             .is_some_and(crate::snapshot::valid_timestamp)
@@ -196,7 +193,7 @@ fn check_profile(
     if !profile_has_seven_fields(profile)
         || !profile_identity_matches(profile)
         || !profile_search_matches(profile)
-        || !parameters_match_profile(parameters, dims)
+        || !parameters_match_profile(parameters, profile, dims)
     {
         return Err(crate::errors::index_file(path));
     }
@@ -215,20 +212,15 @@ fn profile_identity_matches(profile: &Value) -> bool {
         && profile["metric"] == "cosine"
 }
 
-/// Checks the aggregation, tokenizer and preprocessing version of the profile.
+/// Checks the aggregation and tokenizer of the profile.
 fn profile_search_matches(profile: &Value) -> bool {
-    profile["aggregation"] == "single_vector"
-        && profile["lexical_tokenizer"] == "unicode61"
-        && profile["preprocessing_version"] == 2
+    profile["aggregation"] == "single_vector" && profile["lexical_tokenizer"] == "unicode61"
 }
 
 /// Checks that the stored parameters agree with the profile dimensions and preprocessing.
-fn parameters_match_profile(parameters: &Value, dims: u64) -> bool {
-    parameters
-        .get("dimensions")
-        .and_then(Value::as_u64)
-        .is_none_or(|n| n == dims)
-        && parameters["preprocessing_version"].as_i64() == Some(2)
+fn parameters_match_profile(parameters: &Value, profile: &Value, dims: u64) -> bool {
+    parameters["dimensions"].as_u64() == Some(dims)
+        && parameters["preprocessing_version"] == profile["preprocessing_version"]
 }
 
 /// Checks that the stored vector table declares the profile dimensions.
@@ -272,16 +264,17 @@ fn reject_sidecars_or_wal(path: &Path) -> Result<(), String> {
 fn check_plain_header(path: &Path) -> Result<(), String> {
     use std::io::Read;
     let mut file = std::fs::File::open(path).map_err(|_| crate::errors::selected_missing(path))?;
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return Err(crate::errors::selected_missing(path));
+    }
     let mut header = [0u8; 20];
-    if file.read_exact(&mut header).is_err() || !is_plain_header(&header) {
+    if file.read_exact(&mut header).is_err() || &header[..16] != b"SQLite format 3\0" {
+        return Err(crate::errors::index_file(path));
+    }
+    if header[18..20] != [1, 1] {
         return Err(crate::errors::recovery(path));
     }
     Ok(())
-}
-
-/// Tells whether the header has the SQLite magic text and rollback-journal version bytes.
-fn is_plain_header(header: &[u8; 20]) -> bool {
-    &header[..16] == b"SQLite format 3\0" && header[18] == 1 && header[19] == 1
 }
 
 /// Rejects a journal, write-ahead log or shared-memory file next to the database.
@@ -290,7 +283,10 @@ fn check_no_sidecars(path: &Path) -> Result<(), String> {
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut candidate = base.clone();
         candidate.push(suffix);
-        if Path::new(&candidate).exists() {
+        if Path::new(&candidate)
+            .try_exists()
+            .map_err(|_| crate::errors::recovery(path))?
+        {
             return Err(crate::errors::recovery(path));
         }
     }
@@ -327,10 +323,6 @@ fn validate_structure(c: &Connection, p: &Path) -> Result<(), String> {
         (
             "skills",
             "SELECT skill_id,name,description,file,embedding_text,nested,duplicate,agent FROM skills LIMIT 0",
-        ),
-        (
-            "source_digests",
-            "SELECT skill_id,md5 FROM source_digests LIMIT 0",
         ),
         (
             "skill_vectors",
@@ -485,8 +477,6 @@ fn validate_integrity(c: &Connection, p: &Path) -> Result<(), String> {
         return Err(crate::errors::index_file(p));
     }
     for sql in [
-        "SELECT count(*) FROM skills s LEFT JOIN source_digests d USING(skill_id) WHERE d.skill_id IS NULL",
-        "SELECT count(*) FROM source_digests d LEFT JOIN skills s USING(skill_id) WHERE s.skill_id IS NULL",
         "SELECT count(*) FROM skills s LEFT JOIN skill_vectors v USING(skill_id) WHERE v.skill_id IS NULL",
         "SELECT count(*) FROM skill_vectors v LEFT JOIN skills s USING(skill_id) WHERE s.skill_id IS NULL",
         "SELECT count(*) FROM skills s LEFT JOIN skill_fts f ON f.rowid=s.skill_id WHERE f.rowid IS NULL",
@@ -509,7 +499,7 @@ fn read_records(
     dims: usize,
     expected: usize,
 ) -> Result<Vec<super::snapshot::SkillRecord>, String> {
-    let mut stmt = c.prepare("SELECT s.skill_id,s.name,s.description,s.file,s.embedding_text,s.nested,s.duplicate,s.agent,d.md5 FROM skills s JOIN source_digests d USING(skill_id) ORDER BY s.skill_id").map_err(|_| crate::errors::index_file(p))?;
+    let mut stmt = c.prepare("SELECT s.skill_id,s.name,s.description,s.file,s.embedding_text,s.nested,s.duplicate,s.agent FROM skills s ORDER BY s.skill_id").map_err(|_| crate::errors::index_file(p))?;
     let rows = stmt
         .query_map([], |r| {
             Ok((
@@ -521,7 +511,6 @@ fn read_records(
                 r.get::<_, i64>(5)?,
                 r.get::<_, i64>(6)?,
                 r.get::<_, Option<String>>(7)?,
-                r.get::<_, String>(8)?,
             ))
         })
         .map_err(|_| crate::errors::index_file(p))?;
@@ -543,17 +532,18 @@ fn build_record(
     dims: usize,
     row: SkillRow,
 ) -> Result<super::snapshot::SkillRecord, String> {
-    let (id, name, description, file, embedding_text, nested, duplicate, agent, digest) = row;
-    if !valid_row(
-        id,
-        &name,
-        &description,
-        &file,
-        nested,
-        duplicate,
-        agent.as_deref(),
-        &digest,
-    ) {
+    let (id, name, description, file, embedding_text, nested, duplicate, agent) = row;
+    if embedding_text.trim().is_empty()
+        || !valid_row(
+            id,
+            &name,
+            &description,
+            &file,
+            nested,
+            duplicate,
+            agent.as_deref(),
+        )
+    {
         return Err(crate::errors::selected_records(p));
     }
     let embedding = read_embedding(c, p, id, dims)?;
@@ -579,7 +569,7 @@ fn read_embedding(c: &Connection, p: &Path, id: i64, dims: usize) -> Result<Vec<
             |r| r.get(0),
         )
         .map_err(|_| crate::errors::selected_records(p))?;
-    if blob.len() != dims * 4 {
+    if dims.checked_mul(4) != Some(blob.len()) {
         return Err(crate::errors::selected_records(p));
     }
     let (parts, remainder) = blob.as_chunks::<4>();
@@ -611,16 +601,9 @@ fn check_lexical_row(c: &Connection, p: &Path, id: i64, description: &str) -> Re
 fn valid_path(s: &str) -> bool {
     super::snapshot::valid_absolute_path(s)
 }
-fn valid_md5(s: &str) -> bool {
-    s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-/// Checks the text columns and the digest of one skill row.
-fn valid_texts(name: &str, description: &str, file: &str, digest: &str) -> bool {
-    !name.trim().is_empty()
-        && !description.trim().is_empty()
-        && valid_path(file)
-        && valid_md5(digest)
+/// Checks the text columns of one skill row.
+fn valid_texts(name: &str, description: &str, file: &str) -> bool {
+    !name.trim().is_empty() && !description.trim().is_empty() && valid_path(file)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -632,10 +615,9 @@ fn valid_row(
     nested: i64,
     duplicate: i64,
     agent: Option<&str>,
-    digest: &str,
 ) -> bool {
     id > 0
-        && valid_texts(name, description, file, digest)
+        && valid_texts(name, description, file)
         && matches!(nested, 0 | 1)
         && matches!(duplicate, 0 | 1)
         && agent.is_none_or(crate::search::valid_agent_name)

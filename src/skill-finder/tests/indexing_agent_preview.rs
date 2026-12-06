@@ -6,17 +6,16 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 use skill_finder::migrate::plan::IndexAction;
-use skill_indexer::config::{Config, EmbeddingConfig, SkillsConfig};
-use skill_indexer::discovery::discover;
+use skill_indexer::config::{Config, SkillsConfig};
 use skill_indexer::embed::Embedder;
-use skill_indexer::index::{PlannedSkill, preview, rebuild, skill_md5};
+use skill_indexer::index::{PlannedSkill, build, preview};
 use tempfile::TempDir;
 
 struct Fake;
 
 impl Embedder for Fake {
     fn embed(&mut self, _text: &str) -> Result<Vec<f32>, String> {
-        Ok(vec![1.0, 2.0])
+        Ok(vec![2.0; 384])
     }
 }
 
@@ -32,21 +31,11 @@ fn config(root: &TempDir) -> Config {
     Config {
         output: Some(root.path().join("index/skill-finder.index.sqlite")),
         description: None,
-        installation_root: root.path().to_path_buf(),
         skills: SkillsConfig {
             root: root.path().to_path_buf(),
             discovery_depth: 1,
             exclude_paths: vec!["index".into()],
             include_dirs: Vec::new(),
-        },
-        embedding: EmbeddingConfig {
-            provider: "local".into(),
-            model: "test-model".into(),
-            ollama_url: "http://localhost:11434".into(),
-            ollama_model: None,
-            api_url: None,
-            api_key_env: None,
-            options: Default::default(),
         },
         inferred_root: false,
     }
@@ -96,7 +85,7 @@ fn planned(root: &TempDir, agent: Option<&str>, name: &str) -> PlannedSkill {
         name: name.into(),
         agent: agent.map(str::to_string),
         file: abs(root, &relative),
-        md5: "0123456789abcdef0123456789abcdef".into(),
+        embedding_text: format!("{name} text"),
     }
 }
 
@@ -104,7 +93,7 @@ fn built(root: &TempDir) -> Config {
     write_skill(root, "alpha", "alpha", "alpha text");
     write_skill(root, ".claude/beta", "beta", "beta text");
     let config = config(root);
-    rebuild(&config, false, &mut Fake).unwrap();
+    build(&config, &mut Fake).unwrap();
     config
 }
 
@@ -123,9 +112,12 @@ fn preview_of_an_up_to_date_index_does_nothing() {
     let plan = preview(&config, &[]).unwrap();
 
     assert_eq!(plan.action, IndexAction::None);
-    assert!(!plan.full_rebuild_needed);
+    assert!(!plan.index_missing);
     assert!(plan.add.is_empty() && plan.update.is_empty() && plan.remove.is_empty());
-    assert_eq!(plan.model.as_deref(), Some("test-model"));
+    assert_eq!(
+        plan.model.as_deref(),
+        Some("ibm-granite/granite-embedding-small-english-r2")
+    );
 }
 
 #[test]
@@ -143,7 +135,7 @@ fn preview_lists_a_planned_skill_as_an_addition_with_its_scope() {
 }
 
 #[test]
-fn preview_lists_a_changed_digest_as_an_update() {
+fn preview_lists_a_changed_prepared_description_as_an_update() {
     let root = TempDir::new().unwrap();
     let config = built(&root);
     write_skill(&root, "alpha", "alpha", "changed text");
@@ -157,11 +149,11 @@ fn preview_lists_a_changed_digest_as_an_update() {
 }
 
 #[test]
-fn preview_lists_a_planned_skill_with_a_different_digest_as_an_update() {
+fn preview_lists_a_planned_skill_with_a_different_description_as_an_update() {
     let root = TempDir::new().unwrap();
     let config = built(&root);
     let mut skill = planned(&root, None, "alpha");
-    skill.md5 = "ffffffffffffffffffffffffffffffff".into();
+    skill.embedding_text = "replacement text".into();
 
     let plan = preview(&config, &[skill]).unwrap();
 
@@ -197,7 +189,7 @@ fn preview_reports_a_move_between_global_and_scope_as_one_removal_and_one_additi
 }
 
 #[test]
-fn preview_with_a_missing_index_needs_a_full_rebuild_and_adds_everything() {
+fn preview_reports_a_missing_index_and_adds_everything() {
     let root = TempDir::new().unwrap();
     write_skill(&root, "alpha", "alpha", "alpha text");
     write_skill(&root, ".claude/beta", "beta", "beta text");
@@ -205,23 +197,23 @@ fn preview_with_a_missing_index_needs_a_full_rebuild_and_adds_everything() {
 
     let plan = preview(&config, &[planned(&root, None, "gamma")]).unwrap();
 
-    assert!(plan.full_rebuild_needed);
-    assert!(plan.reason.as_deref().unwrap().contains("no index"));
+    assert!(plan.index_missing);
+    assert!(plan.reason.as_deref().unwrap().contains("No index"));
     assert_eq!(plan.add.len(), 3);
     assert_eq!(plan.action, IndexAction::IncrementalBuild);
     assert_eq!(plan.model, None);
 }
 
 #[test]
-fn preview_with_a_schema_four_index_needs_a_full_rebuild() {
+fn preview_replaces_unsupported_schema_without_marking_the_index_missing() {
     let root = TempDir::new().unwrap();
     let config = built(&root);
     downgrade(&config);
 
     let plan = preview(&config, &[]).unwrap();
 
-    assert!(plan.full_rebuild_needed);
-    assert!(plan.reason.as_deref().unwrap().contains("schema 4"));
+    assert!(!plan.index_missing);
+    assert!(plan.reason.as_deref().unwrap().contains("schema version 4"));
     assert_eq!(plan.add.len(), 2);
     assert_eq!(plan.action, IndexAction::IncrementalBuild);
 }
@@ -269,18 +261,7 @@ fn a_build_after_a_preview_embeds_nothing_when_nothing_changed() {
     let config = built(&root);
     preview(&config, &[]).unwrap();
 
-    let result = rebuild(&config, false, &mut PanicEmbedder).unwrap();
+    let result = build(&config, &mut PanicEmbedder).unwrap();
 
     assert_eq!(result.embedded, 0);
-}
-
-#[test]
-fn skill_md5_equals_the_digest_discovery_stores() {
-    let root = TempDir::new().unwrap();
-    write_skill(&root, ".claude/beta", "beta", "beta text");
-    let found = discover(root.path(), 1, &[], &[]).unwrap();
-
-    let digest = skill_md5(&root.path().join(".claude/beta/SKILL.md")).unwrap();
-
-    assert_eq!(digest, found.skills[0].md5);
 }

@@ -9,7 +9,7 @@ use std::fs;
 fn find<'a>(plan: &'a migrate::MigratePlan, name: &str, agent: &str) -> &'a migrate::SkillPlan {
     plan.skills
         .iter()
-        .find(|s| s.name == name && s.agent == agent)
+        .find(|s| s.name == name && s.agent.as_deref() == Some(agent))
         .unwrap_or_else(|| panic!("no plan entry for {name} in {agent}"))
 }
 
@@ -335,15 +335,47 @@ fn an_invalid_skill_is_reported_with_its_failure_codes_and_not_moved() {
 
 #[test]
 fn the_skill_finder_bootstrap_is_never_moved() {
+    // The bootstrap stays in each source even when the folder's casing differs.
     let world = World::new();
     let claude = world.agent_skills(".claude");
-    skill(&claude, "skill-finder", "old bootstrap", &[]);
-    let plan = migrate::plan(&world.dry(&["claude"]), &world.resolved(), &world.env).unwrap();
-    assert_eq!(
-        find(&plan, "skill-finder", "claude").disposition,
-        Disposition::SkipBootstrap
+    let codex = world.agent_skills(".codex");
+    let regular = skill(&claude, "skill-finder", "old bootstrap", &[]);
+    let mixed_case = skill(&codex, "Skill-Finder", "other bootstrap", &[]);
+    skill(&world.root, "skill-finder", "old bootstrap", &[]);
+    let expected = [snapshot(&regular), snapshot(&mixed_case)];
+    let mut request = world.dry(&["claude", "codex"]);
+    request.regex = Some("^skill-finder$".to_owned());
+    let plan = migrate::plan(&request, &world.resolved(), &world.env).unwrap();
+    for (name, agent) in [("skill-finder", "claude"), ("Skill-Finder", "codex")] {
+        assert_eq!(
+            find(&plan, name, agent).disposition,
+            Disposition::SkipBootstrap
+        );
+    }
+    let message = "Skill-Finder was not moved. Its name matches the skill-finder bootstrap folder, ignoring upper and lower case. To move it, rename the folder and run migrate again.";
+    let json: serde_json::Value = serde_json::from_str(&migrate::render_json(&plan)).unwrap();
+    let mixed = json["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skill| skill["name"] == "Skill-Finder")
+        .unwrap();
+    assert_eq!(mixed["reason"], message);
+    let rendered = migrate::render_text(&plan);
+    assert!(rendered.lines().any(|line| line.trim() == "skill-finder"));
+    assert!(
+        rendered
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains(message)
     );
     assert!(plan.fs_actions.iter().all(|a| a.op != FsOp::Copy));
+    request.dry_run = false;
+    let report = run(&world, &request);
+    assert_eq!(report.totals.move_global, 0);
+    assert_eq!(report.totals.remove_duplicate, 0);
+    assert_eq!([snapshot(&regular), snapshot(&mixed_case)], expected);
 }
 
 #[test]
@@ -764,8 +796,8 @@ fn the_default_agent_seed_is_written_by_a_real_run_and_only_listed_by_a_dry_run(
     run(&world, &world.request(&["claude"]));
     let text = fs::read_to_string(world.install.join("skill-finder.toml")).unwrap();
     assert!(text.starts_with(
-        "[embedding]
-provider = 'none-such'
+        "[skills]
+discovery_depth = -1
 "
     ));
     assert!(text.contains("[agents.home]") && text.contains("[agents.redirect]"));
@@ -773,9 +805,44 @@ provider = 'none-such'
 }
 
 #[test]
-fn an_unreadable_index_preview_does_not_stop_the_plan() {
+fn the_index_preview_reports_missing_only_when_the_file_is_absent() {
     let world = World::new();
     skill(&world.agent_skills(".claude"), "alpha", "x", &[]);
     let plan = migrate::plan(&world.dry(&["claude"]), &world.resolved(), &world.env).unwrap();
     assert_eq!(plan.index.action, migrate::IndexAction::IncrementalBuild);
+    assert!(plan.index.index_missing);
+    assert!(migrate::render_text(&plan).contains("  Index missing: yes\n"));
+
+    fs::write(&plan.index_path, "invalid SQLite file").unwrap();
+    let plan = migrate::plan(&world.dry(&["claude"]), &world.resolved(), &world.env).unwrap();
+    assert_eq!(plan.index.action, migrate::IndexAction::IncrementalBuild);
+    assert!(!plan.index.index_missing);
+    let text = migrate::render_text(&plan);
+    assert!(!text.contains("Index missing: no"));
+    assert!(text.contains("Index file exists but cannot be used:"));
+    assert!(
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("The build will create a new one from all skills.")
+    );
+    assert!(text.lines().all(|line| line.chars().count() <= 78));
+    let json: serde_json::Value = serde_json::from_str(&migrate::render_json(&plan)).unwrap();
+    assert_eq!(json["report_version"], 1);
+    assert_eq!(json["index"]["index_missing"], false);
+    assert!(json["index"]["reason"].is_string());
+}
+
+#[test]
+fn an_absent_index_without_wanted_skills_is_still_reported_as_missing() {
+    // The text describes physical absence even when there is nothing to index.
+    let world = World::new();
+    let plan = migrate::plan(&world.dry(&["claude"]), &world.resolved(), &world.env).unwrap();
+    assert_eq!(plan.index.action, migrate::IndexAction::None);
+    assert!(!plan.index.index_missing);
+    assert_eq!(
+        plan.index.reason.as_deref(),
+        Some("No index exists and there are no skills to index.")
+    );
+    assert!(migrate::render_text(&plan).contains("  Index missing: yes\n"));
 }

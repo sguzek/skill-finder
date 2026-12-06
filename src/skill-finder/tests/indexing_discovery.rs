@@ -76,7 +76,6 @@ fn discovers_valid_direct_child_and_keeps_raw_content() {
     assert!(!skill.nested);
     assert!(!skill.duplicate);
     assert_eq!(skill.canonical.as_deref(), Some("alpha/SKILL.md"));
-    assert_eq!(skill.md5.len(), 32);
 }
 
 #[test]

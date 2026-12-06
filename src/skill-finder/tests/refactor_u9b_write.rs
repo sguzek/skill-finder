@@ -10,8 +10,6 @@ use std::path::{Path, PathBuf};
 
 const FILE: &str = "D:/skills/demo/SKILL.md";
 const OTHER: &str = "D:/skills/tools/nested/SKILL.md";
-const MD5: &str = "d41d8cd98f00b204e9800998ecf8427e";
-const OTHER_MD5: &str = "0cc175b9c0f1b6a831c399e269772661";
 
 const EXPECTED: &str = r#"master index sqlite_autoindex_metadata_1 NULL
 master index sqlite_autoindex_metadata_keys_1 NULL
@@ -32,9 +30,8 @@ master table skill_vectors_info CREATE TABLE "skill_vectors_info" (key text prim
 master table skill_vectors_rowids CREATE TABLE "skill_vectors_rowids"(rowid INTEGER PRIMARY KEY AUTOINCREMENT,id,chunk_id INTEGER,chunk_offset INTEGER)
 master table skill_vectors_vector_chunks00 CREATE TABLE "skill_vectors_vector_chunks00"(rowid PRIMARY KEY,vectors BLOB NOT NULL)
 master table skills CREATE TABLE skills(skill_id INTEGER PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,file TEXT NOT NULL UNIQUE,embedding_text TEXT NOT NULL,nested INTEGER NOT NULL CHECK(nested IN (0,1)),duplicate INTEGER NOT NULL CHECK(duplicate IN (0,1)),agent TEXT)
-master table source_digests CREATE TABLE source_digests(skill_id INTEGER PRIMARY KEY REFERENCES skills(skill_id),md5 TEXT NOT NULL)
 master table sqlite_sequence CREATE TABLE sqlite_sequence(name,seq)
-row metadata: embedding_parameters | {"dimensions":2,"endpoint":"https://example.test/v1/embeddings","model":"embed-v1","preprocessing_version":2,"provider":"api"}
+row metadata: embedding_parameters | {"dimensions":2,"model":"embed-v1","preprocessing_version":2}
 row metadata: built_at | "2026-11-13T12:00:00Z"
 row metadata: skill_count | 2
 row metadata: extension_name | "sqlite-vec"
@@ -73,19 +70,15 @@ row skill_vectors_rowids: 10 | NULL | 1 | 0
 row skill_vectors_vector_chunks00: 1 | blob(8192)
 row skills: 9 | tool | Nested tool | D:/skills/tools/nested/SKILL.md | tool text | 1 | 1 | codex
 row skills: 10 | demo | A demo skill | D:/skills/demo/SKILL.md |  | 0 | 0 | NULL
-row source_digests: 9 | 0cc175b9c0f1b6a831c399e269772661
-row source_digests: 10 | d41d8cd98f00b204e9800998ecf8427e
 row sqlite_sequence: skill_vectors_rowids | 10
 row sqlite_sequence: skill_vectors_chunks | 1"#;
 
 fn manifest() -> Manifest {
     Manifest {
         schema_version: 5,
-        embedding_parameters: json!({"provider":"api","model":"embed-v1","endpoint":"https://example.test/v1/embeddings","dimensions":2,"preprocessing_version":2}),
+        embedding_parameters: json!({"model":"embed-v1","dimensions":2,"preprocessing_version":2}),
         built_at: "2026-11-13T12:00:00Z".into(),
         skill_count: 1,
-        skills_md5: String::new(),
-        file_md5: BTreeMap::from([(FILE.to_owned(), MD5.into())]),
         description: None,
     }
 }
@@ -115,7 +108,7 @@ fn temp_path() -> (tempfile::TempDir, PathBuf) {
 
 fn expected(path: &Path, message: &str) -> String {
     format!(
-        "SQLite index {} {message}. Rebuild the index with skill-finder rebuild.",
+        "SQLite index {} {message}. Run skill-finder build to create a usable index.",
         path.display()
     )
 }
@@ -173,7 +166,6 @@ fn write_rejects_an_empty_record_list() {
     let (_dir, path) = temp_path();
     let mut manifest = manifest();
     manifest.skill_count = 0;
-    manifest.file_md5.clear();
     assert_eq!(
         write_error(&path, &manifest, &[], &BTreeMap::new()),
         expected(&path, vector_message())
@@ -216,7 +208,6 @@ fn write_rejects_vectors_of_different_lengths() {
     let (_dir, path) = temp_path();
     let mut manifest = manifest();
     manifest.skill_count = 2;
-    manifest.file_md5.insert(OTHER.to_owned(), OTHER_MD5.into());
     let records = vec![
         record(FILE, vec![0.6, 0.8]),
         record(OTHER, vec![0.1, 0.2, 0.3]),
@@ -224,30 +215,6 @@ fn write_rejects_vectors_of_different_lengths() {
     assert_eq!(
         write_error(&path, &manifest, &records, &BTreeMap::new()),
         expected(&path, vector_message())
-    );
-}
-
-#[test]
-fn write_rejects_a_digest_for_a_path_that_is_not_a_record() {
-    // The digest map must have exactly one entry per record.
-    let (_dir, path) = temp_path();
-    let mut manifest = manifest();
-    manifest.file_md5.insert(OTHER.to_owned(), OTHER_MD5.into());
-    assert_eq!(
-        write_error(&path, &manifest, &records(), &BTreeMap::new()),
-        expected(&path, "has source digests that do not match its skills")
-    );
-}
-
-#[test]
-fn write_rejects_a_record_without_its_own_digest() {
-    // Every record path must have a digest, even when the count matches.
-    let (_dir, path) = temp_path();
-    let mut manifest = manifest();
-    manifest.file_md5 = BTreeMap::from([(OTHER.to_owned(), OTHER_MD5.into())]);
-    assert_eq!(
-        write_error(&path, &manifest, &records(), &BTreeMap::new()),
-        expected(&path, "has source digests that do not match its skills")
     );
 }
 
@@ -277,7 +244,6 @@ fn write_rejects_two_skills_that_share_one_prior_skill_id() {
     let (_dir, path) = temp_path();
     let mut manifest = manifest();
     manifest.skill_count = 2;
-    manifest.file_md5.insert(OTHER.to_owned(), OTHER_MD5.into());
     let records = vec![record(FILE, vec![0.6, 0.8]), record(OTHER, vec![0.1, 0.2])];
     let prior = BTreeMap::from([(FILE.to_owned(), 4), (OTHER.to_owned(), 4)]);
     assert_eq!(
@@ -316,7 +282,6 @@ fn write_rejects_a_duplicate_source_path_and_commits_no_skill() {
     let (_dir, path) = temp_path();
     let mut manifest = manifest();
     manifest.skill_count = 2;
-    manifest.file_md5.insert(OTHER.to_owned(), OTHER_MD5.into());
     let records = vec![record(FILE, vec![0.6, 0.8]), record(FILE, vec![0.1, 0.2])];
     assert_eq!(
         write_error(&path, &manifest, &records, &BTreeMap::new()),
@@ -352,7 +317,7 @@ fn write_reports_a_path_in_a_missing_folder_as_not_created() {
     assert_eq!(
         write_error(&path, &manifest(), &records(), &BTreeMap::new()),
         format!(
-            "SQLite index {} could not be created: unable to open database file: {}. Rebuild the index with skill-finder rebuild.",
+            "SQLite index {} could not be created: unable to open database file: {}. Run skill-finder build to create a usable index.",
             path.display(),
             path.display()
         )
@@ -397,7 +362,6 @@ fn two_skill_snapshot() -> (Manifest, Vec<SkillRecord>, BTreeMap<String, i64>) {
     let mut manifest = manifest();
     manifest.skill_count = 2;
     manifest.description = Some("Demo repository".into());
-    manifest.file_md5.insert(OTHER.to_owned(), OTHER_MD5.into());
     let second = SkillRecord {
         name: "tool".into(),
         description: "Nested tool".into(),

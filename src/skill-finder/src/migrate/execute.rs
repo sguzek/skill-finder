@@ -187,10 +187,8 @@ impl<'a> State<'a> {
     fn fail(&mut self, index: usize, why: &str) {
         self.failed.insert(index);
         let skill = &self.plan.skills[index];
-        self.notes.insert(
-            format!("{}@{} (reason)", skill.name, skill.agent),
-            why.to_owned(),
-        );
+        self.notes
+            .insert(format!("{} (reason)", skill.outcome_key()), why.to_owned());
     }
 
     fn verify(&mut self, action: &FsAction) {
@@ -261,26 +259,20 @@ impl<'a> State<'a> {
         }
     }
 
-    /// The agent whose skill folder holds the given path, when that agent changed something.
-    fn changed_agent(&self, inside: &str) -> Option<&'a AgentPlan> {
-        let parent = Path::new(inside).parent()?;
-        let agent = self
-            .plan
-            .agents
-            .iter()
-            .find(|a| paths::same(Path::new(&a.skill_folder), parent))?;
-        let changed = self
-            .done
-            .iter()
-            .any(|i| self.plan.skills[*i].agent == agent.name);
-        changed.then_some(agent)
+    /// Whether a completed move or removal came from the bootstrap's source folder.
+    fn changed_source(&self, bootstrap: &str) -> bool {
+        Path::new(bootstrap).parent().is_some_and(|parent| {
+            self.done.iter().any(|index| {
+                paths::same(Path::new(self.plan.skills[*index].source_folder()), parent)
+            })
+        })
     }
 
     fn backup(&mut self, action: &FsAction) {
         let (Some(source), Some(dest)) = (&action.source, &action.destination) else {
             return;
         };
-        if self.changed_agent(source).is_none() {
+        if !self.changed_source(source) {
             return;
         }
         if let Err(error) = copy_dir(Path::new(source), Path::new(dest)) {
@@ -293,7 +285,7 @@ impl<'a> State<'a> {
         let (Some(source), Some(dest)) = (&action.source, &action.destination) else {
             return;
         };
-        if self.changed_agent(dest).is_none() {
+        if !self.changed_source(dest) {
             return;
         }
         let tmp = PathBuf::from(dest)
@@ -330,7 +322,7 @@ fn closing_build(plan: &MigratePlan, resolved: &Resolved) -> Result<i32, String>
     let index = Path::new(&plan.index_path);
     let copy = plan_build::resolved_for(resolved, root, index);
     let overrides = plan_build::build_overrides(None, root, index);
-    crate::maintenance::build(&copy, &overrides, false, false)
+    crate::maintenance::build(&copy, &overrides, false)
 }
 
 /// Run the plan. Source folders of failed skills stay in place.
@@ -340,6 +332,7 @@ pub fn run(
     env: &dyn MigrateEnv,
 ) -> Result<MigrateReport, MigrateError> {
     check_bootstrap_source(plan, env)?;
+    rebuild_before_moves(plan, resolved)?;
     let mut state = State::new(plan, env);
     for action in &plan.fs_actions {
         state.apply(action);
@@ -352,6 +345,23 @@ pub fn run(
     report.totals = totals;
     report.exit_code = i32::from(failed || build_failed);
     Ok(report)
+}
+
+fn rebuild_before_moves(plan: &MigratePlan, resolved: &Resolved) -> Result<(), MigrateError> {
+    if !plan.index.rebuild_first {
+        return Ok(());
+    }
+    let root = Path::new(&plan.skills_root);
+    let index = Path::new(&plan.index_path);
+    let copy = plan_build::resolved_for(resolved, root, index);
+    match crate::maintenance::rebuild(&copy, None, false) {
+        Ok(0) => Ok(()),
+        Ok(_) => Err(MigrateError::new(
+            1,
+            "The index rebuild failed. Fix the rebuild error above and run migrate again.",
+        )),
+        Err(message) => Err(MigrateError::new(1, message)),
+    }
 }
 
 /// Fails before any change when the plan installs the bootstrap but its source folder is missing.
@@ -384,10 +394,9 @@ fn tally_outcomes(plan: &MigratePlan, state: &State<'_>, report: &mut MigrateRep
             ("removed duplicate", _) => totals.remove_duplicate += 1,
             _ => totals.not_moved += 1,
         }
-        report.outcomes.insert(
-            format!("{}@{}", skill.name, skill.agent),
-            outcome.to_owned(),
-        );
+        report
+            .outcomes
+            .insert(skill.outcome_key(), outcome.to_owned());
     }
     totals
 }
@@ -583,7 +592,7 @@ mod refactor_tests {
         let mut plan = MigratePlan::default();
         plan.skills.push(SkillPlan {
             name: "a".to_owned(),
-            agent: "b".to_owned(),
+            agent: Some("b".to_owned()),
             disposition: Disposition::SkipLink,
             ..SkillPlan::default()
         });

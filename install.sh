@@ -1,5 +1,5 @@
 #!/bin/sh
-# Place a native Linux/macOS build and bootstrap; indexing is a separate command.
+# Place the native Linux/macOS utility and bootstrap files.
 set -eu
 repo=$(CDPATH= cd "$(dirname "$0")" && pwd)
 install_root= skills_root= index_path= executable= runtime_dir= skill_dir=
@@ -33,7 +33,6 @@ absolute() {
 case "$(uname -s)" in Linux|Darwin) ;; *) fail 'Use install.ps1 for Windows, or run install.sh on Linux/macOS.' ;; esac
 [ -n "$install_root" ] && [ -n "$skills_root" ] || { usage >&2; exit 1; }
 absolute "$install_root"; absolute "$skills_root"
-[ -d "$skills_root" ] || fail "Cannot read skills root $skills_root. Supply an existing directory."
 [ -n "$index_path" ] || index_path=$skills_root/skill-finder.index.sqlite
 [ -n "$skill_dir" ] || skill_dir=$install_root/skills/skill-finder
 [ -n "$executable" ] || executable=$repo/src/skill-finder/target/release/skill-finder
@@ -48,6 +47,7 @@ fi
 application=$skill_dir/scripts
 config=$application/skill-finder.toml
 local_config=$application/skill-finder.local.toml
+[ -d "$skills_root" ] && [ -r "$skills_root" ] && [ -x "$skills_root" ] || fail "Cannot read skills root $skills_root. Supply an accessible directory."
 if [ "$replace_config" = true ] && [ -e "$local_config" ]; then fail "Local overlay $local_config would override replacement. Review or move it before --replace-config."; fi
 plain_file() {
     [ ! -L "$1" ] || fail "Destination $1 is a link. Choose a regular installation file."
@@ -93,4 +93,4 @@ copy_file "$template" "$skill_dir/SKILL.md" bootstrap-SKILL.md
 copy_file "$repo/LICENSE" "$skill_dir/LICENSE" bootstrap-LICENSE
 printf 'Installed executable: %s/skill-finder\nBootstrap: %s/SKILL.md (register this directory with your agent)\n' "$application" "$skill_dir"
 [ ! -d "$backup" ] || printf 'Replaced files backed up at: %s\n' "$backup"
-printf 'No index or model data was changed. Run the installed build --summary, stats, and search commands to finish setup.\n'
+printf 'Run the installed build --summary, stats, and search commands to finish setup.\n'

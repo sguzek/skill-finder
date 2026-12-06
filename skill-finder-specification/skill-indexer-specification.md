@@ -8,7 +8,7 @@ The indexer must preserve each validated frontmatter `name` as a separate publis
 
 ## Commands and configuration
 
-`build` incrementally refreshes changed skills and removes deleted/excluded records; `rebuild` recomputes all valid discovered skills. Both publish complete snapshots including nested/duplicate records and log broken skills without indexing them. `stats` reports count, saved collection description, build time, model, warnings and log location. Indexing and `stats` never prompt; source validation is part of indexing rather than a separate command. Skills in agent scope folders (`.claude`, `.codex`, ...) are indexed with their agent; the [migrate contract](migrate-contract.md) defines the separate command that moves agent skills into the skills root. The [shared configuration contract](config-contract.md) and [combined command contract](combined-command-options-proposal.md) define command parameters and location behavior.
+`build` discovers skills, refreshes changed ones and removes deleted/excluded records; `rebuild` re-reads every skill already indexed with the current rules, removes those whose file is gone or invalid, and never discovers or adds skills. Both publish complete snapshots including nested/duplicate records and log broken skills without indexing them. `stats` reports count, saved collection description, build time, model, warnings and log location. Indexing and `stats` never prompt; source validation is part of indexing rather than a separate command. Skills in agent scope folders (`.claude`, `.codex`, ...) are indexed with their agent; the [migrate contract](migrate-contract.md) defines the separate command that moves agent skills into the skills root. The [shared configuration contract](config-contract.md) and [combined command contract](combined-command-options-proposal.md) define command parameters and location behavior.
 
 ## Functional modules
 
@@ -17,7 +17,7 @@ Each module has one authoritative behavior specification:
 - [Configuration](skill-indexer-config.md): resolve and validate settings.
 - [Discovery](skill-indexer-discovery.md): find skills and validate metadata.
 - [Preprocessing](skill-indexer-preprocess.md): select only the frontmatter description and normalize it for semantic embedding.
-- [Embedding](skill-indexer-embedding.md): obtain skill vectors and surface provider failures.
+- [Embedding](skill-indexer-embedding.md): obtain skill vectors with the built-in encoder and surface embedding failures.
 - [Index lifecycle](skill-indexer-index.md): publish complete snapshots and refresh changes.
 - [Commands](skill-indexer-commands.md): expose operations, outcomes, and diagnostics.
 

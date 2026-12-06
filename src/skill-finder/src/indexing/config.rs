@@ -2,16 +2,9 @@
 
 use globset::Glob;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
-
-/// Canonical identity of the application-owned quantized local build encoder.
-pub const LOCAL_MODEL: &str = "BAAI/bge-small-en-v1.5";
-/// Output size of the application-owned local build encoder.
-pub const LOCAL_DIMENSIONS: usize = 384;
-/// Query preparation used by the application-owned local build encoder.
-pub const LOCAL_QUERY_PREFIX: &str = "Represent this sentence for searching relevant passages: ";
 
 const DEFAULT_EXCLUDES: &[&str] = &[
     "**/.archive/**",
@@ -21,19 +14,15 @@ const DEFAULT_EXCLUDES: &[&str] = &[
     "**/.index/**",
 ];
 
-/// Effective discovery and embedding settings.
+/// Effective index location and discovery settings.
 #[derive(Clone, Debug)]
 pub struct Config {
-    /// Root of the installed application, inferred from the running binary.
-    pub installation_root: PathBuf,
     /// Explicit or frozen index file; absent uses the selected skills root default.
     pub output: Option<PathBuf>,
     /// Invocation-only human description for the published index.
     pub description: Option<String>,
     /// Skills repository and discovery settings.
     pub skills: SkillsConfig,
-    /// Embedding provider settings.
-    pub embedding: EmbeddingConfig,
     /// Whether `skills.root` came from the documented binary-relative fallback.
     pub inferred_root: bool,
 }
@@ -49,25 +38,6 @@ pub struct SkillsConfig {
     pub exclude_paths: Vec<String>,
     /// Relative directory globs that add skill folders to discovery.
     pub include_dirs: Vec<String>,
-}
-
-/// Settings for the selected embedding provider.
-#[derive(Clone, Debug)]
-pub struct EmbeddingConfig {
-    /// Selected provider (`local`, `ollama`, `api`, or `cli`).
-    pub provider: String,
-    /// Embedding model identifier.
-    pub model: String,
-    /// Ollama endpoint.
-    pub ollama_url: String,
-    /// Model name required by the Ollama provider.
-    pub ollama_model: Option<String>,
-    /// Endpoint required by the API provider.
-    pub api_url: Option<String>,
-    /// Environment variable name holding the API key.
-    pub api_key_env: Option<String>,
-    /// Extended embedding input and adapter settings.
-    pub options: EmbeddingOptions,
 }
 
 /// Explicit command-line values that supersede file and environment settings.
@@ -92,7 +62,6 @@ pub struct Overrides {
 struct FileConfig {
     index: FileIndex,
     skills: FileSkills,
-    embedding: FileEmbedding,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -121,35 +90,19 @@ impl Default for FileSkills {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default)]
-struct FileEmbedding {
-    provider: String,
-    model: String,
-    ollama_url: String,
-    ollama_model: Option<String>,
-    api_url: Option<String>,
-    api_key_env: Option<String>,
-    #[serde(flatten)]
-    options: EmbeddingOptions,
-}
-
-impl Default for FileEmbedding {
-    fn default() -> Self {
-        Self {
-            provider: "local".into(),
-            model: LOCAL_MODEL.into(),
-            ollama_url: "http://localhost:11434".into(),
-            ollama_model: None,
-            api_url: None,
-            api_key_env: None,
-            options: EmbeddingOptions::default(),
+impl FileSkills {
+    fn with_root(self, root: PathBuf) -> SkillsConfig {
+        SkillsConfig {
+            root,
+            discovery_depth: self.discovery_depth,
+            exclude_paths: self.exclude_paths,
+            include_dirs: self.include_dirs,
         }
     }
 }
 
 impl Config {
-    /// Load shared settings and apply legacy indexer-only command overrides.
+    /// Load shared settings and apply indexer-only command overrides.
     pub fn load(
         binary: &Path,
         env_root: Option<&str>,
@@ -170,6 +123,16 @@ impl Config {
         overrides: &Overrides,
     ) -> Result<Self, String> {
         Self::parse_settings(resolved, overrides, true)
+    }
+
+    /// Select the index to re-embed without checking discovery settings or the skills root.
+    pub fn for_rebuild(resolved: &crate::settings::Resolved, description: Option<&str>) -> Self {
+        Self {
+            output: Some(resolved.index_path.clone()),
+            description: description.map(str::to_owned),
+            skills: FileSkills::default().with_root(resolved.root.clone()),
+            inferred_root: resolved.inferred_root,
+        }
     }
 
     /// Resolve paths and defaults for inspection without validating unused build settings.
@@ -193,52 +156,26 @@ impl Config {
         let index_path = resolved.index_path.clone();
         add_generated_exclusions(&mut file.skills.exclude_paths, resolved, &root, &index_path);
         Ok(Self {
-            installation_root: resolved.installation_root.clone(),
             output: writes_explicit_index(resolved, overrides, &root).then_some(index_path),
             description: overrides.description.clone(),
-            skills: SkillsConfig {
-                root,
-                discovery_depth: file.skills.discovery_depth,
-                exclude_paths: file.skills.exclude_paths,
-                include_dirs: file.skills.include_dirs,
-            },
-            embedding: EmbeddingConfig {
-                provider: file.embedding.provider,
-                model: file.embedding.model,
-                ollama_url: file.embedding.ollama_url,
-                ollama_model: file.embedding.ollama_model,
-                api_url: file.embedding.api_url,
-                api_key_env: file.embedding.api_key_env,
-                options: file.embedding.options,
-            },
             inferred_root: is_inferred_root(resolved, overrides),
+            skills: file.skills.with_root(root),
         })
     }
 
     /// Return stable embedding identity fields for index compatibility checks.
     pub fn identity(&self) -> Value {
-        let mut identity = json!({"provider": self.embedding.provider, "model": provider_model(&self.embedding), "preprocessing_version": 2});
-        match self.embedding.provider.as_str() {
-            "ollama" => identity["endpoint"] = json!(self.embedding.ollama_url),
-            "api" => {
-                identity["endpoint"] = json!(self.embedding.api_url.as_deref().unwrap_or_default())
-            }
-            _ => {}
-        }
-        self.embedding
-            .options
-            .add_identity(&mut identity, provider_model(&self.embedding));
-        identity
+        crate::granite::identity()
     }
 }
-/// Applies a command-line discovery depth, which replaces the configured depth.
+
 fn apply_depth_override(skills: &mut FileSkills, overrides: &Overrides) {
     if let Some(depth) = overrides.discovery_depth {
         skills.discovery_depth = depth;
     }
 }
 
-/// True when the index goes to an explicit path, or when a changed command-line root moves it.
+/// Retain the resolved index when discovery uses an invocation-only root.
 fn writes_explicit_index(
     resolved: &crate::settings::Resolved,
     overrides: &Overrides,
@@ -259,9 +196,13 @@ fn load_file_config(
     if !build {
         return Ok(FileConfig::default());
     }
-    validate_local_types(&resolved.values)?;
-    validate_file_value(&resolved.values)?;
-    resolved.values.clone().try_into().map_err(|_| "The configuration contains an invalid setting or value. Check the skills and embedding settings in the selected configuration files.".to_string())
+    parse_file_config(resolved.values.clone())
+}
+
+/// Check file values before deserializing the settings used by the operation.
+fn parse_file_config(values: toml::Value) -> Result<FileConfig, String> {
+    validate_file_value(&values)?;
+    values.try_into().map_err(|_| "The configuration contains an invalid setting or value. Check the skills settings in the selected configuration files.".to_string())
 }
 
 /// Resolves the skills root; a command-line root is always checked, and the configured root is checked when building.
@@ -291,13 +232,6 @@ fn validate_build_settings(file: &mut FileConfig, overrides: &Overrides) -> Resu
     file.skills
         .exclude_paths
         .extend(overrides.exclude_paths.iter().cloned());
-    validate_provider(&file.embedding)?;
-    file.embedding.options.validate()?;
-    if file.embedding.provider == "local" {
-        file.embedding.model = LOCAL_MODEL.into();
-        file.embedding.options.dimensions = Some(LOCAL_DIMENSIONS);
-        file.embedding.options.query_prefix = Some(LOCAL_QUERY_PREFIX.into());
-    }
     Ok(())
 }
 
@@ -328,7 +262,6 @@ fn add_generated_exclusions(
 ) {
     for path in [
         resolved.binary_dir.clone(),
-        resolved.installation_root.join("models"),
         index_path.parent().unwrap_or(Path::new(".")).join("models"),
     ] {
         add_path_exclusion(excludes, root, &path, true);
@@ -350,14 +283,6 @@ fn exclude_index_parent(excludes: &mut Vec<String>, root: &Path, index_path: &Pa
     };
     if resolve_existing_path(parent) != resolve_existing_path(root) {
         add_path_exclusion(excludes, root, parent, true);
-    }
-}
-
-fn provider_model(config: &EmbeddingConfig) -> &str {
-    if config.provider == "ollama" {
-        config.ollama_model.as_deref().unwrap_or(&config.model)
-    } else {
-        &config.model
     }
 }
 
@@ -425,157 +350,6 @@ fn check_glob_syntax(setting: &str, pattern: &str) -> Result<(), String> {
     })?;
     Ok(())
 }
-fn validate_provider(config: &FileEmbedding) -> Result<(), String> {
-    match config.provider.as_str() {
-        "local" => validate_local_encoder(&config.model, &config.options),
-        "ollama" => validate_ollama(config),
-        "cli" => validate_cli(config),
-        "api" => validate_api(config),
-        _ => Err(format!(
-            "embedding.provider has unsupported value {:?}. Set it to local, ollama, api, or cli.",
-            config.provider
-        )),
-    }
-}
-
-/// Ollama needs a non-blank endpoint and a non-blank model name.
-fn validate_ollama(config: &FileEmbedding) -> Result<(), String> {
-    if config.ollama_url.trim().is_empty() {
-        return Err("embedding.ollama_url must not be empty for provider ollama. Set it to the Ollama endpoint URL.".into());
-    }
-    if config
-        .ollama_model
-        .as_deref()
-        .is_some_and(|model| !model.trim().is_empty())
-    {
-        return Ok(());
-    }
-    Err("embedding.ollama_model is required for provider ollama. Set it to an available Ollama model name.".into())
-}
-
-/// The CLI provider needs a non-blank adapter program.
-fn validate_cli(config: &FileEmbedding) -> Result<(), String> {
-    if config
-        .options
-        .cli_program
-        .as_deref()
-        .is_some_and(|value| !value.trim().is_empty())
-    {
-        return Ok(());
-    }
-    Err("embedding.cli_program is required for provider cli. Set it to an embedding adapter executable in skill-finder.toml.".into())
-}
-
-/// The API provider needs a non-blank endpoint and a non-blank credential name.
-fn validate_api(config: &FileEmbedding) -> Result<(), String> {
-    if config
-        .api_url
-        .as_deref()
-        .is_none_or(|url| url.trim().is_empty())
-    {
-        return Err(
-            "embedding.api_url is required for provider api. Set it to the embedding endpoint URL."
-                .into(),
-        );
-    }
-    if config
-        .api_key_env
-        .as_deref()
-        .is_none_or(|name| name.trim().is_empty())
-    {
-        return Err("embedding.api_key_env is required for provider api. Set it to the environment variable name containing the API key.".into());
-    }
-    Ok(())
-}
-
-/// Reject local build selectors before any cache access, acquisition or writer locking.
-pub fn validate_local_encoder(model: &str, options: &EmbeddingOptions) -> Result<(), String> {
-    if crate::indexing::embed::resolve_model(model)
-        != Some(fastembed::EmbeddingModel::BGESmallENV15Q)
-    {
-        return Err(local_setting_error("model"));
-    }
-    if options
-        .dimensions
-        .is_some_and(|size| size != LOCAL_DIMENSIONS)
-    {
-        return Err(local_setting_error("dimensions"));
-    }
-    validate_local_preparation(options)
-}
-
-fn validate_local_preparation(options: &EmbeddingOptions) -> Result<(), String> {
-    for (setting, incompatible) in [
-        (
-            "query_prefix",
-            options
-                .query_prefix
-                .as_deref()
-                .is_some_and(|prefix| prefix != LOCAL_QUERY_PREFIX),
-        ),
-        ("document_prefix", !options.document_prefix.is_empty()),
-        (
-            "document_parameters",
-            !options.document_parameters.is_empty(),
-        ),
-        ("query_parameters", !options.query_parameters.is_empty()),
-    ] {
-        if incompatible {
-            return Err(local_setting_error(setting));
-        }
-    }
-    Ok(())
-}
-
-fn local_setting_error(setting: &str) -> String {
-    format!(
-        "embedding.{setting} is incompatible with the application-owned local encoder {LOCAL_MODEL}. Remove embedding.{setting} from the selected configuration and run skill-finder build or skill-finder rebuild."
-    )
-}
-
-fn validate_local_types(value: &toml::Value) -> Result<(), String> {
-    let Some(embedding) = value.get("embedding").and_then(toml::Value::as_table) else {
-        return Ok(());
-    };
-    if embedding
-        .get("provider")
-        .and_then(toml::Value::as_str)
-        .unwrap_or("local")
-        != "local"
-    {
-        return Ok(());
-    }
-    for (setting, valid_type) in [
-        ("model", toml::Value::is_str as fn(&toml::Value) -> bool),
-        ("dimensions", |value| {
-            value.as_integer().is_some_and(|size| size > 0)
-        }),
-        ("query_prefix", toml::Value::is_str),
-        ("document_prefix", toml::Value::is_str),
-        ("document_parameters", toml::Value::is_table),
-        ("query_parameters", toml::Value::is_table),
-    ] {
-        if embedding
-            .get(setting)
-            .is_some_and(|value| !valid_type(value))
-        {
-            return Err(local_setting_error(setting));
-        }
-    }
-    Ok(())
-}
-
-fn normalize_model(value: &str) -> String {
-    if value.eq_ignore_ascii_case("BAAI/bge-small-en-v1.5") {
-        return "bgesmallenv15q".to_owned();
-    }
-    value
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
 fn validate_file_value(value: &toml::Value) -> Result<(), String> {
     let Some(table) = value.as_table() else {
         return Err("The configuration root must be a TOML table. Correct skill-finder.toml or skill-finder.local.toml.".into());
@@ -586,18 +360,6 @@ fn validate_file_value(value: &toml::Value) -> Result<(), String> {
             "skills",
             &["root"][..],
             &["exclude_paths", "include_dirs"][..],
-        ),
-        (
-            "embedding",
-            &[
-                "provider",
-                "model",
-                "ollama_url",
-                "ollama_model",
-                "api_url",
-                "api_key_env",
-            ][..],
-            &[][..],
         ),
     ] {
         validate_section(table, section_name, string_fields, list_fields)?;
@@ -688,150 +450,6 @@ fn check_discovery_depth(table: &toml::map::Map<String, toml::Value>) -> Result<
 fn is_valid_depth(value: &toml::Value) -> bool {
     value.as_integer().is_some_and(|depth| depth >= 0)
 }
-/// Input preparation, provider batching, and external adapter settings.
-#[derive(Clone, Debug, serde::Deserialize)]
-#[serde(default)]
-pub struct EmbeddingOptions {
-    /// Requested/expected output dimension; absent uses the encoder default.
-    pub dimensions: Option<usize>,
-    /// Explicit query prefix; absent selects the model default.
-    pub query_prefix: Option<String>,
-    /// Prefix included in each stored document embedding input.
-    pub document_prefix: String,
-    /// Provider parameters for document embedding.
-    pub document_parameters: std::collections::BTreeMap<String, Value>,
-    /// Provider parameters for query embedding.
-    pub query_parameters: std::collections::BTreeMap<String, Value>,
-    /// Maximum changed documents in one provider request.
-    pub batch_size: usize,
-    /// Executable used by the indexer's batch CLI provider.
-    pub cli_program: Option<String>,
-    /// Literal arguments supplied without a shell.
-    pub cli_args: Vec<String>,
-    /// Maximum lifetime of a batch CLI process, in seconds.
-    pub cli_timeout_seconds: u64,
-}
-
-impl Default for EmbeddingOptions {
-    fn default() -> Self {
-        Self {
-            dimensions: None,
-            query_prefix: None,
-            document_prefix: String::new(),
-            document_parameters: Default::default(),
-            query_parameters: Default::default(),
-            batch_size: 32,
-            cli_program: None,
-            cli_args: Vec::new(),
-            cli_timeout_seconds: 120,
-        }
-    }
-}
-
-impl EmbeddingOptions {
-    /// Return the configured query prefix or the selected model's default.
-    pub fn effective_query_prefix<'a>(&'a self, model: &str) -> &'a str {
-        if let Some(prefix) = &self.query_prefix {
-            return prefix;
-        }
-        let selected = normalize_model(model);
-        if matches!(
-            selected.as_str(),
-            "bgesmallenv15q" | "bgesmallenv15" | "qdrantbgesmallenv15onnxq" | "xenovabgesmallenv15"
-        ) {
-            return LOCAL_QUERY_PREFIX;
-        }
-        ""
-    }
-
-    /// Add vector-affecting preparation options to a publication identity.
-    pub fn add_identity(&self, identity: &mut Value, model: &str) {
-        self.add_prefix_identity(identity, model);
-        self.add_option_identity(identity);
-    }
-
-    /// Record the query and document prefixes that change stored vectors.
-    fn add_prefix_identity(&self, identity: &mut Value, model: &str) {
-        let query_prefix = self.effective_query_prefix(model);
-        if !query_prefix.is_empty() {
-            identity["query_prefix"] = json!(query_prefix);
-        }
-        if !self.document_prefix.is_empty() {
-            identity["document_prefix"] = json!(self.document_prefix);
-        }
-    }
-
-    /// Record the dimension and parameter settings that change stored vectors.
-    fn add_option_identity(&self, identity: &mut Value) {
-        if let Some(dimensions) = self.dimensions {
-            identity["dimensions"] = json!(dimensions);
-        }
-        if !self.document_parameters.is_empty() {
-            identity["document_parameters"] = json!(self.document_parameters);
-        }
-        if !self.query_parameters.is_empty() {
-            identity["query_parameters"] = json!(self.query_parameters);
-        }
-    }
-
-    /// Reject invalid limits and parameters that replace the embedding contract.
-    pub fn validate(&self) -> Result<(), String> {
-        self.check_limits()?;
-        self.check_reserved_parameters()
-    }
-
-    /// Rejects a zero dimension, a batch size outside 1 to 256, or a zero timeout.
-    fn check_limits(&self) -> Result<(), String> {
-        if self.dimensions == Some(0)
-            || !(1..=256).contains(&self.batch_size)
-            || self.cli_timeout_seconds == 0
-        {
-            return Err("Embedding dimensions, batch_size, or cli_timeout_seconds are invalid. Use positive dimensions, batch_size from 1 to 256, and a positive timeout in skill-finder.toml.".into());
-        }
-        Ok(())
-    }
-
-    /// Rejects a document or query parameter whose key is a reserved request field.
-    fn check_reserved_parameters(&self) -> Result<(), String> {
-        for parameters in [&self.document_parameters, &self.query_parameters] {
-            if has_reserved_key(parameters) {
-                return Err("Embedding parameters replace a reserved request field. Remove model, input, dimensions, and encoding_format from document_parameters and query_parameters.".into());
-            }
-        }
-        Ok(())
-    }
-}
-
-/// True when a parameter map has a key that replaces a reserved request field.
-fn has_reserved_key(parameters: &std::collections::BTreeMap<String, Value>) -> bool {
-    parameters.keys().any(|key| {
-        matches!(
-            key.as_str(),
-            "model" | "input" | "dimensions" | "encoding_format"
-        )
-    })
-}
-
-impl EmbeddingConfig {
-    /// Return the encoder model, independent of the consuming agent's language model.
-    pub fn model_name(&self) -> &str {
-        if self.provider == "ollama" {
-            self.ollama_model.as_deref().unwrap_or(&self.model)
-        } else {
-            &self.model
-        }
-    }
-
-    /// Prepare normalized query prose for the selected embedding model.
-    pub fn query_input(&self, normalized: &str) -> String {
-        format!(
-            "{}{}",
-            self.options.effective_query_prefix(self.model_name()),
-            normalized
-        )
-    }
-}
-
 impl Config {
     /// Absolute target file. Its directory also contains the model cache.
     pub fn index_path(&self) -> PathBuf {
@@ -916,6 +534,13 @@ mod refactor_tests {
     }
 
     #[test]
+    fn unused_encoder_settings_are_ignored() {
+        // Only settings consumed by the indexer are validated.
+        let values = file_value("[embedding]\nprovider = []\ndimensions = false");
+        assert!(parse_file_config(values).is_ok());
+    }
+
+    #[test]
     fn an_unknown_section_is_ignored() {
         assert!(validate_file_value(&file_value("[other]\nx = 1\n")).is_ok());
     }
@@ -930,12 +555,6 @@ mod refactor_tests {
     fn a_skills_section_that_is_not_a_table_is_rejected() {
         let err = file_error("skills = 'x'\n");
         assert_eq!(err, format!("skills must be a table. {SECTION_HINT}"));
-    }
-
-    #[test]
-    fn an_embedding_section_that_is_not_a_table_is_rejected() {
-        let err = file_error("embedding = 1\n");
-        assert_eq!(err, format!("embedding must be a table. {SECTION_HINT}"));
     }
 
     #[test]
@@ -954,21 +573,6 @@ mod refactor_tests {
     fn a_non_string_skills_root_is_rejected() {
         let err = file_error("[skills]\nroot = 3\n");
         assert_eq!(err, string_error("skills.root"));
-    }
-
-    #[test]
-    fn each_embedding_text_field_must_be_a_string() {
-        for field in [
-            "provider",
-            "model",
-            "ollama_url",
-            "ollama_model",
-            "api_url",
-            "api_key_env",
-        ] {
-            let err = file_error(&format!("[embedding]\n{field} = 3\n"));
-            assert_eq!(err, string_error(&format!("embedding.{field}")));
-        }
     }
 
     #[test]
@@ -1039,12 +643,6 @@ mod refactor_tests {
     fn zero_and_positive_discovery_depths_are_accepted() {
         assert!(validate_file_value(&file_value("[skills]\ndiscovery_depth = 0\n")).is_ok());
         assert!(validate_file_value(&file_value("[skills]\ndiscovery_depth = 4\n")).is_ok());
-    }
-
-    #[test]
-    fn an_embedding_error_wins_over_a_discovery_depth_error() {
-        let err = file_error("[skills]\ndiscovery_depth = -1\n[embedding]\nprovider = 3\n");
-        assert_eq!(err, string_error("embedding.provider"));
     }
 
     #[test]
@@ -1255,41 +853,6 @@ mod refactor_tests {
             GLOB_ERROR
         );
         assert!(check_glob_syntax("skills.exclude_paths", "a/b").is_ok());
-    }
-
-    #[test]
-    fn the_limit_check_rejects_a_zero_batch_size() {
-        let options = EmbeddingOptions {
-            batch_size: 0,
-            ..Default::default()
-        };
-        assert!(options.check_limits().is_err());
-        assert!(EmbeddingOptions::default().check_limits().is_ok());
-    }
-
-    #[test]
-    fn the_reserved_parameter_check_rejects_a_reserved_query_key() {
-        let options = EmbeddingOptions {
-            query_parameters: std::collections::BTreeMap::from([(
-                "model".to_string(),
-                serde_json::json!(1),
-            )]),
-            ..Default::default()
-        };
-        assert!(options.check_reserved_parameters().is_err());
-        assert!(
-            EmbeddingOptions::default()
-                .check_reserved_parameters()
-                .is_ok()
-        );
-    }
-
-    #[test]
-    fn a_reserved_key_is_one_of_the_four_request_fields() {
-        let with =
-            |key: &str| std::collections::BTreeMap::from([(key.to_string(), serde_json::json!(1))]);
-        assert!(has_reserved_key(&with("encoding_format")));
-        assert!(!has_reserved_key(&with("task")));
     }
 
     #[test]

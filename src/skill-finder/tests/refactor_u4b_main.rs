@@ -13,17 +13,6 @@ fn text(output: &Output) -> String {
 }
 
 #[test]
-fn an_unsupported_list_command_fails_with_exit_two_even_when_help_is_requested() {
-    let output = run(&["list-model", "--help"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(
-        text(&output).starts_with("Failed: The `list-model` command is not supported."),
-        "{}",
-        text(&output)
-    );
-}
-
-#[test]
 fn an_ambiguous_command_shortcut_fails_with_exit_two_even_when_help_is_requested() {
     let output = run(&["s", "--help"]);
     assert_eq!(output.status.code(), Some(2));
@@ -65,6 +54,45 @@ fn a_search_option_error_is_one_json_error_line_with_exit_two() {
             .starts_with("{\"error\":\"The option `--bogus` is not supported by `search`."),
         "{}",
         text(&output)
+    );
+}
+
+#[test]
+fn redirected_search_option_errors_with_debug_stay_compact() {
+    // Redirected input keeps the one-line protocol even when argv fails to parse.
+    let output = run(&["search", "--debug", "--bogus"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stderr.is_empty());
+    let stdout = text(&output);
+    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(stdout.trim_end(), value.to_string());
+    assert_eq!(
+        value["error"],
+        "The option `--bogus` is not supported by `search`. Remove it or use a supported option. Run `skill-finder search --help` for its options."
+    );
+}
+
+#[test]
+fn options_after_bare_search_text_need_an_explicit_command() {
+    // Ordinary first words keep the same option error and output streams.
+    for args in [["status", "--json"], ["validate", "--flag"]] {
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stderr.is_empty());
+        let expected = serde_json::json!({"error": "Options need an explicit command. Run `skill-finder search` for search options, or choose build, rebuild, list, stats, migrate."});
+        assert_eq!(text(&output).trim_end(), expected.to_string());
+    }
+}
+
+#[test]
+fn help_after_bare_search_text_shows_global_help() {
+    // A help flag following plain search text does not need an explicit command.
+    let output = run(&["validate", "--help"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        text(&output).trim_end(),
+        skill_finder::help::render(None).trim_end()
     );
 }
 

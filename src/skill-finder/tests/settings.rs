@@ -26,14 +26,14 @@ fn adjacent_overlay_and_cli_index_share_resolved_locations() {
     fs::write(
         binary_dir.join("skill-finder.toml"),
         format!(
-            "[skills]\nroot = {:?}\n[embedding]\nprovider = 'local'\nmodel = 'main-model'\n",
+            "[skills]\nroot = {:?}\ndiscovery_depth = 3\n",
             root.to_string_lossy()
         ),
     )
     .unwrap();
     fs::write(
         binary_dir.join("skill-finder.local.toml"),
-        "[output]\nmax_results_default = 9\n[embedding]\nquery_prefix = 'query: '\n",
+        "[output]\nmax_results_default = 9\n[skills]\ninclude_dirs = ['vendor']\n",
     )
     .unwrap();
     let selected = temp.path().join("invocation/chosen.sqlite");
@@ -42,12 +42,12 @@ fn adjacent_overlay_and_cli_index_share_resolved_locations() {
     assert_eq!(resolved.index_path, selected);
     assert!(resolved.explicit_index);
     assert_eq!(
-        resolved.values["embedding"]["model"].as_str(),
-        Some("main-model")
+        resolved.values["skills"]["discovery_depth"].as_integer(),
+        Some(3)
     );
     assert_eq!(
-        resolved.values["embedding"]["query_prefix"].as_str(),
-        Some("query: ")
+        resolved.values["skills"]["include_dirs"][0].as_str(),
+        Some("vendor")
     );
     assert_eq!(
         resolved.values["output"]["max_results_default"].as_integer(),
@@ -114,12 +114,12 @@ fn missing_selected_root_fails_with_the_resolved_path() {
 
 #[test]
 fn command_configs_share_paths_but_validate_only_consumed_settings() {
-    // Search ignores unused build-only settings while indexing rejects an incomplete selected provider.
+    // Search ignores unused build-only settings while indexing rejects a malformed depth.
     let (temp, binary, root) = fixture();
     fs::write(
         binary.parent().unwrap().join("skill-finder.toml"),
         format!(
-            "[skills]\nroot = {:?}\n[embedding]\nprovider = 'cli'\n",
+            "[skills]\nroot = {:?}\ndiscovery_depth = -1\n",
             root.to_string_lossy()
         ),
     )

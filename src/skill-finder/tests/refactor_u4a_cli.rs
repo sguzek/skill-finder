@@ -63,15 +63,6 @@ fn search_keeps_queries_unless_the_request_is_redirected() {
 }
 
 #[test]
-fn status_with_an_option_is_not_a_supported_command() {
-    let error = parse(&["status", "--all"], false).unwrap_err();
-    assert!(
-        error.contains("The `status` command is not supported"),
-        "{error}"
-    );
-}
-
-#[test]
 fn value_option_reads_an_attached_value_or_the_next_word() {
     let attached = parse(&["search", "--config=a.toml"], false).unwrap();
     let next = parse(&["search", "--config", "a.toml"], false).unwrap();

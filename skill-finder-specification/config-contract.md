@@ -30,54 +30,20 @@ When no source supplies a nonempty `skills.root` or `SKILL_ROOT`, all operations
 
 ## Common sections
 
-The vector-affecting embedding settings below are indexer build defaults. The finder consumes only the settings assigned to it by the [index selection contract](index-selection-contract.md#finder-encoder-settings).
+The encoder is built into the application and has no configuration setting. The [embedding module](skill-indexer-embedding.md#application-owned-local-encoder) defines it.
 
 | Section | Option | Allowed value and effect |
 | --- | --- | --- |
 | `skills` | `root` | Absolute skills repository path. An empty value contributes no root at that tier; if no source supplies a root, use "Skills root inference". |
 | `index` | `path` | Optional nonempty index-file path shared by all operations. Relative paths resolve from the file supplying this value. It overrides that source's root-derived default and participates in the location precedence above. `--index-path` overrides it. A selected missing or invalid finder index never falls back to another index. |
-| `embedding` | `provider` | `local` (default), `ollama`, or `api`; indexer additionally accepts `cli`, finder additionally accepts `external`. |
-| `embedding` | `model` | Embedding model identifier; default `BAAI/bge-small-en-v1.5` (384 dimensions). Local execution requires compatible ONNX model/tokenizer artifacts; local build compatibility follows the [application-owned encoder contract](skill-indexer-embedding.md#application-owned-local-encoder). |
-| `embedding` | `ollama_url` | Ollama endpoint; default `http://localhost:11434`. |
-| `embedding` | `ollama_model` | Required when provider is `ollama`. |
-| `embedding` | `api_url` | Required complete embeddings endpoint when provider is `api`; uses the OpenAI-compatible JSON envelope. |
-| `embedding` | `api_key_env` | Required environment-variable name when provider is `api`; the key itself is never stored in configuration. Optional for `cli`, where only its name is supplied to the adapter. |
 
-Additional flat keys in `[embedding]`:
-
-| Option | Allowed value and effect |
-| --- | --- |
-| `dimensions` | Optional positive integer. Requests API output size and checks vector size for every provider. Does not resize local vectors. |
-| `query_prefix` | Optional string. Local builds require the application-owned BGE-small prefix `Represent this sentence for searching relevant passages: `; omission selects it. Compatibility providers retain explicit prefixes, including an empty string to disable one. |
-| `document_prefix` | String, default empty. Prepended after skill normalization. |
-| `document_parameters` | Object/table, default empty. Extra document-role API fields or CLI parameters. |
-| `query_parameters` | Object/table, default empty. Extra query-role API fields or host function parameters. |
-| `batch_size` | Integer 1–256, default `32`. Maximum changed documents per indexer embedding call. |
-| `cli_program` | Required nonempty native executable for indexer `cli`; scripts run through an explicit interpreter. `.bat` and `.cmd` programs are rejected. |
-| `cli_args` | String array, default empty; passed literally without a shell. |
-| `cli_timeout_seconds` | Positive integer, default `120`; direct-child lifetime per batch. |
-
-Role parameter objects must not contain reserved keys `model`, `input`, `dimensions`, or `encoding_format`. They must not contain credentials. Local embeddings use prefixes and dimension checks; service-specific role parameters are meaningful for API/CLI providers. The BGE-small local default resolves to the quantized `Qdrant/bge-small-en-v1.5-onnx-Q` export used in the baseline benchmark. Provider envelopes, CLI limits, and session behavior are defined in the [embedding provider contract](embedding-provider-contract.md).
-
-In finder `external` mode the host obtains query vectors through its own embedding function; credentials, endpoints, and local model initialization are unnecessary. Published identity supplies the encoder settings. The consuming LLM is independent of this encoder. A finder-local override of `provider = "external"` selects host-managed query embedding without changing the index identity.
-
-The finder also consumes `output.max_results_default` and ignores indexer-only discovery settings. The indexer validates its effective provider and required build settings before indexing. The finder validates the selected index identity and only the transport settings needed for the requested operation; stale indexer model settings or missing unused credentials do not prevent preparation or host-vector search. No operation substitutes another encoder. Environment variable secrets must not appear in diagnostics or logs.
+The finder also consumes `output.max_results_default` and ignores indexer-only discovery settings. The indexer validates its build settings before indexing. The finder compares the selected index identity with the built-in identity before searching. No operation substitutes another encoder.
 
 ## Supported agents
 
-Agents are configured in two sections, defined in the [agent registry contract](agent-registry-contract.md): `[agents.home]` (agent name to home folder relative to the profile) and the optional `[agents.redirect]` (agent name to an environment variable, optionally with a relative path). No agent name or folder is fixed in the program. The commands `build`, `rebuild` and `migrate` write the default seed into the selected configuration file when no configuration exists, or append it when the file has no `[agents.home]`; an existing `[agents.home]` is never changed. `search`, `list` and `stats` never write. The scope folder in the skills root is always `.<agent name>` and is not configurable.
+Agents are configured in two sections, defined in the [agent registry contract](agent-registry-contract.md): `[agents.home]` (agent name to home folder relative to the profile) and the optional `[agents.redirect]` (agent name to an environment variable, optionally with a relative path). No agent name or folder is fixed in the program. The [registry initialization rules](agent-registry-contract.md#initialisation) define when commands write the default seed to the selected configuration. The scope folder in the skills root is always `.<agent name>` and is not configurable.
 
 Translation of skill text before embedding is reserved for a later version and is not implemented. A `[translation]` section in a configuration file is ignored by all operations.
-
-## Local build encoder compatibility
-
-Normal local builds use the application-owned BGE-small encoder under the [embedding contract](skill-indexer-embedding.md#application-owned-local-encoder). The legacy `embedding.model` key is accepted only when it names this encoder or its established registry alias. A different local model, incompatible dimensions, altered query/document prefixes or nonempty role parameters fail before model lookup, acquisition or publication, naming the setting and directing the caller to remove it. Explicit values equal to the application defaults remain accepted. Batch size and transport-only settings do not select a new embedding space.
-
-Existing API, Ollama, CLI and external-session contracts remain compatibility interfaces; this change does not redesign their providers or stored identities. Search continues to honor the selected index's exact encoder and query preparation, including older non-default indexes, without substituting the production default. Inspection and search do not reject unused build settings.
-
-## Provider retry policy
-
-Indexing and search apply this policy to `ollama` and `api` requests. On a transient failure (HTTP 5xx or a connection error) retry up to three times, waiting 1 s, 4 s, and 15 s before the first, second, and third retry. An HTTP 429 response is retried after the number of seconds in its `Retry-After` header, or 60 s when the header is absent, and counts as one of the three retries. Any other 4xx response is a permanent failure and is not retried. When retries are exhausted the request fails with an explicit error naming the provider.
 
 ## Indexer-only discovery options
 
@@ -95,11 +61,11 @@ Indexing and search apply this policy to `ollama` and `api` requests. On a trans
 
 ## Indexing command parameters
 
-The [combined command contract](combined-command-options-proposal.md#command-options) defines accepted command options. `build` is incremental; `rebuild` recomputes every vector without a force flag. Both accept `--summary`, `--discovery-depth N` and repeatable `--exclude-path GLOB`.
+The [combined command contract](combined-command-options-proposal.md#command-options) defines accepted command options. `build` discovers skills and updates the index incrementally; `rebuild` re-reads the skills already indexed and never discovers or adds skills. Both accept `--summary` and `--description TEXT`. Only `build` accepts `--skills-root`, `--discovery-depth N` and repeatable `--exclude-path GLOB`.
 
 `--skills-root PATH` overrides source discovery for indexing, and selects the destination root of `migrate`. It never changes index selection, except that `migrate` uses it for the default index when no other source supplies a root. `--index-path PATH` selects the exact database for indexing, searching or statistics. No aliases are supported. Conflicting selectors are argument errors.
 
-Option names accept unique prefixes within the selected command's supported vocabulary. Full supported names take precedence; retired spellings remain rejected. Command prefixes follow the combined command contract; option values remain literal; ambiguous and unknown prefixes fail with code 2 before configuration or indexing. `-h` is the help alias.
+Option names accept unique prefixes within the selected command's supported vocabulary. Full supported names take precedence. Command prefixes follow the combined command contract; option values remain literal; ambiguous and unknown prefixes fail with code 2 before configuration or indexing. `-h` is the help alias.
 
 ## Finder request parameters
 
@@ -113,9 +79,7 @@ New published indexes are SQLite databases, with default filename `skill-finder.
 
 | JSON field | Command flag | Config relationship | Meaning and default |
 | --- | --- | --- | --- |
-| `tool` | None | None | Optional `skill_search` (default) or `skill_prepare_query`. |
-| `embedding` | None | None | Optional numeric finite nonzero query vector; requires `embedding_parameters`. |
-| `embedding_parameters` | None | None | Full identity returned by preparation; required with `embedding`. |
+| `tool` | None | None | Optional `skill_search` (the only value; default). |
 | `query` | Search query argument | None | Required search text. |
 | `top_n` | `--top-n` | Overrides `output.max_results_default` | Maximum records returned by one search, including each batch entry; absent requests use the configured default. A value outside 1–100 produces the "`top_n` out of range" error from the [finder protocol module](skill-finder-protocol.md). |
 | `debug` | `--debug` | None | Optional boolean, default `false`. Enables query diagnostics and diagnostics for each returned match in a single JSON response. |

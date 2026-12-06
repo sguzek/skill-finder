@@ -11,7 +11,11 @@ $library=Join-Path $fixture 'skills library'
 $release=if($ReleaseDirectory) { (Resolve-Path -LiteralPath $ReleaseDirectory).Path } else { Join-Path $repo 'skills\skill-finder\scripts' }
 New-Item -ItemType Directory -Path $library -Force | Out-Null
 $installer=Join-Path $repo 'install.ps1'
-& $installer -InstallRoot $install -SkillsRoot $library -ExecutablePath (Join-Path $release 'skill-finder.exe')
+$existingIndex=Join-Path $library 'skill-finder.index.sqlite'
+[IO.File]::WriteAllText($existingIndex,'pre-existing index contents')
+$indexBefore=(Get-FileHash -LiteralPath $existingIndex).Hash
+$output=& $installer -InstallRoot $install -SkillsRoot $library -ExecutablePath (Join-Path $release 'skill-finder.exe')
+if(($output -join "`n") -notmatch 'build --summary.*stats.*search') { throw 'Placement did not show the initial build and verification commands.' }
 foreach($name in @('skill-finder.exe','skill-finder.toml','onnxruntime-LICENSE.txt','onnxruntime-ThirdPartyNotices.txt')) {
     if(-not(Test-Path -LiteralPath (Join-Path $application $name))) { throw "Missing installed file: $name" }
 }
@@ -32,7 +36,7 @@ $before=(Get-FileHash -LiteralPath $config).Hash
 & $installer -InstallRoot $install -SkillsRoot $library -ExecutablePath (Join-Path $release 'skill-finder.exe')
 if((Get-FileHash -LiteralPath $config).Hash -ne $before) { throw 'Repeat install overwrote custom configuration.' }
 $backups=@(Get-ChildItem -LiteralPath "$install\backups" -Directory)
-if($backups.Count -lt 1) { throw 'Upgrade did not preserve prior files.' }
+if($backups.Count -lt 1) { throw 'Repeat installation did not preserve prior files.' }
 $selectedIndex=Join-Path $fixture 'selected index/skill-finder.index.sqlite'
 & $installer -InstallRoot $install -SkillsRoot $library -ExecutablePath (Join-Path $release 'skill-finder.exe') -IndexPath $selectedIndex -ReplaceConfig
 $replaced=Get-Content -LiteralPath $config -Raw
@@ -48,7 +52,11 @@ $invalid=Join-Path $fixture 'must not be created'
 $rejected=$false
 try { & $installer -InstallRoot $invalid -SkillsRoot $library -ExecutablePath $missingExecutable } catch { $rejected=$true }
 if(-not $rejected -or (Test-Path -LiteralPath $invalid)) { throw 'Missing executable caused installation mutation.' }
-if((Test-Path -LiteralPath "$application\models") -or (Test-Path -LiteralPath "$library\skill-finder.index.sqlite")) { throw 'Placement acquired a model or created an index.' }
+if((Get-FileHash -LiteralPath $existingIndex).Hash -ne $indexBefore -or
+   (Test-Path -LiteralPath "$existingIndex.state") -or
+   (Test-Path -LiteralPath "$application\models") -or
+   (Test-Path -LiteralPath "$library\models") -or
+   (Test-Path -LiteralPath $selectedIndex)) { throw 'Placement modified index or model files.' }
 if ($ModelCacheDirectory) {
     $indexDirectory = Split-Path -Parent $selectedIndex
     New-Item -ItemType Directory -Path $indexDirectory | Out-Null

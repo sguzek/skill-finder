@@ -26,21 +26,23 @@ Run the Windows example from the downloaded repository root. The installer uses 
 ./install.ps1 -InstallRoot (Join-Path $HOME 'tools/skill-finder') -SkillsRoot (Resolve-Path -LiteralPath './skills').Path
 ```
 
-For a skills library without an index, run `build --summary` with the executable path printed by the installer. It downloads the local model automatically on the first build and creates the index. Later searches reuse both.
+For a skills library without an index, run `build --summary --description 'Company skills library'` with the executable path printed by the installer. It downloads the local model automatically on the first build and creates the index. Later searches reuse both.
 
 After a native Linux/macOS build:
 
 ```sh
 sh install.sh --install-root "$HOME/.local/opt/skill-finder" --skills-root "$HOME/skills"
 finder="$HOME/.local/opt/skill-finder/skills/skill-finder/scripts/skill-finder"
-"$finder" build --summary
+"$finder" build --summary --description 'Company skills library'
 "$finder" stats
 "$finder" search 'review Rust code' --top-n 3
 ```
 
 Both scripts accept an index path, executable path and bootstrap directory. PowerShell uses `-IndexPath`, `-ExecutablePath` and `-SkillDirectory`. The shell script uses `--index-path`, `--executable-path` and `--skill-directory` with absolute paths. Linux and macOS also accept `--runtime-directory` for custom shared-library builds. The default index is `<skills root>/skill-finder.index.sqlite`. For a read-only library, supply a writable index path.
 
-The default skill package is `<install-root>/skills/skill-finder/`. It contains `SKILL.md`, with the executable, runtime libraries, and configuration in `scripts/`. `-SkillDirectory` or `--skill-directory` selects a different package folder. Register that directory through your agent's supported skill mechanism; the scripts do not alter agent profiles. Existing configuration is preserved by default. To replace the main configuration explicitly, pass `-ReplaceConfig` or `--replace-config`; first review/move any `skill-finder.local.toml` overlay. New/replaced configuration selects the requested root/index, recursive discovery depth 0 and five results by default. Replaced files are backed up under `<installation>/backups/<timestamp>/`. No model download or indexing happens during placement; run the installed `build --summary`, `stats`, and a search to finish setup.
+The default skill package is `<install-root>/skills/skill-finder/`. It contains `SKILL.md`, with the executable, runtime libraries, and configuration in `scripts/`. Set `-SkillDirectory` or `--skill-directory` to choose another location. Register that directory through your agent's supported mechanism. The installers preserve existing configuration by default. Review or move any `skill-finder.local.toml` overlay before using `-ReplaceConfig` or `--replace-config`. New or replaced configuration sets the requested root and index, unlimited discovery depth, and five results by default. The installers back up replaced files under `<installation>/backups/<timestamp>/`.
+
+After placement, use the installed executable to run `build --summary`, then verify the index with `stats` and a search.
 
 Run `./scripts/test-installers.ps1` to test Windows placement without companion DLLs. Supply `-ModelCacheDirectory` with a completed cache to also exercise local indexing and semantic search on the installed executable. Run `sh scripts/test-installers.sh` for Linux/macOS placement fixtures.
 
@@ -80,18 +82,16 @@ path = 'index/skill-finder.index.sqlite'
 
 The relative `index.path` is resolved from the configuration file's directory. This layout puts the database at `<application root>/index/skill-finder.index.sqlite` and model files at `<application root>/index/models`. With no explicit index path, the default is `<skills root>/skill-finder.index.sqlite`.
 
-To select a library for one session, resolve its path at runtime as in the PowerShell example. If the library moves, update any configured absolute paths and rebuild its index to refresh the stored skill locations. Root selection uses an explicit `--config` root, `SKILL_ROOT`, adjacent main/local settings, then the executable directory. Index selection uses CLI `--index-path` first; without it, the first applicable explicit-config index/root, `SKILL_ROOT` default, adjacent index/root, or executable-directory default wins. A higher-priority root supplies its default index before a lower-priority index setting. `--config PATH` selects one required explicit file and does not load a local overlay beside it. Use `--index-path PATH` for an exact writable database file, especially when the library is read-only. Use only `--index-path` for this selector.
-
-Do not put API credentials in TOML or command arguments. Configure the name of the credential environment variable, then put the key in that environment variable. See the [provider contract](skill-finder-specification/embedding-provider-contract.md).
+To select a library for one session, resolve its path at runtime as in the PowerShell example. If the library moves, update any configured absolute paths and run `build` to refresh the stored skill locations. Root selection uses an explicit `--config` root, `SKILL_ROOT`, adjacent main/local settings, then the executable directory. Index selection uses CLI `--index-path` first; without it, the first applicable explicit-config index/root, `SKILL_ROOT` default, adjacent index/root, or executable-directory default wins. A higher-priority root supplies its default index before a lower-priority index setting. `--config PATH` selects one required explicit file and does not load a local overlay beside it. Use `--index-path PATH` for an exact writable database file, especially when the library is read-only.
 
 ## Build the first index and verify search
 
-The first local build downloads the model into `models/` beside the selected index. Later builds reuse those files offline. For an upgrade, you can move the existing cache from beside the executable to beside the index. Search can read the old cache while it is still in place.
+The first build downloads the model into `models/` beside the selected index. Later builds reuse those files offline.
 
-Run one full initial build with a summary, then inspect the same index using the same executable. A new index receives the default description `Global repository of all skills installed at <actual indexed source root>`; pass `--description TEXT` during `build` or `rebuild` to supply a label suited to your library:
+Create the first index with `build --summary`. Add `--description TEXT` for a custom label. The default is `Global repository of all skills installed at <actual indexed source root>`. Then inspect the index and verify that search can open it using the same executable.
 
 ```powershell
-& $finder rebuild --summary --description 'Company skills library'
+& $finder build --summary --description 'Company skills library'
 if ($LASTEXITCODE -ne 0) { throw 'Index build did not complete; read the command output and index diagnostics.' }
 & $finder stats
 if ($LASTEXITCODE -ne 0) { throw 'Index statistics could not be read.' }
@@ -102,14 +102,18 @@ if ($result.error) { throw $result.error }
 $result.results | Format-Table name, file, score
 ```
 
-Read the returned `file` paths to load the best-fitting skills. Search uses the skill file paths recorded in the index; it does not rediscover skills or download models. `stats` reports the selected database, count, build time/age, index description, warnings and diagnostic location. Omitting `--description` preserves an existing description, including on full rebuild; supplying an empty value clears it. A description-only update does not re-embed skills.
+Read the returned `file` paths to load the best-fitting skills. Search uses the saved paths and the cached model. `stats` reports the selected database, count, build time and age, description, model, warnings, and diagnostics location.
+
+Use `build` to discover skills after they move or when you add new ones. Use `rebuild --summary` to reread the source files of the skills already in the index. Rebuild warns when it removes a missing or invalid skill and keeps the previous index if no valid skills remain.
+
+Both commands preserve an existing description by default. Set `--description TEXT` to change it or use `--description=` to clear it. Both commands reuse saved vectors for effectively unchanged skill descriptions when the encoder identity matches.
 
 Search options and startup selectors require the explicit `search` command. For JSON input with selectors, use `skill-finder search --index-path PATH`; the JSON request or array supplies its own search fields. With no command and no options, the program defaults to search and reads JSON from redirected stdin.
 
 ## Recover from an incomplete setup
 
-Read the error output and follow its reported path, configuration, runtime, permission, model or provider remedy. For indexing issues, inspect the diagnostic location printed by `stats` or the build/rebuild output; per-index logs are under `<index-file>.state/`. Search errors are JSON responses and may be reported even when the process exits successfully.
+Follow the remedy in the error message. Find indexing diagnostics under `<index-file>.state/` at the location printed by `stats` or the build output. Check the JSON response for search errors even if the process exits successfully.
 
-After correcting the cause, run `build --summary` to incrementally update a compatible index or `rebuild --summary` to recompute it completely. There is no `--force` or `--rebuild` action flag. A supplied `--description` replaces the index description; an empty value clears it, and omission preserves the current value. A description-only change does not re-embed skills. A failed publication preserves the prior usable database; do not delete it as a retry step. A legacy JSON index has a different format and preprocessing contract: retain it and choose a separate SQLite destination for migration.
+Run `build --summary` to recover a missing, corrupt, or unsupported-schema index from the source library. When search reports an encoder mismatch, run `rebuild --summary` to re-embed the skills already in the selected index. A failed publication preserves the prior usable database.
 
 If the library is read-only, choose a writable `--index-path` or configure `[index].path`. Relative command-line paths resolve from the current working directory; relative configuration paths resolve from the supplying TOML file. Follow the setting or path named in an error before retrying. The [configuration contract](skill-finder-specification/config-contract.md) describes advanced settings and precedence.

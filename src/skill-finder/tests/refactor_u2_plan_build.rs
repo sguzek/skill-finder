@@ -19,7 +19,7 @@ fn plan_for(world: &World, request: &migrate::MigrateRequest) -> MigratePlan {
 fn find<'a>(plan: &'a MigratePlan, name: &str, agent: &str) -> &'a SkillPlan {
     plan.skills
         .iter()
-        .find(|s| s.name == name && s.agent == agent)
+        .find(|s| s.name == name && s.agent.as_deref() == Some(agent))
         .unwrap_or_else(|| panic!("no plan entry for {name} in {agent}"))
 }
 

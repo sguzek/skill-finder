@@ -1,6 +1,4 @@
-use skill_finder::indexing::config::{
-    Config, LOCAL_DIMENSIONS, LOCAL_MODEL, LOCAL_QUERY_PREFIX, Overrides,
-};
+use skill_finder::indexing::config::{Config, Overrides};
 use skill_finder::indexing::discovery::discover;
 use std::fs;
 use std::path::PathBuf;
@@ -113,91 +111,9 @@ fn a_skills_root_override_must_name_an_existing_folder() {
 
 #[test]
 fn a_configured_value_of_the_wrong_type_reports_the_invalid_setting() {
-    let err = load_error("[embedding]\nbatch_size='many'\n");
-    assert!(
-        err.starts_with("The configuration contains an invalid setting or value."),
-        "{err}"
-    );
-}
-
-#[test]
-fn an_ollama_provider_needs_a_non_blank_endpoint() {
-    let err = load_error("[embedding]\nprovider='ollama'\nollama_url=' '\nollama_model='m'\n");
-    assert!(
-        err.contains("embedding.ollama_url must not be empty"),
-        "{err}"
-    );
-}
-
-#[test]
-fn an_ollama_provider_needs_a_model_name() {
-    let err = load_error("[embedding]\nprovider='ollama'\nollama_url='http://127.0.0.1:1'\n");
-    assert!(err.contains("embedding.ollama_model is required"), "{err}");
-}
-
-#[test]
-fn an_ollama_provider_with_endpoint_and_model_is_accepted() {
-    let (_dir, bin) = installed(
-        "[embedding]\nprovider='ollama'\nollama_url='http://127.0.0.1:1'\nollama_model='m'\n",
-    );
-    assert!(Config::load(&bin, None, &Overrides::default()).is_ok());
-}
-
-#[test]
-fn a_cli_provider_needs_a_program() {
-    let err = load_error("[embedding]\nprovider='cli'\n");
-    assert!(err.contains("embedding.cli_program is required"), "{err}");
-}
-
-#[test]
-fn a_cli_provider_with_a_program_is_accepted() {
-    let (_dir, bin) = installed("[embedding]\nprovider='cli'\ncli_program='adapter'\n");
-    assert!(Config::load(&bin, None, &Overrides::default()).is_ok());
-}
-
-#[test]
-fn an_api_provider_needs_an_endpoint() {
-    let err = load_error("[embedding]\nprovider='api'\napi_key_env='KEY_NAME'\n");
-    assert!(err.contains("embedding.api_url is required"), "{err}");
-}
-
-#[test]
-fn an_api_provider_needs_a_credential_name() {
-    let err = load_error("[embedding]\nprovider='api'\napi_url='http://127.0.0.1:1'\n");
-    assert!(err.contains("embedding.api_key_env is required"), "{err}");
-}
-
-#[test]
-fn an_api_provider_with_endpoint_and_credential_name_is_accepted() {
-    let (_dir, bin) = installed(
-        "[embedding]\nprovider='api'\napi_url='http://127.0.0.1:1'\napi_key_env='KEY_NAME'\n",
-    );
-    assert!(Config::load(&bin, None, &Overrides::default()).is_ok());
-}
-
-#[test]
-fn an_unknown_provider_is_rejected_with_the_allowed_values() {
-    let err = load_error("[embedding]\nprovider='nope'\n");
-    assert!(
-        err.contains("embedding.provider has unsupported value"),
-        "{err}"
-    );
-    assert!(
-        err.contains("Set it to local, ollama, api, or cli."),
-        "{err}"
-    );
-}
-
-#[test]
-fn the_default_local_encoder_fills_model_dimension_and_query_prefix() {
-    let (_dir, bin) = installed("");
-    let config = Config::load(&bin, None, &Overrides::default()).unwrap();
-    assert_eq!(config.embedding.model, LOCAL_MODEL);
-    assert_eq!(config.embedding.options.dimensions, Some(LOCAL_DIMENSIONS));
-    assert_eq!(
-        config.embedding.options.query_prefix.as_deref(),
-        Some(LOCAL_QUERY_PREFIX)
-    );
+    // A discovery setting with the wrong TOML type names the affected key.
+    let error = load_error("[skills]\ndiscovery_depth='many'\n");
+    assert!(error.contains("skills.discovery_depth"), "{error}");
 }
 
 #[test]
@@ -265,22 +181,6 @@ fn a_default_root_is_reported_as_inferred() {
     let (_dir, bin) = installed("");
     let config = Config::load(&bin, None, &Overrides::default()).unwrap();
     assert!(config.inferred_root);
-}
-
-#[test]
-fn the_local_identity_records_the_query_prefix() {
-    let (_dir, bin) = installed("");
-    let config = Config::load(&bin, None, &Overrides::default()).unwrap();
-    assert_eq!(config.identity()["query_prefix"], LOCAL_QUERY_PREFIX);
-}
-
-#[test]
-fn the_identity_records_document_parameters() {
-    let (_dir, bin) = installed(
-        "[embedding]\nprovider='cli'\ncli_program='adapter'\ndocument_parameters={task='document'}\n",
-    );
-    let config = Config::load(&bin, None, &Overrides::default()).unwrap();
-    assert_eq!(config.identity()["document_parameters"]["task"], "document");
 }
 
 #[test]

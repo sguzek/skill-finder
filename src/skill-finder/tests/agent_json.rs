@@ -13,7 +13,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Self {
+    fn new(with_model: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("bin");
         fs::create_dir(&bin).unwrap();
@@ -24,18 +24,29 @@ impl Fixture {
         });
         fs::copy(env!("CARGO_BIN_EXE_skill-finder"), &binary).unwrap();
         let index = dir.path().join("catalogue.sqlite");
+        if with_model {
+            agent_support::install_cached_model(dir.path());
+        }
         agent_support::write(
             &index,
             &[
-                Row::global("review", vec![1.0, 0.0]),
-                Row::agent("review", "claude", vec![0.0, 1.0]),
-                Row::agent("only-codex", "codex", vec![1.0, 0.0]),
+                Row::global("review", agent_support::granite_vector(&[1.0, 0.0])),
+                Row::agent(
+                    "review",
+                    "claude",
+                    agent_support::granite_vector(&[0.0, 1.0]),
+                ),
+                Row::agent(
+                    "only-codex",
+                    "codex",
+                    agent_support::granite_vector(&[1.0, 0.0]),
+                ),
             ],
         );
         fs::write(
             bin.join("skill-finder.toml"),
             format!(
-                "[skills]\nroot='{}'\n[index]\npath='{}'\n[embedding]\nprovider='external'\nmodel='unused'\n",
+                "[skills]\nroot='{}'\n[index]\npath='{}'\n",
                 dir.path().display().to_string().replace('\\', "/"),
                 index.display().to_string().replace('\\', "/")
             ),
@@ -67,7 +78,7 @@ impl Fixture {
 
 fn request(extra: Value) -> Value {
     let mut base = json!({
-        "query":"work","top_n":10,"embedding":[1.0,0.0],"embedding_parameters":agent_support::identity(2)
+        "query":"work","top_n":10
     });
     base.as_object_mut()
         .unwrap()
@@ -85,21 +96,24 @@ fn files(response: &Value) -> Vec<String> {
 }
 
 #[test]
+#[ignore = "requires an explicit existing Granite cache"]
 fn a_json_request_without_agent_returns_only_global_records() {
-    let found = files(&Fixture::new().search(request(json!({}))));
+    let found = files(&Fixture::new(true).search(request(json!({}))));
     assert_eq!(found, ["D:/skills/global/review/SKILL.md"]);
 }
 
 #[test]
+#[ignore = "requires an explicit existing Granite cache"]
 fn a_json_request_agent_selects_that_agents_records_and_marks_them() {
-    let response = Fixture::new().search(request(json!({"agent":"claude"})));
+    let response = Fixture::new(true).search(request(json!({"agent":"claude"})));
     assert_eq!(files(&response), ["D:/skills/.claude/review/SKILL.md"]);
     assert_eq!(response["results"][0]["agent"], "claude");
 }
 
 #[test]
+#[ignore = "requires an explicit existing Granite cache"]
 fn each_batch_entry_uses_its_own_agent() {
-    let response = Fixture::new().search(json!([
+    let response = Fixture::new(true).search(json!([
         request(json!({"agent":"codex"})),
         request(json!({}))
     ]));
@@ -111,7 +125,7 @@ fn each_batch_entry_uses_its_own_agent() {
 
 #[test]
 fn a_malformed_agent_name_returns_the_unknown_agent_error() {
-    let response = Fixture::new().search(request(json!({"agent":"Bad Name"})));
+    let response = Fixture::new(false).search(request(json!({"agent":"Bad Name"})));
     let error = response["error"].as_str().unwrap();
     assert!(
         error.contains("The agent \"Bad Name\" is not supported"),

@@ -249,7 +249,8 @@ fn the_json_report_is_one_line_with_every_field_of_the_schema() {
     }
     for field in [
         "action",
-        "full_rebuild_needed",
+        "index_missing",
+        "rebuild_first",
         "reason",
         "add",
         "update",
@@ -258,6 +259,7 @@ fn the_json_report_is_one_line_with_every_field_of_the_schema() {
     ] {
         assert!(value["index"].get(field).is_some(), "index lacks {field}");
     }
+    assert!(value["index"]["index_missing"].is_boolean());
     for field in [
         "move_global",
         "move_scope",

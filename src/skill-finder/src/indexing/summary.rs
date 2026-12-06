@@ -1,16 +1,13 @@
 //! Current-run embedding measurements; never persisted in the published index.
-use crate::indexing::{config::EmbeddingConfig, embed::RetryStats};
 use std::time::Duration;
 
 /// Measurements for changed skills and reused records in one rebuild.
 #[derive(Debug, Default)]
 pub struct RebuildStats {
-    /// Distinct skill inputs sent for embedding, excluding retries.
+    /// Distinct skill inputs sent for embedding.
     pub attempted: usize,
     /// Unchanged records whose stored vectors were reused.
     pub reused: usize,
-    /// Skills without valid vectors after the final attempt.
-    pub failed: usize,
     /// Observed vector length, including reused records.
     pub vector_length: Option<usize>,
     elapsed: Duration,
@@ -31,26 +28,18 @@ impl RebuildStats {
         self.maximum_ms = Some(self.maximum_ms.map_or(per_skill, |old| old.max(per_skill)));
     }
 
-    /// Render one diagnostic summary without credentials or endpoint URLs.
-    pub fn render(&self, settings: &EmbeddingConfig, retries: RetryStats) -> String {
+    /// Render the encoder and timings for this run.
+    pub fn render(&self) -> String {
         let dimension = self
             .vector_length
             .map_or_else(|| "n/a".into(), |value| value.to_string());
-        let mut output = format!(
-            "Summary:\n  Mode: {} / {}\n  Vector length: {dimension}\n  Attempted skills: {}\n  Reused skills: {}\n  Indexing time per skill (batch-amortized, ms): {}\n",
-            settings.provider,
-            settings.model_name(),
+        format!(
+            "Summary:\n  Model: {}\n  Vector length: {dimension}\n  Attempted skills: {}\n  Reused skills: {}\n  Indexing time per skill (batch-amortized, ms): {}\n",
+            crate::granite::MODEL,
             self.attempted,
             self.reused,
             self.timing()
-        );
-        if settings.provider == "api" {
-            output.push_str(&format!(
-                "  API failed skills: {}\n  API retried skills: {}\n  API retry requests: {}\n",
-                self.failed, retries.retried_skills, retries.retry_requests
-            ));
-        }
-        output
+        )
     }
 
     fn timing(&self) -> String {

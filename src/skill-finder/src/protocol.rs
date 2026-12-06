@@ -13,10 +13,6 @@ pub struct Request {
     pub top_n: usize,
     /// Whether the caller requested diagnostic output.
     pub debug: bool,
-    /// Whether this call requests prepared input for a host embedding function.
-    pub prepare: bool,
-    /// Optional query vector and the embedding space asserted by the caller.
-    pub external_embedding: Option<ExternalEmbedding>,
     /// Agent selected by the request's own `agent` field, if any.
     pub agent: Option<String>,
 }
@@ -28,15 +24,6 @@ pub struct RequestBatch {
     pub requests: Vec<Request>,
     /// Whether the caller supplied batch syntax, including a one-entry array.
     pub batch: bool,
-}
-
-/// A numeric query embedding supplied by the session's embedding function.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ExternalEmbedding {
-    /// Vector produced from the exact prepared query input.
-    pub vector: Vec<f32>,
-    /// Identity returned by skill_prepare_query for this index.
-    pub parameters: Value,
 }
 
 /// Parses one JSON search request, applying `default` when `top_n` is omitted.
@@ -82,8 +69,7 @@ fn parse_object(
 ) -> Result<Request, String> {
     let query = required_query(fields)?;
     validate_query(query)?;
-    let prepare = validate_tool(fields.get("tool"))?;
-    let external_embedding = parse_embedding(fields, prepare)?;
+    validate_tool(fields.get("tool"))?;
     let top_n = parse_top_n(fields.get("top_n"), default)?;
     let debug = parse_json_debug(fields.get("debug"))?;
     let agent = parse_agent(fields.get("agent"))?;
@@ -92,8 +78,6 @@ fn parse_object(
         query: query.to_owned(),
         top_n,
         debug,
-        prepare,
-        external_embedding,
         agent,
     })
 }
@@ -154,6 +138,22 @@ fn command_arguments(args: &[String]) -> &[String] {
     }
 }
 
+/// Check formatting even when request validation fails before reaching the debug flag.
+pub(crate) fn command_debug_output(args: &[String]) -> bool {
+    let mut words = args.iter();
+    let mut debug_flags = 0;
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--top-n" => {
+                words.next();
+            }
+            "--debug" => debug_flags += 1,
+            _ => {}
+        }
+    }
+    debug_flags == 1
+}
+
 /// Builds one command-line request after checking its query text.
 fn command_request(
     query: String,
@@ -167,8 +167,6 @@ fn command_request(
         query,
         top_n,
         debug,
-        prepare: false,
-        external_embedding: None,
         agent: None,
     })
 }
@@ -185,31 +183,27 @@ fn check_command_query(query: &str, index: usize, batch: bool) -> Result<(), Str
 }
 
 fn parse_batch_entry(entry: &Value, position: usize, default: usize) -> Result<Request, String> {
-    let request = match entry {
-        Value::String(query) => Request {
+    let result = match entry {
+        Value::String(query) => validate_query(query).map(|()| Request {
             query: query.clone(),
             top_n: default,
             debug: false,
-            prepare: false,
-            external_embedding: None,
             agent: None,
-        },
-        Value::Object(fields) => {
-            if fields.get("tool").and_then(Value::as_str) == Some("skill_prepare_query") {
-                return Err(errors::batch_prepare(position));
-            }
-            parse_object(fields, default)
-                .map_err(|error| format!("Batch entry {position}: {error}"))?
-        }
+        }),
+        Value::Object(fields) => parse_object(fields, default),
         _ => return Err(errors::invalid_batch_entry(position)),
     };
-    validate_query(&request.query).map_err(|error| format!("Batch entry {position}: {error}"))?;
-    Ok(request)
+    result.map_err(|error| format!("Batch entry {position}: {error}"))
 }
 
 /// Serializes a one-field JSON error response without appending a newline.
 pub fn error_response(message: &str) -> String {
-    serde_json::json!({ "error": message }).to_string()
+    error_value(message).to_string()
+}
+
+/// The shared JSON shape for a search error.
+pub(crate) fn error_value(message: &str) -> Value {
+    serde_json::json!({ "error": message })
 }
 
 fn validate_query(query: &str) -> Result<(), String> {
@@ -221,15 +215,12 @@ fn validate_query(query: &str) -> Result<(), String> {
     }
 }
 
-fn validate_tool(tool: Option<&Value>) -> Result<bool, String> {
+fn validate_tool(tool: Option<&Value>) -> Result<(), String> {
     let Some(tool) = tool else {
-        return Ok(false);
+        return Ok(());
     };
     if tool.as_str() == Some("skill_search") {
-        return Ok(false);
-    }
-    if tool.as_str() == Some("skill_prepare_query") {
-        return Ok(true);
+        return Ok(());
     }
     let value = tool
         .as_str()
@@ -351,90 +342,9 @@ fn duplicate_debug_error() -> String {
     "The --debug flag was provided more than once. Use it only once to enable debug output, or omit it to disable debug output.".to_owned()
 }
 
-/// Reads the optional query vector and its identity; a vector is never accepted with `skill_prepare_query`.
-fn parse_embedding(
-    fields: &serde_json::Map<String, Value>,
-    prepare: bool,
-) -> Result<Option<ExternalEmbedding>, String> {
-    let Some(value) = fields.get("embedding") else {
-        return check_identity_without_vector(fields);
-    };
-    if prepare {
-        return Err("skill_prepare_query does not accept an embedding. Prepare the input first, then call skill_search with the resulting vector.".into());
-    }
-    let parameters = embedding_parameters(fields)?;
-    let vector = embedding_vector(value)?;
-    Ok(Some(ExternalEmbedding {
-        vector,
-        parameters: parameters.clone(),
-    }))
-}
-
-/// Rejects an identity given without a vector; giving neither means no embedding.
-fn check_identity_without_vector(
-    fields: &serde_json::Map<String, Value>,
-) -> Result<Option<ExternalEmbedding>, String> {
-    if fields.contains_key("embedding_parameters") {
-        return Err("Embedding identity was supplied without a vector. Supply embedding and embedding_parameters together for skill_search.".into());
-    }
-    Ok(None)
-}
-
-/// Returns the identity object that must accompany a supplied vector.
-fn embedding_parameters(fields: &serde_json::Map<String, Value>) -> Result<&Value, String> {
-    fields
-        .get("embedding_parameters")
-        .filter(|value| value.is_object())
-        .ok_or_else(|| "The embedding identity is missing or invalid. Supply embedding_parameters unchanged from skill_prepare_query.".to_owned())
-}
-
-/// Converts the supplied value into a nonzero vector of finite numbers.
-fn embedding_vector(value: &Value) -> Result<Vec<f32>, String> {
-    let values = embedding_values(value)?;
-    let vector = finite_vector(values)?;
-    check_nonzero(&vector)?;
-    Ok(vector)
-}
-
-/// Returns the entries of a nonempty JSON array.
-fn embedding_values(value: &Value) -> Result<&[Value], String> {
-    value
-        .as_array()
-        .filter(|values| !values.is_empty())
-        .map(Vec::as_slice)
-        .ok_or_else(|| "The embedding must be a nonempty numeric array. Use the vector returned by the session embedding function.".to_owned())
-}
-
-/// Converts each entry to `f32`, stopping at the first entry that is not a finite number.
-fn finite_vector(values: &[Value]) -> Result<Vec<f32>, String> {
-    values
-        .iter()
-        .map(|value| {
-            value
-                .as_f64()
-                .map(|value| value as f32)
-                .filter(|value| value.is_finite())
-                .ok_or_else(|| "The embedding contains an invalid number. Supply finite numeric values from the session embedding function.".to_owned())
-        })
-        .collect()
-}
-
-/// Rejects a vector whose values are all zero.
-fn check_nonzero(vector: &[f32]) -> Result<(), String> {
-    if vector.iter().all(|value| *value == 0.0) {
-        return Err("The embedding has zero magnitude. Obtain a nonzero vector from the configured embedding encoder.".into());
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod refactor_tests {
     use super::*;
-
-    const IDENTITY_MISSING: &str = "The embedding identity is missing or invalid. Supply embedding_parameters unchanged from skill_prepare_query.";
-    const VALUES_NOT_ARRAY: &str = "The embedding must be a nonempty numeric array. Use the vector returned by the session embedding function.";
-    const INVALID_NUMBER: &str = "The embedding contains an invalid number. Supply finite numeric values from the session embedding function.";
-    const ZERO_MAGNITUDE: &str = "The embedding has zero magnitude. Obtain a nonzero vector from the configured embedding encoder.";
 
     fn words(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
@@ -442,12 +352,6 @@ mod refactor_tests {
 
     fn json_error(input: &str) -> String {
         parse_json(input, 10).unwrap_err()
-    }
-
-    fn with_embedding(embedding: &str) -> String {
-        format!(
-            r#"{{"query":"code","embedding":{embedding},"embedding_parameters":{{"model":"m"}}}}"#
-        )
     }
 
     #[test]
@@ -553,80 +457,25 @@ mod refactor_tests {
     }
 
     #[test]
-    fn embedding_parameters_without_vector_are_rejected() {
-        assert_eq!(
-            json_error(r#"{"query":"code","embedding_parameters":{"model":"m"}}"#),
-            "Embedding identity was supplied without a vector. Supply embedding and embedding_parameters together for skill_search."
-        );
-    }
-
-    #[test]
-    fn request_without_embedding_fields_has_no_external_embedding() {
-        let request = parse_json(r#"{"query":"code"}"#, 10).unwrap();
-        assert_eq!(request.external_embedding, None);
-    }
-
-    #[test]
-    fn prepare_request_rejects_an_embedding_without_identity() {
-        assert_eq!(
-            json_error(r#"{"query":"code","tool":"skill_prepare_query","embedding":[1.0]}"#),
-            "skill_prepare_query does not accept an embedding. Prepare the input first, then call skill_search with the resulting vector."
-        );
-    }
-
-    #[test]
-    fn prepare_request_rejects_an_embedding_even_with_valid_identity() {
-        assert_eq!(
-            json_error(
-                r#"{"query":"code","tool":"skill_prepare_query","embedding":[1.0],"embedding_parameters":{"model":"m"}}"#
-            ),
-            "skill_prepare_query does not accept an embedding. Prepare the input first, then call skill_search with the resulting vector."
-        );
-    }
-
-    #[test]
-    fn missing_identity_is_reported_before_invalid_vector_values() {
-        assert_eq!(
-            json_error(r#"{"query":"code","embedding":[]}"#),
-            IDENTITY_MISSING
-        );
-    }
-
-    #[test]
-    fn identity_that_is_not_an_object_is_rejected() {
-        assert_eq!(
-            json_error(r#"{"query":"code","embedding":[1.0],"embedding_parameters":"model"}"#),
-            IDENTITY_MISSING
-        );
-    }
-
-    #[test]
-    fn embedding_values_must_be_a_nonempty_array() {
-        for embedding in ["[]", "{}", "1.0", "\"x\""] {
-            assert_eq!(json_error(&with_embedding(embedding)), VALUES_NOT_ARRAY);
-        }
-    }
-
-    #[test]
-    fn non_numeric_or_non_finite_embedding_values_are_invalid_numbers() {
-        for embedding in ["[1.0,\"x\"]", "[1.0,null]", "[1e300]"] {
-            assert_eq!(json_error(&with_embedding(embedding)), INVALID_NUMBER);
-        }
-    }
-
-    #[test]
-    fn invalid_number_is_reported_before_the_zero_magnitude_check() {
-        assert_eq!(json_error(&with_embedding("[0.0,\"x\"]")), INVALID_NUMBER);
-    }
-
-    #[test]
-    fn all_zero_embedding_is_rejected_as_zero_magnitude() {
-        assert_eq!(json_error(&with_embedding("[0.0,-0.0]")), ZERO_MAGNITUDE);
-    }
-
-    #[test]
     fn json_request_without_query_reports_missing_query() {
         assert_eq!(json_error(r#"{"top_n":3}"#), errors::MISSING_QUERY);
+    }
+
+    #[test]
+    fn search_is_the_only_supported_tool() {
+        let message = "The tool \"skill_prepare_query\" is not supported. This finder supports \"skill_search\". Use that value, or leave the \"tool\" field out.";
+        assert_eq!(
+            json_error(r#"{"query":"code","tool":"skill_prepare_query"}"#),
+            message
+        );
+        assert_eq!(
+            parse_json_batch(
+                r#"["test",{"query":"code","tool":"skill_prepare_query"}]"#,
+                5
+            )
+            .unwrap_err(),
+            format!("Batch entry 2: {message}")
+        );
     }
 
     #[test]
@@ -693,78 +542,5 @@ mod refactor_tests {
         assert_eq!(state.queries, vec!["code".to_owned()]);
         assert_eq!(state.top_n, Some(3));
         assert!(state.debug);
-    }
-
-    #[test]
-    fn helper_identity_without_vector_is_none_when_no_identity_is_given() {
-        let fields = serde_json::Map::new();
-        assert_eq!(check_identity_without_vector(&fields), Ok(None));
-    }
-
-    #[test]
-    fn helper_embedding_parameters_requires_an_object() {
-        let fields = serde_json::from_str::<serde_json::Map<String, Value>>(
-            r#"{"embedding_parameters":{"model":"m"}}"#,
-        )
-        .unwrap();
-        assert!(embedding_parameters(&fields).is_ok());
-        let invalid =
-            serde_json::from_str::<serde_json::Map<String, Value>>(r#"{"embedding_parameters":1}"#)
-                .unwrap();
-        assert_eq!(
-            embedding_parameters(&invalid).unwrap_err(),
-            IDENTITY_MISSING
-        );
-    }
-
-    #[test]
-    fn helper_embedding_values_requires_a_nonempty_array() {
-        assert_eq!(
-            embedding_values(&serde_json::json!([1.0])).unwrap().len(),
-            1
-        );
-        assert_eq!(
-            embedding_values(&serde_json::json!([])).unwrap_err(),
-            VALUES_NOT_ARRAY
-        );
-    }
-
-    #[test]
-    fn helper_finite_vector_converts_numbers_and_rejects_invalid_ones() {
-        assert_eq!(finite_vector(&[serde_json::json!(1.5)]), Ok(vec![1.5_f32]));
-        assert_eq!(
-            finite_vector(&[serde_json::json!("x")]).unwrap_err(),
-            INVALID_NUMBER
-        );
-    }
-
-    #[test]
-    fn helper_check_nonzero_rejects_only_all_zero_vectors() {
-        assert_eq!(check_nonzero(&[0.0, -0.0]).unwrap_err(), ZERO_MAGNITUDE);
-        assert_eq!(check_nonzero(&[0.0, 1.0]), Ok(()));
-    }
-
-    #[test]
-    fn helper_embedding_vector_applies_the_value_checks_in_order() {
-        assert_eq!(
-            embedding_vector(&serde_json::json!([1.0, 2.0])),
-            Ok(vec![1.0_f32, 2.0])
-        );
-    }
-
-    #[test]
-    fn valid_embedding_keeps_its_values_and_identity() {
-        let request = parse_json(
-            r#"{"query":"code","embedding":[1.0,2.5],"embedding_parameters":{"model":"m"}}"#,
-            10,
-        )
-        .unwrap();
-        assert_eq!(
-            request.external_embedding,
-            Some(ExternalEmbedding {
-                vector: vec![1.0, 2.5],
-                parameters: serde_json::json!({"model":"m"}),
-            })
-        );
     }
 }

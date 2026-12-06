@@ -14,10 +14,11 @@ struct OptionSpec {
 }
 
 const ALL: &[&str] = &["build", "rebuild", "search", "list", "stats", "migrate"];
-const BUILD: &[&str] = &["build", "rebuild"];
+const INDEXING: &[&str] = &["build", "rebuild"];
+const BUILD: &[&str] = &["build"];
 const AGENT_COMMANDS: &[&str] = &["search", "list", "stats", "migrate"];
 
-const OPTIONS: [OptionSpec; 20] = [
+const OPTIONS: [OptionSpec; 22] = [
     OptionSpec {
         name: "--config",
         usage: "--config PATH",
@@ -36,21 +37,21 @@ const OPTIONS: [OptionSpec; 20] = [
         name: "--skills-root",
         usage: "--skills-root PATH",
         value: true,
-        commands: &["build", "rebuild", "migrate"],
-        text: "(build, rebuild, migrate) Build and rebuild: select the source folder to scan; this does not move the selected index. Without it, use the configured root or SKILL_ROOT. Migrate: select the destination skills root; it is required when no root is configured.",
+        commands: &["build", "migrate"],
+        text: "(build, migrate) Build: select the source folder to scan; this does not move the selected index. Without it, use the configured root or SKILL_ROOT. Migrate: select the destination skills root; it is required when no root is configured.",
     },
     OptionSpec {
         name: "--summary",
         usage: "--summary",
         value: false,
-        commands: BUILD,
+        commands: INDEXING,
         text: "(build, rebuild) Print a summary of processed and reused skills and elapsed processing times. Default off.",
     },
     OptionSpec {
         name: "--description",
         usage: "--description TEXT",
         value: true,
-        commands: BUILD,
+        commands: INDEXING,
         text: "(build, rebuild) Set the index description shown by stats and search --debug. Omit to keep an existing description; --description= clears it. A new index defaults to a description of its source folder.",
     },
     OptionSpec {
@@ -58,14 +59,14 @@ const OPTIONS: [OptionSpec; 20] = [
         usage: "--discovery-depth N",
         value: true,
         commands: BUILD,
-        text: "(build, rebuild) Scan up to N folder levels; default 1. Use 0 for unlimited depth.",
+        text: "(build) Scan up to N folder levels (default 1). 0 means unlimited depth.",
     },
     OptionSpec {
         name: "--exclude-path",
         usage: "--exclude-path GLOB",
         value: true,
         commands: BUILD,
-        text: "(build, rebuild) Exclude matching root-relative folders and their descendants. Repeat to add exclusions.",
+        text: "(build) Exclude matching root-relative folders and their descendants. Repeat to add exclusions.",
     },
     OptionSpec {
         name: "--top-n",
@@ -107,14 +108,21 @@ const OPTIONS: [OptionSpec; 20] = [
         usage: "--exclude",
         value: false,
         commands: &["migrate"],
-        text: "(migrate) With --regex, select the skills whose names do not match. This is unrelated to the --exclude-path option of build and rebuild.",
+        text: "(migrate) With --regex, select the skills whose names do not match.",
     },
     OptionSpec {
         name: "--agent",
         usage: "--agent NAME",
         value: true,
         commands: AGENT_COMMANDS,
-        text: "(search, list, stats, migrate) Search, list and stats: use the global skills plus the skills of one agent, such as claude; a skill of that agent hides a global skill of the same name. Without it, only global skills are used. Migrate: required; give one or more names separated by commas without spaces, such as claude,codex. Repeating a name is an error.",
+        text: "(search, list, stats, migrate) Search, list and stats: use global skills plus the skills of one agent, such as claude. The agent's skill hides a global skill of the same name. Migrate: give names separated by commas, such as claude,codex, or use --skill-source. Repeating a name is an error.",
+    },
+    OptionSpec {
+        name: "--skill-source",
+        usage: "--skill-source PATH",
+        value: true,
+        commands: &["migrate"],
+        text: "(migrate) Select a directory that directly contains skill folders. Repeat to select more directories. Use this instead of --agent. A leading ~/ or literal $HOME/ expands to the home directory.",
     },
     OptionSpec {
         name: "--dry-run",
@@ -142,7 +150,14 @@ const OPTIONS: [OptionSpec; 20] = [
         usage: "--no-confirm",
         value: false,
         commands: &["migrate"],
-        text: "(migrate) Skip the final confirmation question. The checklist is not skipped.",
+        text: "(migrate) Skip the final confirmation. The checklist and rebuild question still apply.",
+    },
+    OptionSpec {
+        name: "--force-rebuild",
+        usage: "--force-rebuild",
+        value: false,
+        commands: &["migrate"],
+        text: "(migrate) Rebuild an incompatible index before moving skills. Skip the rebuild question.",
     },
     OptionSpec {
         name: "--debug",
@@ -174,14 +189,6 @@ pub fn option_takes_value(option: &str) -> bool {
     OPTIONS.iter().any(|spec| spec.name == option && spec.value)
 }
 
-/// Identify removed selector spellings, including one that could otherwise expand as a prefix.
-pub fn retired_option(option: &str) -> bool {
-    matches!(
-        option,
-        "--skill-root" | "--skill-index" | "--index" | "--output" | "--out"
-    )
-}
-
 /// Detect a help flag without treating recognized option values as flags.
 pub fn requested(args: &[String]) -> bool {
     let names = value_options(topic(args));
@@ -209,11 +216,6 @@ fn value_options(command: Option<&str>) -> Vec<&'static str> {
 
 /// Resolve an exact command or unique prefix, retaining literal unknown words for search.
 pub fn resolve_command(word: &str) -> Result<Option<&'static str>, String> {
-    if word.starts_with("list-") {
-        return Err(format!(
-            "The `{word}` command is not supported. Run `skill-finder --help` for available commands."
-        ));
-    }
     if word.is_empty() {
         return Ok(None);
     }
@@ -266,12 +268,27 @@ pub fn render(command: Option<&str>) -> String {
     });
     output.push_str(&options_section(command));
     output.push_str(COMMON_HELP);
+    if matches!(command, None | Some("migrate")) {
+        output.push_str(&agent_paths_section());
+    }
     output.push_str(match command {
         None => EXAMPLES,
         Some("migrate") => MIGRATE_EXAMPLES,
         Some(_) => "",
     });
     format_help(&output)
+}
+
+fn agent_paths_section() -> String {
+    let mut section = String::from("Built-in agents and default user skill folders:\n");
+    for (agent, home, _) in crate::migrate::registry::SEED {
+        section.push_str(&format!("  {agent:<12}  ~/{home}/skills\n"));
+    }
+    section.push_str(
+        "\nCodex also reads ~/.agents/skills. Use --agent agents for the shared folder. \
+         Configuration and environment redirects can select other folders.\n\n",
+    );
+    section
 }
 
 fn options_section(command: Option<&str>) -> String {
@@ -343,7 +360,7 @@ fn consumes_value(argument: &str, names: &[&'static str]) -> bool {
 }
 
 fn resolve_option(argument: &str, names: &[&'static str]) -> Option<&'static str> {
-    if !argument.starts_with("--") || retired_option(argument) {
+    if !argument.starts_with("--") {
         return None;
     }
     let mut matches = names
@@ -377,25 +394,25 @@ Options require an explicit command.
 "#;
 
 const COMMAND_HELP: &str = r#"Commands:
-  build    Create or update an index, processing changed skills.
-  rebuild  Recreate the complete index. A failed rebuild keeps the previous index available.
+  build    Discover skills and create or update the index.
+  rebuild  Refresh skills recorded in the selected index.
   search   Find relevant skills in an existing index.
   list     List indexed skill names, with optional filters and details.
   stats    Show the index description, skill count, build time and diagnostics.
-  migrate  Move the skills of agents into the skills root, then index them.
+  migrate  Move skills from selected folders, then index them.
 
 "#;
 const BUILD_HELP: &str = "Usage: skill-finder build [options]\n\nCreate or update the selected index. Process new and changed skills and remove deleted or excluded skills.\n\n";
-const REBUILD_HELP: &str = "Usage: skill-finder rebuild [options]\n\nRecreate the complete index. If rebuilding fails, the previous index remains available.\n\n";
+const REBUILD_HELP: &str = "Usage: skill-finder rebuild [options]\n\nRead the source files for skills already in the selected index. Remove missing or invalid skills with a warning. Reuse saved vectors when their descriptions are effectively unchanged and the current encoder can use them. Run skill-finder build to create an index or add new skills. A failed rebuild keeps the previous index available.\n\n";
 const SEARCH_HELP: &str = "Usage: skill-finder search <query> [<query> ...] [options]\n\nFind relevant skills in the selected index. Quote multiword queries; separate arguments are searched independently. Search defaults to root-level skills; --all includes nested skills. Redirected JSON supplies the search requests; command-line location and scope options still apply.\n\n";
 const LIST_HELP: &str = "Usage: skill-finder list [PATTERN] [options]\n\nList all indexed names by default. --root-only excludes nested skills. Without --verbose, output contains names only. --verbose adds tab-separated skill, description, type (root/nested) and file columns.\n\nQuote a wildcard such as '[AB]*' to match whole names, or use --regex '^[AB]' for a regular expression. Both ignore case. Regex supports lookahead, lookbehind and backreferences. For example, --regex '^(?!al).*' excludes names starting with al. Use one wildcard or one regex. No matches produces empty output, or just the verbose header. If a matching-limit error occurs, simplify the expression.\n\n";
-const MIGRATE_HELP: &str = "Usage: skill-finder migrate --agent NAME[,NAME...] [options]
+const MIGRATE_HELP: &str = "Usage: skill-finder migrate SOURCE_OPTIONS [options]
 
-Move the skills of one or more agents from their own skill folders into the skills root. A skill held by one agent, or by several agents with identical content, is stored once in the root. Differing copies are stored in a folder for each agent. Then install the skill-finder skill in each agent folder and update the index.
+Select sources with --agent NAME[,NAME...] or repeat --skill-source PATH. Move unique skills and identical copies into the global root. Differing agent copies go to agent scopes. Differing copies selected from explicit folders stay in place. Install the skill-finder bootstrap in each changed source and update the index.
 
 Without --regex or --dry-run, migrate shows a checklist and needs a terminal: arrow keys move, Space ticks, a ticks all, Enter confirms, Escape or q cancels. Without --no-confirm it then asks before it changes anything. Redirected input is never read. A skills root must be set with --skills-root, skills.root, SKILL_ROOT or an existing index. Use --dry-run first to preview every step.
 
-Links are not migrated, on purpose. A symbolic link, junction or file link in an agent folder is left in place and listed as not moved, because another tool owns its target and moving it would break that tool. Plugin-managed skills are skipped for the same reason. Tools that call skill-finder should expect such skills to stay in the agent folder, and should not report them as failures.
+Links and plugin-managed skills stay in their source folders. The report lists them as skipped and names their owner when known.
 
 ";
 const STATS_HELP: &str = "Usage: skill-finder stats [options]\n\nShow the selected index's human description, skill count, build time, age, warnings and diagnostic location.\n\n";
@@ -419,6 +436,7 @@ For a read-only skills library, choose a writable --index-path.
 
 const MIGRATE_EXAMPLES: &str = r#"PowerShell examples:
   skill-finder migrate --agent claude,codex --dry-run
+  skill-finder migrate --skill-source "~/skills" --dry-run
   skill-finder migrate --agent claude --skills-root "./skills"
   skill-finder migrate --agent codex --regex "^(rust|python)-" `
     --no-confirm

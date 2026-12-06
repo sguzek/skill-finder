@@ -102,7 +102,7 @@ fn candidate(agent: &str, name: &str, path: &Path, status: Status) -> Candidate 
 }
 
 fn examine(agent: &str, name: &str, path: &Path, context: &Context) -> Option<Candidate> {
-    if name == "skill-finder" {
+    if name.eq_ignore_ascii_case("skill-finder") {
         return Some(candidate(agent, name, path, Status::Bootstrap));
     }
     if paths::is_link(path) {

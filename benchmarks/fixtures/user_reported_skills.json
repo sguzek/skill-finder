@@ -1,0 +1,35 @@
+{
+  "note": "Skills copied verbatim from a skill-finder search for 'evaluate my chatbot' run on a fresh-install test machine (library at C:/skills, not the user's real library). They are not in the local index, so they are added to the frozen corpus to reproduce the reported failure.",
+  "records": [
+    {
+      "name": "chatbot-analytics",
+      "file": "C:/skills/chatbot-analytics/SKILL.md",
+      "embedding_text": "Implement AI chatbot analytics and conversation monitoring. Use when adding conversation metrics, tracking AI usage, measuring user engagement with chat, or building conversation dashboards. Activates for AI analytics, token tracking, conversation categorization, and chat performance.",
+      "source": "test-machine-report"
+    },
+    {
+      "name": "agentic-eval",
+      "file": "C:/skills/agentic-eval/SKILL.md",
+      "embedding_text": "Patterns and techniques for evaluating and improving AI agent outputs. Use this skill when: - Implementing self-critique and reflection loops - Building evaluator-optimizer pipelines for quality-critical generation - Creating test-driven code refinement workflows - Designing rubric-based or LLM-as-judge evaluation systems - Adding iterative improvement to agent outputs (code, reports, analysis) - Measuring and improving agent response quality",
+      "source": "test-machine-report"
+    },
+    {
+      "name": "data-analyst",
+      "file": "C:/skills/data-analyst/SKILL.md",
+      "embedding_text": "Analyze a dataset or table, surface the insights that matter, and recommend how to show them.",
+      "source": "test-machine-report"
+    },
+    {
+      "name": "financial-operations-expert",
+      "file": "C:/skills/financial-operations-expert/SKILL.md",
+      "embedding_text": "Use this skill when users need help with business finances, tax planning, bookkeeping, profit/loss analysis, cash flow management, or multi-business financial tracking. Activates for \"am I profitable,\" tax questions, accounting setup, or financial health checks.",
+      "source": "test-machine-report"
+    },
+    {
+      "name": "organic-growth-advisor",
+      "file": "C:/skills/organic-growth-advisor/SKILL.md",
+      "embedding_text": "Identify which organic growth path to pursue — new segments, geographies, channels, or products. Use when diagnosing where a growth constraint lives and which McKinsey growth level to act on next.",
+      "source": "test-machine-report"
+    }
+  ]
+}

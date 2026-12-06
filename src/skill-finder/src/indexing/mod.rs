@@ -5,7 +5,6 @@ pub mod discovery;
 pub mod embed;
 pub mod index;
 pub mod logging;
-pub mod managed_model;
 pub mod preprocess;
 pub mod publication;
 pub mod summary;

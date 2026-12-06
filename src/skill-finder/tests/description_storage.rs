@@ -2,7 +2,8 @@ use rusqlite::Connection;
 use skill_finder::indexing::{
     config::{Config, Overrides},
     embed::Embedder,
-    index::{read_snapshot, rebuild},
+    index::{build, read_snapshot, reembed_existing},
+    summary::RebuildStats,
 };
 use std::fs;
 
@@ -18,7 +19,7 @@ impl Embedder for Encoder {
         if self.fail {
             return Err("Injected encoder failure".into());
         }
-        Ok(vec![1.0; skill_finder::indexing::config::LOCAL_DIMENSIONS])
+        Ok(vec![1.0; 384])
     }
 }
 
@@ -55,10 +56,10 @@ fn snapshot_description(config: &Config) -> Option<String> {
 
 #[test]
 fn new_index_gets_default_and_incremental_build_reuses_vectors() {
-    // Default metadata names the selected source root and does not enter provider input.
+    // Default metadata names the selected source root and does not enter encoder input.
     let (_temp, config) = fixture(None);
     let mut encoder = Encoder::default();
-    let built = rebuild(&config, false, &mut encoder).unwrap();
+    let built = build(&config, &mut encoder).unwrap();
     let expected = format!(
         "Global repository of all skills installed at {}",
         config.skills.root.display()
@@ -73,16 +74,9 @@ fn new_index_gets_default_and_incremental_build_reuses_vectors() {
     );
     assert_eq!(encoder.inputs, ["review rust code"]);
 
-    let changed = Config::load(
-        &config.installation_root.join("bin/skill-finder.exe"),
-        config.skills.root.to_str(),
-        &Overrides {
-            description: Some("Team library".into()),
-            ..Overrides::default()
-        },
-    )
-    .unwrap();
-    let result = rebuild(&changed, false, &mut encoder).unwrap();
+    let mut changed = config.clone();
+    changed.description = Some("Team library".into());
+    let result = build(&changed, &mut encoder).unwrap();
     assert_eq!(result.embedded, 0);
     assert_eq!(
         snapshot_description(&changed).as_deref(),
@@ -96,33 +90,22 @@ fn omitted_description_preserves_custom_value_across_rebuild() {
     // Existing descriptions survive an omitted override in both incremental and full builds.
     let (_temp, config) = fixture(Some("Catalog for review"));
     let mut encoder = Encoder::default();
-    rebuild(&config, false, &mut encoder).unwrap();
-    let no_override = Config::load(
-        &config.installation_root.join("bin/skill-finder.exe"),
-        config.skills.root.to_str(),
-        &Overrides::default(),
-    )
-    .unwrap();
-    rebuild(&no_override, false, &mut encoder).unwrap();
+    build(&config, &mut encoder).unwrap();
+    let mut no_override = config.clone();
+    no_override.description = None;
+    build(&no_override, &mut encoder).unwrap();
     assert_eq!(
         snapshot_description(&no_override).as_deref(),
         Some("Catalog for review")
     );
-    rebuild(&no_override, true, &mut encoder).unwrap();
+    reembed_existing(&no_override, &mut encoder, &mut RebuildStats::default()).unwrap();
     assert_eq!(
         snapshot_description(&no_override).as_deref(),
         Some("Catalog for review")
     );
-    let replaced = Config::load(
-        &config.installation_root.join("bin/skill-finder.exe"),
-        config.skills.root.to_str(),
-        &Overrides {
-            description: Some("Replacement repository".into()),
-            ..Overrides::default()
-        },
-    )
-    .unwrap();
-    rebuild(&replaced, true, &mut encoder).unwrap();
+    let mut replaced = config.clone();
+    replaced.description = Some("Replacement repository".into());
+    reembed_existing(&replaced, &mut encoder, &mut RebuildStats::default()).unwrap();
     assert_eq!(
         snapshot_description(&replaced).as_deref(),
         Some("Replacement repository")
@@ -134,17 +117,10 @@ fn explicit_empty_description_clears_optional_metadata() {
     // An explicit empty string is stored as a string and remains distinct from omission.
     let (_temp, config) = fixture(Some("Catalog for review"));
     let mut encoder = Encoder::default();
-    rebuild(&config, false, &mut encoder).unwrap();
-    let cleared = Config::load(
-        &config.installation_root.join("bin/skill-finder.exe"),
-        config.skills.root.to_str(),
-        &Overrides {
-            description: Some(String::new()),
-            ..Overrides::default()
-        },
-    )
-    .unwrap();
-    rebuild(&cleared, true, &mut encoder).unwrap();
+    build(&config, &mut encoder).unwrap();
+    let mut cleared = config.clone();
+    cleared.description = Some(String::new());
+    reembed_existing(&cleared, &mut encoder, &mut RebuildStats::default()).unwrap();
     assert_eq!(snapshot_description(&cleared).as_deref(), Some(""));
     let connection = Connection::open(cleared.index_path()).unwrap();
     let mandatory: i64 = connection
@@ -158,11 +134,11 @@ fn explicit_empty_description_clears_optional_metadata() {
 }
 
 #[test]
-fn absent_legacy_description_stays_absent() {
-    // A prior schema-4 index without optional metadata is preserved without inventing a default.
+fn absent_optional_description_stays_absent() {
+    // A current index without optional metadata is preserved without inventing a default.
     let (_temp, config) = fixture(None);
     let mut encoder = Encoder::default();
-    rebuild(&config, false, &mut encoder).unwrap();
+    build(&config, &mut encoder).unwrap();
     let connection = Connection::open(config.index_path()).unwrap();
     connection
         .execute("DELETE FROM metadata WHERE key='description'", [])
@@ -172,7 +148,7 @@ fn absent_legacy_description_stays_absent() {
         .unwrap();
     drop(connection);
 
-    rebuild(&config, false, &mut encoder).unwrap();
+    build(&config, &mut encoder).unwrap();
     assert_eq!(snapshot_description(&config), None);
 }
 
@@ -180,7 +156,7 @@ fn absent_legacy_description_stays_absent() {
 fn non_string_description_is_rejected() {
     // Optional description metadata has a strict JSON string type.
     let (_temp, config) = fixture(Some("Catalog"));
-    rebuild(&config, false, &mut Encoder::default()).unwrap();
+    build(&config, &mut Encoder::default()).unwrap();
     let connection = Connection::open(config.index_path()).unwrap();
     connection
         .execute("UPDATE metadata SET value='42' WHERE key='description'", [])
@@ -195,22 +171,24 @@ fn non_string_description_is_rejected() {
 
 #[test]
 fn failed_rebuild_preserves_published_description() {
-    // A provider failure before publication leaves the old database bytes and description intact.
+    // An encoder failure before publication leaves the old database bytes and description intact.
     let (_temp, config) = fixture(Some("Before failure"));
     let mut encoder = Encoder::default();
-    rebuild(&config, false, &mut encoder).unwrap();
+    build(&config, &mut encoder).unwrap();
     let previous = fs::read(config.index_path()).unwrap();
-    let changed = Config::load(
-        &config.installation_root.join("bin/skill-finder.exe"),
-        config.skills.root.to_str(),
-        &Overrides {
-            description: Some("After failure".into()),
-            ..Overrides::default()
-        },
+    let mut changed = config.clone();
+    changed.description = Some("After failure".into());
+    fs::write(
+        config.skills.root.join("review/SKILL.md"),
+        "---\nname: review\ndescription: Audit Rust code\n---\nPRIVATE BODY\n",
     )
     .unwrap();
     encoder.fail = true;
-    assert!(rebuild(&changed, true, &mut encoder).is_err());
+    assert!(reembed_existing(&changed, &mut encoder, &mut RebuildStats::default()).is_err());
+    assert_eq!(
+        encoder.inputs.last().map(String::as_str),
+        Some("audit rust code")
+    );
     assert_eq!(fs::read(changed.index_path()).unwrap(), previous);
     assert_eq!(
         snapshot_description(&changed).as_deref(),

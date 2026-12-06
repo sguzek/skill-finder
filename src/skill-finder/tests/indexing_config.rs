@@ -100,43 +100,6 @@ fn configured_index_and_cli_override() {
     );
 }
 
-#[test]
-fn cli_options_are_flat_and_identity_excludes_transport_and_credentials() {
-    // Index compatibility records encoder settings while allowing transport/credential changes.
-    let dir = TempDir::new();
-    let bin = dir.path().join("bin/skill-finder.exe");
-    fs::create_dir_all(bin.parent().unwrap()).unwrap();
-    let path = bin.parent().unwrap().join("skill-finder.toml");
-    let text = "[embedding]\nprovider='cli'\nmodel='encoder-v1'\ncli_program='adapter.exe'\ncli_args=['--batch']\napi_key_env='KEY_NAME'\nbatch_size=2\ndimensions=1024\nquery_prefix='query: '\ndocument_prefix='passage: '\ndocument_parameters={task='document'}\nquery_parameters={task='query'}\n";
-    fs::write(&path, text).unwrap();
-    let first = Config::load(&bin, None, &Overrides::default()).unwrap();
-    assert_eq!(first.embedding.options.batch_size, 2);
-    assert_eq!(first.identity()["dimensions"], 1024);
-    assert_eq!(first.identity()["query_parameters"]["task"], "query");
-    assert_eq!(first.identity()["document_prefix"], "passage: ");
-    fs::write(
-        &path,
-        text.replace("KEY_NAME", "OTHER_KEY")
-            .replace("adapter.exe", "other.exe")
-            .replace("batch_size=2", "batch_size=20"),
-    )
-    .unwrap();
-    assert_eq!(
-        first.identity(),
-        Config::load(&bin, None, &Overrides::default())
-            .unwrap()
-            .identity()
-    );
-    for invalid in [
-        text.replace("dimensions=1024", "dimensions=0"),
-        text.replace("batch_size=2", "batch_size=257"),
-        text.replace("task='query'", "input='cannot override'"),
-    ] {
-        fs::write(&path, invalid).unwrap();
-        assert!(Config::load(&bin, None, &Overrides::default()).is_err());
-    }
-}
-
 struct TempDir(std::path::PathBuf);
 
 impl TempDir {
@@ -163,7 +126,7 @@ impl Drop for TempDir {
 }
 
 #[test]
-fn defaults_use_local_provider_and_inferred_root() {
+fn defaults_use_built_in_identity_and_inferred_root() {
     // An absent configuration uses documented defaults and infers the repository root.
     let dir = TempDir::new();
     let bin = dir.path().join("bin").join("skill-finder");
@@ -172,8 +135,14 @@ fn defaults_use_local_provider_and_inferred_root() {
     let cfg = Config::load(&bin, None, &Overrides::default()).unwrap();
     assert_eq!(cfg.skills.root, bin.parent().unwrap());
     assert!(cfg.inferred_root);
-    assert_eq!(cfg.embedding.provider, "local");
-    assert_eq!(cfg.embedding.model, "BAAI/bge-small-en-v1.5");
+    assert_eq!(
+        cfg.identity(),
+        serde_json::json!({
+            "model": "ibm-granite/granite-embedding-small-english-r2",
+            "dimensions": 384,
+            "preprocessing_version": 2,
+        })
+    );
     assert_eq!(cfg.skills.discovery_depth, 1);
     let mut overrides = Overrides::default();
     overrides.exclude_paths.push("custom/**".into());
@@ -222,10 +191,14 @@ fn layers_deep_merge_and_cli_overrides() {
         .join("root")
         .to_string_lossy()
         .replace('\\', "\\\\");
-    fs::write(dir.path().join("bin/skill-finder.toml"), format!("[skills]\nroot = \"{root}\"\ndiscovery_depth = 4\nexclude_paths=[\"build/**\"]\n[embedding]\nprovider=\"ollama\"\nollama_model=\"small\"\n")).unwrap();
+    fs::write(
+        dir.path().join("bin/skill-finder.toml"),
+        format!("[skills]\nroot = \"{root}\"\ndiscovery_depth = 4\nexclude_paths=[\"build/**\"]\n"),
+    )
+    .unwrap();
     fs::write(
         dir.path().join("bin/skill-finder.local.toml"),
-        "[skills]\ndiscovery_depth = 7\n[embedding]\nollama_url=\"http://localhost:11435\"\n",
+        "[skills]\ndiscovery_depth = 7\n",
     )
     .unwrap();
     let overrides = Overrides {
@@ -243,7 +216,6 @@ fn layers_deep_merge_and_cli_overrides() {
             .iter()
             .any(|s| s == "**/.archive/**")
     );
-    assert_eq!(cfg.embedding.ollama_url, "http://localhost:11435");
 }
 
 #[test]
@@ -253,39 +225,13 @@ fn malformed_file_error_has_contract_shape_without_echoing_secret_text() {
     let bin = dir.path().join("bin").join("skill-finder");
     fs::create_dir_all(bin.parent().unwrap()).unwrap();
     let file = dir.path().join("bin/skill-finder.toml");
-    fs::write(&file, "[embedding\napi_key_env = \"do-not-echo-this\"\n").unwrap();
+    fs::write(&file, "[skills\ndiscovery_depth = \"do-not-echo-this\"\n").unwrap();
     let error = Config::load(&bin, None, &Overrides::default()).unwrap_err();
     assert!(error.starts_with("The configuration file "));
     assert!(error.contains("skill-finder.toml cannot be read: "));
     assert!(error.contains("at line 1, column "));
     assert!(error.ends_with("Fix that line, or rename the file to start with defaults."));
     assert!(!error.contains("do-not-echo-this"));
-}
-
-#[test]
-fn invalid_local_model_and_blank_ollama_endpoint_are_rejected() {
-    // Provider-specific model and endpoint values are checked before discovery starts.
-    let dir = TempDir::new();
-    fs::create_dir_all(dir.path().join("root")).unwrap();
-    let bin = dir.path().join("bin").join("skill-finder");
-    fs::create_dir_all(bin.parent().unwrap()).unwrap();
-    let root = dir
-        .path()
-        .join("root")
-        .to_string_lossy()
-        .replace('\\', "\\\\");
-    fs::write(
-        dir.path().join("bin/skill-finder.toml"),
-        format!(
-            "[skills]\nroot=\"{root}\"\n[embedding]\nprovider=\"local\"\nmodel=\"unknown model\"\n"
-        ),
-    )
-    .unwrap();
-    let error = Config::load(&bin, None, &Overrides::default()).unwrap_err();
-    assert!(error.contains("embedding.model"));
-    fs::write(dir.path().join("bin/skill-finder.toml"), format!("[skills]\nroot=\"{root}\"\n[embedding]\nprovider=\"ollama\"\nollama_url=\"   \"\nollama_model=\"model\"\n")).unwrap();
-    let error = Config::load(&bin, None, &Overrides::default()).unwrap_err();
-    assert!(error.contains("embedding.ollama_url"));
 }
 
 #[test]
@@ -305,8 +251,8 @@ fn bad_typed_setting_error_names_its_config_path() {
 }
 
 #[test]
-fn rejects_unsafe_globs_and_missing_api_settings() {
-    // Escaping patterns and incomplete provider configuration fail with setting-specific errors.
+fn rejects_unsafe_exclude_and_include_globs() {
+    // Escaping patterns fail with setting-specific errors.
     let dir = TempDir::new();
     fs::create_dir_all(dir.path().join("root")).unwrap();
     let bin = dir.path().join("bin").join("skill-finder");
@@ -316,16 +262,13 @@ fn rejects_unsafe_globs_and_missing_api_settings() {
         .join("root")
         .to_string_lossy()
         .replace('\\', "\\\\");
-    fs::write(dir.path().join("bin/skill-finder.toml"), format!("[skills]\nroot=\"{root}\"\nexclude_paths=[\"../outside/**\"]\n[embedding]\nprovider=\"api\"\n")).unwrap();
-    let err = Config::load(&bin, None, &Overrides::default()).unwrap_err();
-    assert!(err.contains("exclude_paths"));
     fs::write(
         dir.path().join("bin/skill-finder.toml"),
-        format!("[skills]\nroot=\"{root}\"\n[embedding]\nprovider=\"api\"\n"),
+        format!("[skills]\nroot=\"{root}\"\nexclude_paths=[\"../outside/**\"]\n"),
     )
     .unwrap();
     let err = Config::load(&bin, None, &Overrides::default()).unwrap_err();
-    assert!(err.contains("api_url") || err.contains("api_key_env"));
+    assert!(err.contains("exclude_paths"));
     fs::write(
         dir.path().join("bin/skill-finder.toml"),
         format!("[skills]\nroot=\"{root}\"\ninclude_dirs=[\"nested..folder/**\"]\n"),
@@ -336,133 +279,8 @@ fn rejects_unsafe_globs_and_missing_api_settings() {
 }
 
 #[test]
-fn identity_reports_selected_endpoint_and_preprocessing_version() {
-    // The identity records provider settings without exposing the API key value.
-    let dir = TempDir::new();
-    fs::create_dir_all(dir.path().join("root")).unwrap();
-    let bin = dir.path().join("bin").join("skill-finder");
-    fs::create_dir_all(bin.parent().unwrap()).unwrap();
-    let root = dir
-        .path()
-        .join("root")
-        .to_string_lossy()
-        .replace('\\', "\\\\");
-    fs::write(dir.path().join("bin/skill-finder.toml"), format!("[skills]\nroot=\"{root}\"\n[embedding]\nprovider=\"api\"\napi_url=\"https://example.invalid/embed\"\napi_key_env=\"TEST_SECRET_KEY\"\nmodel=\"model-x\"\n")).unwrap();
-    let cfg = Config::load(&bin, None, &Overrides::default()).unwrap();
-    let id = cfg.identity();
-    assert_eq!(id["provider"], "api");
-    assert_eq!(id["model"], "model-x");
-    assert_eq!(id["endpoint"], "https://example.invalid/embed");
-    assert_eq!(id["preprocessing_version"], 2);
-    assert!(!id.to_string().contains("TEST_SECRET_KEY"));
-}
-
-#[test]
-fn local_identity_omits_provider_endpoint() {
-    // Local embedding identity has no endpoint field in the data contract.
-    let dir = TempDir::new();
-    fs::create_dir_all(dir.path().join("root")).unwrap();
-    let bin = dir.path().join("bin").join("skill-finder");
-    fs::create_dir_all(bin.parent().unwrap()).unwrap();
-    let root = dir
-        .path()
-        .join("root")
-        .to_string_lossy()
-        .replace('\\', "\\\\");
-    fs::write(
-        dir.path().join("bin/skill-finder.toml"),
-        format!("[skills]\nroot=\"{root}\"\n[embedding]\nprovider=\"local\"\n"),
-    )
-    .unwrap();
-    let cfg = Config::load(&bin, None, &Overrides::default()).unwrap();
-    let identity = cfg.identity();
-    assert!(identity.get("endpoint").is_none());
-}
-
-#[test]
-fn managed_model_settings_cannot_select_local_build_encoder() {
-    // A cached arbitrary encoder must not override the application-owned build encoder.
-    let temp = TempDir::new();
-    let binary = temp.path().join("bin/skill-finder.exe");
-    fs::create_dir_all(binary.parent().unwrap()).unwrap();
-    let folder = binary.parent().unwrap().join("models/owner_model");
-    fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join("model-bundle.json"), r#"{"identity":"hf-owner_model-revision","source_repository":"owner/model","pooling":"cls","quantization":"none","query_prefix":"query: "}"#).unwrap();
-    fs::write(
-        binary.parent().unwrap().join("skill-finder.toml"),
-        "[embedding]\nprovider='local'\nmodel='hf-owner_model-revision'\n",
-    )
-    .unwrap();
-    let error = Config::load(&binary, None, &Overrides::default()).unwrap_err();
-    assert!(error.contains("embedding.model"), "{error}");
-    assert!(error.contains("Remove"), "{error}");
-}
-
-#[test]
-fn local_encoder_aliases_publish_one_identity() {
-    // Accepted legacy registry names must resolve to the same canonical 384-dimensional encoder.
-    let temp = tempfile::tempdir().unwrap();
-    let binary = temp.path().join("skill-finder.exe");
-    let file = temp.path().join("skill-finder.toml");
-    let baseline = Config::load(&binary, None, &Overrides::default()).unwrap();
-    assert_eq!(baseline.embedding.options.dimensions, Some(384));
-    for model in [
-        "BAAI/bge-small-en-v1.5",
-        "BGESmallENV15Q",
-        "Qdrant/bge-small-en-v1.5-onnx-Q",
-    ] {
-        fs::write(&file, format!("[embedding]\nmodel='{model}'\ndimensions=384\nquery_prefix='Represent this sentence for searching relevant passages: '\ndocument_prefix=''\n")).unwrap();
-        let config = Config::load(&binary, None, &Overrides::default()).unwrap();
-        assert_eq!(config.identity(), baseline.identity(), "{model}");
-        assert_eq!(config.embedding.model, "BAAI/bge-small-en-v1.5");
-    }
-    assert!(!temp.path().join("models").exists());
-}
-
-#[test]
-fn local_encoder_rejects_changed_settings_before_cache_lookup() {
-    // Invalid vector settings name a remedy before even reading a malformed managed cache.
-    let temp = tempfile::tempdir().unwrap();
-    let binary = temp.path().join("skill-finder.exe");
-    let cache = temp.path().join("models/BAAI_bge-small-en-v1.5");
-    fs::create_dir_all(&cache).unwrap();
-    fs::write(cache.join("model-bundle.json"), "broken descriptor").unwrap();
-    for (setting, value) in [
-        ("model", "'BAAI/bge-base-en-v1.5'"),
-        ("model", "'Xenova/bge-small-en-v1.5'"),
-        ("model", "'BGESmallENV15'"),
-        ("dimensions", "768"),
-        ("dimensions", "0"),
-        ("dimensions", "-1"),
-        ("dimensions", "'wrong-type'"),
-        ("query_prefix", "''"),
-        ("query_prefix", "32"),
-        ("document_prefix", "'document: '"),
-        ("document_prefix", "32"),
-        ("document_parameters", "{ mode = 'document' }"),
-        ("document_parameters", "'wrong-type'"),
-        ("query_parameters", "{ model = 'hidden-value' }"),
-    ] {
-        fs::write(
-            temp.path().join("skill-finder.toml"),
-            format!("[embedding]\n{setting}={value}\n"),
-        )
-        .unwrap();
-        let error = Config::load(&binary, None, &Overrides::default()).unwrap_err();
-        assert!(error.contains(&format!("embedding.{setting}")), "{error}");
-        assert!(error.contains("Remove"), "{error}");
-        assert!(!error.contains("hidden-value"));
-    }
-    assert_eq!(
-        fs::read_to_string(cache.join("model-bundle.json")).unwrap(),
-        "broken descriptor"
-    );
-    assert!(!temp.path().join("models/.lock").exists());
-}
-
-#[test]
-fn inferred_root_index_and_installation_are_next_to_the_binary() {
-    // The binary folder supplies the inferred source, index, and application storage locations.
+fn inferred_root_and_index_are_next_to_the_binary() {
+    // The binary folder supplies the inferred source and index locations.
     let temp = TempDir::new();
     let binary = temp.path().join("install/bin/skill-finder.exe");
     fs::create_dir_all(binary.parent().unwrap()).unwrap();
@@ -472,7 +290,6 @@ fn inferred_root_index_and_installation_are_next_to_the_binary() {
         config.index_path(),
         binary.parent().unwrap().join("skill-finder.index.sqlite")
     );
-    assert_eq!(config.installation_root, temp.path().join("install/bin"));
     assert!(
         !config
             .skills
@@ -483,8 +300,8 @@ fn inferred_root_index_and_installation_are_next_to_the_binary() {
 }
 
 #[test]
-fn inspection_skips_unused_provider_and_discovery_validation() {
-    // Stats can resolve locations even when build-only provider or discovery settings are stale.
+fn inspection_skips_unused_discovery_validation() {
+    // Stats can resolve locations even when discovery settings are stale.
     let temp = TempDir::new();
     let binary = temp.path().join("install/bin/skill-finder.exe");
     let root = temp.path().join("skills");
@@ -493,7 +310,7 @@ fn inspection_skips_unused_provider_and_discovery_validation() {
     fs::write(
         binary.parent().unwrap().join("skill-finder.toml"),
         format!(
-            "[skills]\nroot = {:?}\ndiscovery_depth = -1\n[embedding]\nprovider = 'unsupported'\n",
+            "[skills]\nroot = {:?}\ndiscovery_depth = -1\n",
             root.to_string_lossy()
         ),
     )
@@ -576,10 +393,14 @@ fn explicit_config_root_beats_adjacent_index_path_and_relative_paths_use_source_
     fs::create_dir_all(&explicit_dir).unwrap();
     fs::create_dir_all(&explicit_root).unwrap();
     fs::create_dir_all(&adjacent_root).unwrap();
-    fs::write(binary.parent().unwrap().join("skill-finder.toml"), format!(
-        "[index]\npath='lower.sqlite'\n[skills]\nroot='{}'\n[embedding]\nprovider='ollama'\nollama_model='adjacent-model'\n",
-        adjacent_root.display().to_string().replace('\\', "\\\\")
-    )).unwrap();
+    fs::write(
+        binary.parent().unwrap().join("skill-finder.toml"),
+        format!(
+            "[index]\npath='lower.sqlite'\n[skills]\nroot='{}'\n",
+            adjacent_root.display().to_string().replace('\\', "\\\\")
+        ),
+    )
+    .unwrap();
     let selected = explicit_dir.join("selected.toml");
     fs::write(
         &selected,
@@ -598,11 +419,6 @@ fn explicit_config_root_beats_adjacent_index_path_and_relative_paths_use_source_
     assert_eq!(
         config.index_path(),
         explicit_root.join("skill-finder.index.sqlite")
-    );
-    assert_eq!(config.embedding.provider, "ollama");
-    assert_eq!(
-        config.embedding.ollama_model.as_deref(),
-        Some("adjacent-model")
     );
 
     fs::write(
@@ -649,7 +465,7 @@ fn explicit_config_is_required_and_does_not_load_its_sibling_local_file() {
     .unwrap();
     fs::write(
         selected_dir.join("skill-finder.local.toml"),
-        "[embedding]\nprovider='unsupported'\n",
+        "[skills]\ndiscovery_depth=-1\n",
     )
     .unwrap();
     let selected = Overrides {
@@ -658,7 +474,6 @@ fn explicit_config_is_required_and_does_not_load_its_sibling_local_file() {
     };
     let config = Config::load(&binary, None, &selected).unwrap();
     assert_eq!(config.skills.root, skills);
-    assert_eq!(config.embedding.provider, "local");
 }
 
 #[test]

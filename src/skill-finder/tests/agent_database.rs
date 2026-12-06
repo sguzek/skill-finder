@@ -29,7 +29,7 @@ fn schema_four_database_is_rejected_with_the_version_five_message() {
     assert_eq!(
         error,
         format!(
-            "The selected database at {0} uses application schema version 4, but this finder requires version 5. Rebuild it by running: skill-finder rebuild --index-path \"{0}\". If the database schema is newer, update skill-finder instead.",
+            "The selected database at {0} uses application schema version 4, but this finder requires version 5. Rebuild it by running: skill-finder build --index-path \"{0}\". If the database schema is newer, update skill-finder instead.",
             path.display()
         )
     );

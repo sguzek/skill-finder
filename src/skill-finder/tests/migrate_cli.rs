@@ -109,6 +109,27 @@ fn migrate_help_works_with_bad_input_and_prints_its_usage() {
 }
 
 #[test]
+fn help_lists_supported_agents_and_default_user_skill_folders() {
+    // Both help entry points list the built-in defaults without loading configuration.
+    let directory = tempfile::tempdir().unwrap();
+    for args in [&["--help"][..], &["migrate", "--help"][..]] {
+        let output = run(directory.path(), &[0xff], args);
+        assert!(output.status.success());
+        let help = text(&output);
+        for &(agent, home, _) in skill_finder::migrate::registry::SEED {
+            let path = format!("~/{home}/skills");
+            assert!(
+                help.lines()
+                    .any(|line| line.split_whitespace().eq([agent, &path])),
+                "{args:?} omitted {agent} {path}"
+            );
+        }
+        assert!(help.contains("Codex also reads ~/.agents/skills"));
+        assert!(help.lines().all(|line| line.len() <= 70));
+    }
+}
+
+#[test]
 fn search_with_two_agents_exits_two_with_a_json_error() {
     let directory = tempfile::tempdir().unwrap();
     let output = run(

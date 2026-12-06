@@ -1,7 +1,7 @@
 use skill_finder::indexing as skill_indexer;
-use skill_indexer::config::{Config, EmbeddingConfig, SkillsConfig};
+use skill_indexer::config::{Config, SkillsConfig};
 use skill_indexer::embed::Embedder;
-use skill_indexer::index::rebuild;
+use skill_indexer::index::build;
 use std::{fs, path::PathBuf, process::Command};
 use tempfile::TempDir;
 
@@ -9,7 +9,7 @@ struct Fake;
 
 impl Embedder for Fake {
     fn embed(&mut self, _text: &str) -> Result<Vec<f32>, String> {
-        Ok(vec![1.0, 0.0])
+        Ok(vec![2.0; 384])
     }
 }
 
@@ -40,25 +40,15 @@ impl Library {
         let config = Config {
             output: Some(library.index.clone()),
             description: None,
-            installation_root: library.binary.parent().unwrap().to_path_buf(),
             skills: SkillsConfig {
                 root,
                 discovery_depth: 1,
                 exclude_paths: vec!["**/.archive/**".into()],
                 include_dirs: Vec::new(),
             },
-            embedding: EmbeddingConfig {
-                provider: "local".into(),
-                model: "test-model".into(),
-                ollama_url: "http://localhost:11434".into(),
-                ollama_model: None,
-                api_url: None,
-                api_key_env: None,
-                options: Default::default(),
-            },
             inferred_root: false,
         };
-        rebuild(&config, false, &mut Fake).unwrap();
+        build(&config, &mut Fake).unwrap();
         library
     }
 
@@ -177,17 +167,14 @@ fn stats_rejects_a_malformed_agent_name_before_reporting() {
 }
 
 #[test]
-fn stats_shows_the_managed_model_display_name_for_a_local_provider() {
-    // A local index shows the repository name recorded in its managed model descriptor.
+fn stats_reports_the_built_in_model_without_a_model_cache() {
+    // Inspection reports the built-in encoder without initializing the encoder.
     let library = Library::built();
-    let folder = library.binary.parent().unwrap().join("models/test-model");
-    fs::create_dir_all(&folder).unwrap();
-    fs::write(
-        folder.join("model-bundle.json"),
-        r#"{"pooling":"cls","quantization":"none","source_repository":"acme/local-model"}"#,
-    )
-    .unwrap();
     let text = stdout(&library.stats(&[]));
-    assert!(text.contains("\nprovider: local\n"), "{text}");
-    assert!(text.contains("\nmodel: acme/local-model\n"), "{text}");
+    assert!(
+        text.contains("\nmodel: ibm-granite/granite-embedding-small-english-r2\n"),
+        "{text}"
+    );
+    assert!(!text.contains("\nprovider:"), "{text}");
+    assert!(!library._root.path().join("models").exists());
 }

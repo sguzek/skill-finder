@@ -1,10 +1,6 @@
 //! `skill-finder migrate`: plan and execute moving agent skills into the skills root.
 //!
-//! SEAM FREEZE. The types in [`plan`] mirror the JSON report schema in
-//! `skill-finder-specification/migrate-contract.md` (report_version 1). The function
-//! signatures below are the only interface between the CLI package and the migrate core.
-//! The migrate core package replaces the stub bodies and may add private items, but it must
-//! not change the public names, fields or signatures without agreeing it with the CLI package.
+//! The types in [`plan`] mirror the JSON reports in the migrate contract.
 
 pub mod checklist;
 pub mod classify;
@@ -15,13 +11,14 @@ pub mod plan;
 pub mod plan_build;
 pub mod registry;
 pub mod report_text;
+mod sources;
 
 use crate::settings::Resolved;
 use std::path::PathBuf;
 
 pub use plan::{
     AgentPlan, Disposition, FsAction, FsOp, IndexAction, IndexEntry, IndexPlan, MigratePlan,
-    MigrateReport, Selection, SelectionMode, SkillClass, SkillPlan, Totals, Warning,
+    MigrateReport, Selection, SelectionMode, SkillClass, SkillPlan, SourcePlan, Totals, Warning,
 };
 
 /// Parsed `migrate` arguments, with file selectors already resolved to absolute paths.
@@ -29,6 +26,8 @@ pub use plan::{
 pub struct MigrateRequest {
     /// Agent names, in the order given, already checked for repeats by the CLI.
     pub agents: Vec<String>,
+    /// User-selected directories in argument order, before path expansion.
+    pub skill_sources: Vec<PathBuf>,
     /// `--regex` pattern, when given.
     pub regex: Option<String>,
     /// `--exclude`: select skills whose names do not match `regex`.
@@ -37,15 +36,24 @@ pub struct MigrateRequest {
     pub dry_run: bool,
     /// `--no-confirm`.
     pub no_confirm: bool,
+    /// Answer yes to the rebuild question without prompting.
+    pub force_rebuild: bool,
     /// `--skills-root`.
     pub skills_root: Option<PathBuf>,
     /// `--index-path`.
     pub index_path: Option<PathBuf>,
     /// `--config`.
     pub config: Option<PathBuf>,
-    /// Boxes the user unticked in the checklist, as `(skill name, agent name)` pairs.
+    /// Boxes the user unticked in the checklist, keyed by skill name and holder.
     /// Empty for non-interactive runs.
     pub unselected: Vec<(String, String)>,
+}
+
+pub(crate) fn validate_selectors(agents: &[String], sources: &[PathBuf]) -> Result<(), String> {
+    if agents.is_empty() == sources.is_empty() {
+        return Err("Migrate needs either --agent NAME[,NAME...] or one or more --skill-source PATH options. Choose one source selection, for example: skill-finder migrate --agent claude --dry-run.".into());
+    }
+    Ok(())
 }
 
 /// One checklist box. A unique or identical group has one row that lists every holder;
@@ -54,8 +62,8 @@ pub struct MigrateRequest {
 pub struct ChecklistRow {
     /// Skill name.
     pub name: String,
-    /// Agents whose copies this box covers (ticking moves, unticking adds `(name, agent)`
-    /// to `MigrateRequest::unselected` for each of them).
+    /// Agent names or resolved source paths whose copies this box covers. Unticking adds `(name, holder)`
+    /// to `MigrateRequest::unselected` for each holder.
     pub agents: Vec<String>,
     /// Name-group class.
     pub class: SkillClass,
@@ -161,9 +169,9 @@ pub fn render_report(plan: &MigratePlan, report: &MigrateReport) -> String {
 pub fn render_json(plan: &MigratePlan) -> String {
     let mut printed = plan.clone();
     printed.dry_run = true;
-    printed.command = printed
-        .command
-        .replace(" --dry-run", " --dry-run-json-report");
+    if let Some(command) = printed.command.strip_suffix(" --dry-run") {
+        printed.command = format!("{command} --dry-run-json-report");
+    }
     serde_json::to_string(&printed).unwrap_or_default()
 }
 

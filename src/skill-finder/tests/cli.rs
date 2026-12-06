@@ -48,7 +48,6 @@ fn bare_words_select_default_search_but_options_require_command() {
         parse(&["status", "meaning"], false).unwrap().search_args,
         ["status", "meaning"]
     );
-    assert!(parse(&["status", "--summary"], false).is_err());
 
     for args in [&["--debug"][..], &["code", "--debug"][..]] {
         let error = parse(args, false).unwrap_err();
@@ -105,15 +104,11 @@ fn options_are_scoped_and_unique_prefixes_expand() {
         build.skills_root,
         Some(std::env::current_dir().unwrap().join("library"))
     );
-    let root_selection = parse(&["rebuild", "--skills-root", "library"], false).unwrap();
-    assert_eq!(root_selection.skills_root, build.skills_root);
+    assert!(parse(&["rebuild", "--skills-root", "library"], false).is_err());
     assert!(parse(&["search", "--summary"], false).is_err());
     assert!(parse(&["stats", "--debug"], false).is_err());
     assert!(parse(&["search", "--skills-root", "skills"], false).is_err());
-    assert!(parse(&["search", "--skills-root", "skills"], false).is_err());
     assert!(parse(&["stats", "--skills-root", "skills"], false).is_err());
-    assert!(parse(&["stats", "--skills-root", "skills"], false).is_err());
-    assert!(parse(&["search", "--model", "small"], false).is_err());
     let ambiguity = parse(&["build", "--s"], false).unwrap_err();
     assert!(ambiguity.contains("ambiguous"), "{ambiguity}");
 }
@@ -170,30 +165,26 @@ fn repeated_path_options_share_normalized_absolute_selection() {
 
 #[test]
 fn option_values_are_not_prefix_expanded() {
-    // Model-looking strings consumed by supported options remain literal values.
-    let invocation = parse(&["rebuild", "--description", "--model=small"], false).unwrap();
-    assert_eq!(invocation.description.as_deref(), Some("--model=small"));
+    // Option-like strings consumed by supported options remain literal values.
     let values = parse(
         &[
             "build",
             "--config",
-            "--model",
+            "--summary",
             "--skills-root",
-            "--mod",
-            "--index-path=--m",
+            "--sum",
+            "--index-path=--con",
             "--exclude-path",
-            "--mode=small",
+            "--discovery-depth=2",
         ],
         false,
     )
     .unwrap();
     let cwd = std::env::current_dir().unwrap();
-    assert_eq!(values.config, Some(cwd.join("--model")));
-    assert_eq!(values.skills_root, Some(cwd.join("--mod")));
-    assert_eq!(values.index, Some(cwd.join("--m")));
-    assert_eq!(values.exclude_paths, ["--mode=small"]);
-    assert!(parse(&["rebuild", "--force"], false).is_err());
-    assert!(parse(&["rebuild", "--rebuild"], false).is_err());
+    assert_eq!(values.config, Some(cwd.join("--summary")));
+    assert_eq!(values.skills_root, Some(cwd.join("--sum")));
+    assert_eq!(values.index, Some(cwd.join("--con")));
+    assert_eq!(values.exclude_paths, ["--discovery-depth=2"]);
 }
 
 #[test]
@@ -211,29 +202,15 @@ fn descriptions_remain_freeform_and_allow_empty_values() {
 }
 
 #[test]
-fn removed_model_selectors_are_argument_errors() {
-    // Every former chooser spelling is rejected for each command, including redirected searches.
-    for command in ["build", "rebuild", "search", "stats", "list"] {
-        for option in ["--model", "--mode", "--mod", "--mo", "--m"] {
-            for redirected in [false, true] {
-                assert!(parse(&[command, option, "small"], redirected).is_err());
-                assert!(parse(&[command, &format!("{option}=small")], redirected).is_err());
-            }
-        }
-    }
-}
-
-#[test]
 fn zero_discovery_depth_means_unlimited() {
     // Zero is a valid discovery setting rather than an argument error.
-    for command in ["build", "rebuild"] {
-        assert_eq!(
-            parse(&[command, "--discovery-depth", "0"], false)
-                .unwrap()
-                .discovery_depth,
-            Some(0)
-        );
-    }
+    assert_eq!(
+        parse(&["build", "--discovery-depth", "0"], false)
+            .unwrap()
+            .discovery_depth,
+        Some(0)
+    );
+    assert!(parse(&["rebuild", "--discovery-depth", "0"], false).is_err());
     assert!(parse(&["build", "--discovery-depth", "-1"], false).is_err());
 }
 
@@ -242,7 +219,6 @@ fn descriptions_are_scoped_and_duplicate_values_must_agree() {
     // Only indexing accepts descriptions; duplicate identical values coalesce and conflicts fail.
     assert!(parse(&["search", "--description", "text"], false).is_err());
     assert!(parse(&["stats", "--description", "text"], false).is_err());
-    assert!(parse(&["list-model", "--description", "text"], false).is_err());
     assert!(
         parse(&["build", "--d", "text"], false)
             .unwrap_err()
@@ -308,34 +284,12 @@ fn all_search_controls_are_retained_as_protocol_arguments() {
 }
 
 #[test]
-fn retired_names_fail_instead_of_expanding_as_shortcuts() {
-    // Removed selectors and command names cannot fall through to prefixes or bare search.
-    for command in ["build", "rebuild", "search", "list", "stats"] {
-        for option in [
-            "--skill-index",
-            "--index",
-            "--output",
-            "--out",
-            "--skill-root",
-        ] {
-            assert!(
-                parse(&[command, option, "value"], true).is_err(),
-                "{command} {option}"
-            );
-            assert!(parse(&[command, &format!("{option}=value")], true).is_err());
-        }
-    }
-    for command in ["list-", "list-m", "list-model", "list-models"] {
-        assert!(
-            parse(&[command], true)
-                .unwrap_err()
-                .contains("not supported")
-        );
-    }
-    assert_eq!(
-        parse(&["search", "list-model"], false).unwrap().search_args,
-        ["list-model"]
-    );
+fn an_unrecognized_first_word_is_search_text() {
+    // A word beginning with a command name is still a literal query.
+    let invocation = parse(&["list-model"], false).unwrap();
+    assert_eq!(invocation.operation, Operation::Search);
+    assert!(!invocation.explicit_command);
+    assert_eq!(invocation.search_args, ["list-model"]);
 }
 
 fn migrate(extra: &[&str]) -> Result<cli::Invocation, String> {
@@ -468,12 +422,12 @@ fn migrate_accepts_location_options_and_rejects_foreign_ones() {
 }
 
 #[test]
-fn exclude_is_a_prefix_of_exclude_path_for_build_and_rebuild() {
-    for command in ["build", "rebuild"] {
-        let invocation = parse(&[command, "--exclude", "tmp/*"], true).unwrap();
-        assert_eq!(invocation.exclude_paths, ["tmp/*"], "{command}");
-        assert!(!invocation.exclude, "{command}");
-    }
+fn exclude_is_a_prefix_of_exclude_path_only_for_build() {
+    // Discovery accepts the prefix, while rebuild rejects discovery controls.
+    let invocation = parse(&["build", "--exclude", "tmp/*"], true).unwrap();
+    assert_eq!(invocation.exclude_paths, ["tmp/*"]);
+    assert!(!invocation.exclude);
+    assert!(parse(&["rebuild", "--exclude", "tmp/*"], true).is_err());
 }
 
 #[test]

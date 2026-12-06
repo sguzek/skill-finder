@@ -61,6 +61,8 @@ pub struct Invocation {
     pub explicit_command: bool,
     /// Agent names from `--agent`: one name for search, list and stats; a list for migrate.
     pub agents: Vec<String>,
+    /// Literal explicit source directories, in argument order.
+    pub skill_sources: Vec<PathBuf>,
     /// `migrate --exclude`: select the skills whose names do not match `regex`.
     pub exclude: bool,
     /// `migrate --dry-run` (also set by `--dry-run-json-report`).
@@ -69,6 +71,8 @@ pub struct Invocation {
     pub dry_run_json: bool,
     /// `migrate --no-confirm`: skip the final confirmation question.
     pub no_confirm: bool,
+    /// Skip the rebuild question when the selected index uses a different encoder.
+    pub force_rebuild: bool,
     /// `migrate --persist-plan [PATH]`: `None` when not requested, `Some(None)` for the default
     /// location, `Some(Some(path))` for the path exactly as typed.
     pub persist_plan: Option<Option<PathBuf>>,
@@ -92,11 +96,42 @@ impl Default for Invocation {
             search_args: Vec::new(),
             explicit_command: false,
             agents: Vec::new(),
+            skill_sources: Vec::new(),
             exclude: false,
             dry_run: false,
             dry_run_json: false,
             no_confirm: false,
+            force_rebuild: false,
             persist_plan: None,
+        }
+    }
+}
+
+impl Invocation {
+    /// Whether one interactive debug flag requests indented JSON.
+    pub fn pretty_output(&self) -> bool {
+        self.search_args
+            .iter()
+            .filter(|arg| *arg == "--debug")
+            .count()
+            == 1
+    }
+}
+
+/// An argument error and the output format selected by its invocation.
+#[derive(Debug)]
+pub struct ParseError {
+    /// The first command-line error.
+    pub message: String,
+    /// Whether the command requested indented JSON.
+    pub pretty_output: bool,
+}
+
+impl From<String> for ParseError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            pretty_output: false,
         }
     }
 }
@@ -106,16 +141,27 @@ impl Default for Invocation {
 /// When stdin is redirected, positional queries and search request controls are ignored because
 /// the JSON request owns them; common location selectors remain active.
 pub fn parse(args: Vec<String>, redirected: bool) -> Result<Invocation, String> {
-    let (operation, explicit_command, mut rest) = select_operation(args)?;
+    parse_with_diagnostics(args, redirected).map_err(|error| error.message)
+}
+
+/// Parse argv and preserve its JSON output format when an argument is invalid.
+pub fn parse_with_diagnostics(
+    args: Vec<String>,
+    redirected: bool,
+) -> Result<Invocation, ParseError> {
+    let (operation, explicit_command, rest) = select_operation(args)?;
     let mut invocation = Invocation {
         operation,
         explicit_command,
         ..Invocation::default()
     };
     if !explicit_command {
-        return parse_implicit_search(invocation, rest);
+        return parse_implicit_search(invocation, rest).map_err(ParseError::from);
     }
-    parse_options(&mut invocation, &mut rest, redirected)?;
+    parse_options(&mut invocation, &rest, redirected).map_err(|message| ParseError {
+        message,
+        pretty_output: invocation.pretty_output(),
+    })?;
     crate::listing::validate_filter(invocation.pattern.as_deref(), invocation.regex.as_deref())?;
     validate_migrate(&invocation)?;
     if invocation.operation == Operation::Search && redirected {
@@ -140,9 +186,7 @@ fn validate_migrate(invocation: &Invocation) -> Result<(), String> {
     if invocation.operation != Operation::Migrate {
         return Ok(());
     }
-    if invocation.agents.is_empty() {
-        return Err("Migrate needs --agent NAME[,NAME...]. Name one or more agents, for example: skill-finder migrate --agent claude --dry-run.".into());
-    }
+    crate::migrate::validate_selectors(&invocation.agents, &invocation.skill_sources)?;
     if invocation.exclude && invocation.regex.is_none() {
         return Err("The --exclude option reverses --regex. Add --regex PATTERN, or remove --exclude, and run the command again.".into());
     }
@@ -164,7 +208,6 @@ fn select_operation(args: Vec<String>) -> Result<(Operation, bool, Vec<String>),
         return Ok((Operation::Search, false, Vec::new()));
     };
     let command = crate::help::resolve_command(first)?.unwrap_or(first);
-    reject_retired_command(first, command, &args)?;
     let Some(operation) = named_operation(command) else {
         return Ok((Operation::Search, false, args));
     };
@@ -179,65 +222,55 @@ fn named_operation(command: &str) -> Option<Operation> {
         .map(|(_, operation)| *operation)
 }
 
-/// Refuse a removed command (status, validate, list-models) that is given options.
-fn reject_retired_command(first: &str, command: &str, args: &[String]) -> Result<(), String> {
-    let retired = matches!(command, "status" | "validate" | "list-models");
-    if retired && args.iter().skip(1).any(|arg| arg.starts_with('-')) {
-        return Err(format!(
-            "The `{first}` command is not supported. Run `skill-finder --help` and use one of build, rebuild, search, list, stats, migrate."
-        ));
-    }
-    Ok(())
-}
-
 fn parse_options(
     invocation: &mut Invocation,
-    args: &mut [String],
+    args: &[String],
     redirected: bool,
 ) -> Result<(), String> {
     let mut position = 0;
+    let mut first_result = Ok(());
     while position < args.len() {
-        position = parse_argument(invocation, args, position, redirected)?;
+        // Read subsequent option roles so debug flags after an error still determine its format.
+        let result = parse_argument(invocation, args, &mut position, redirected);
+        first_result = first_result.and(result);
+        position += 1;
     }
-    Ok(())
+    first_result
 }
 
-/// Parse the argument at `position` and return the position of the next argument.
+/// Parse the argument at `position`, advancing past any separate value it consumes.
 fn parse_argument(
     invocation: &mut Invocation,
     args: &[String],
-    position: usize,
+    position: &mut usize,
     redirected: bool,
-) -> Result<usize, String> {
-    let (name, attached) = option_parts(&args[position]);
+) -> Result<(), String> {
+    let (name, attached) = option_parts(&args[*position]);
     if !name.starts_with('-') {
-        return parse_positional(invocation, &args[position], position, redirected);
+        return parse_positional(invocation, &args[*position], redirected);
     }
     let option = expand_option(invocation.operation, name)?;
-    let mut next = position;
     if option == "--persist-plan" {
-        let value = optional_value(&option, attached, args, &mut next)?;
-        set_persist_plan(invocation, value)?;
+        let value = optional_value(&option, attached, args, position)?;
+        set_persist_plan(invocation, value)
     } else {
-        let value = read_option_value(&option, attached, args, &mut next)?;
-        apply_option(invocation, &option, value, redirected)?;
+        let value = read_option_value(&option, attached, args, position)?;
+        apply_option(invocation, &option, value, redirected)
     }
-    Ok(next + 1)
 }
 
 /// Handle an argument that is not an option. Search keeps it as a query and list keeps one pattern.
 fn parse_positional(
     invocation: &mut Invocation,
     arg: &str,
-    position: usize,
     redirected: bool,
-) -> Result<usize, String> {
+) -> Result<(), String> {
     match invocation.operation {
         Operation::Search => push_search_query(invocation, arg, redirected),
         Operation::List => set_list_pattern(invocation, arg)?,
         _ => return Err(positional_error(invocation.operation)),
     }
-    Ok(position + 1)
+    Ok(())
 }
 
 /// Keep a search query, unless the JSON request on stdin owns the query.
@@ -347,24 +380,12 @@ fn option_parts(arg: &str) -> (&str, Option<&str>) {
 }
 
 fn expand_option(operation: Operation, option: &str) -> Result<String, String> {
-    reject_retired_option(option)?;
     let accepted = accepted_options(operation);
     if let Some(exact) = exact_option(&accepted, option) {
         return Ok(exact.to_owned());
     }
     let matches = prefix_matches(&accepted, option);
-    let normalized = unique_canonical(&matches);
-    choose_option(operation, option, &normalized)
-}
-
-/// Refuse an option that was removed from the command line.
-fn reject_retired_option(option: &str) -> Result<(), String> {
-    if crate::help::retired_option(option) {
-        return Err(format!(
-            "The option `{option}` is not supported. Use --index-path for an index file or --skills-root for build/rebuild sources."
-        ));
-    }
-    Ok(())
+    choose_option(operation, option, &matches)
 }
 
 /// Find the accepted option whose full name equals the given name.
@@ -382,19 +403,6 @@ fn prefix_matches<'a>(accepted: &[&'a str], option: &str) -> Vec<&'a str> {
         .copied()
         .filter(|candidate| candidate.starts_with(option) && option.len() > 1)
         .collect()
-}
-
-/// Reduce matched option names to their canonical names, keeping the first of each.
-fn unique_canonical<'a>(matches: &[&'a str]) -> Vec<&'a str> {
-    matches
-        .iter()
-        .map(|&candidate| canonical_option(candidate))
-        .fold(Vec::new(), |mut values, candidate| {
-            if !values.contains(&candidate) {
-                values.push(candidate);
-            }
-            values
-        })
 }
 
 /// Pick the single option a prefix names, or explain why there is none or too many.
@@ -435,10 +443,6 @@ fn unsupported_option(operation: Operation, option: &str) -> String {
     )
 }
 
-fn canonical_option(option: &str) -> &str {
-    option
-}
-
 fn option_value(option: &str) -> bool {
     crate::help::option_takes_value(option)
 }
@@ -474,9 +478,13 @@ fn option_group(option: &str) -> OptionGroup {
     match option {
         "--config" | "--index-path" | "--skills-root" => OptionGroup::Location,
         "--root-only" | "--all" | "--verbose" | "--regex" => OptionGroup::Listing,
-        "--agent" | "--exclude" | "--dry-run" | "--dry-run-json-report" | "--no-confirm" => {
-            OptionGroup::Migrate
-        }
+        "--agent"
+        | "--skill-source"
+        | "--exclude"
+        | "--dry-run"
+        | "--dry-run-json-report"
+        | "--no-confirm"
+        | "--force-rebuild" => OptionGroup::Migrate,
         "--description" | "--summary" | "--discovery-depth" | "--exclude-path" => {
             OptionGroup::Build
         }
@@ -524,7 +532,17 @@ fn apply_migrate_option(
 ) -> Result<(), String> {
     match option {
         "--agent" => set_agents(invocation, value),
-        "--exclude" | "--dry-run" | "--dry-run-json-report" | "--no-confirm" => {
+        "--skill-source" => {
+            invocation
+                .skill_sources
+                .push(PathBuf::from(value.expect("value options are consumed")));
+            Ok(())
+        }
+        "--exclude"
+        | "--dry-run"
+        | "--dry-run-json-report"
+        | "--no-confirm"
+        | "--force-rebuild" => {
             set_migrate_flag(invocation, option);
             Ok(())
         }
@@ -578,6 +596,7 @@ fn set_migrate_flag(invocation: &mut Invocation, option: &str) {
     match option {
         "--exclude" => invocation.exclude = true,
         "--no-confirm" => invocation.no_confirm = true,
+        "--force-rebuild" => invocation.force_rebuild = true,
         "--dry-run" => invocation.dry_run = true,
         _ => {
             invocation.dry_run = true;
@@ -728,6 +747,9 @@ fn push_component(clean: &mut PathBuf, part: Component<'_>) {
 }
 
 fn missing_value(option: &str) -> String {
+    if option == "--skill-source" {
+        return "The --skill-source option needs a path. Supply an existing readable skill directory.".into();
+    }
     format!(
         "The `{option}` option needs a value. Add its path or setting value and run the command again."
     )

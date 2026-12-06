@@ -13,42 +13,103 @@ use skill_finder::{
 };
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Clone, Copy)]
+enum ErrorOutput {
+    Text,
+    Json,
+    PrettyJson,
+}
+
+impl ErrorOutput {
+    fn after_cli_parse(self, invocation: &Invocation) -> Self {
+        self.with_debug(invocation.pretty_output())
+    }
+
+    fn with_debug(self, pretty: bool) -> Self {
+        match (self, pretty) {
+            (Self::Json, true) => Self::PrettyJson,
+            _ => self,
+        }
+    }
+
+    fn is_pretty(self) -> bool {
+        matches!(self, Self::PrettyJson)
+    }
+
+    fn failure(self, message: &str, exit_code: i32) -> Outcome {
+        match self {
+            Self::Text => Outcome {
+                line: format!("Failed: {message}"),
+                exit_code,
+            },
+            Self::Json => app::failure(message, exit_code),
+            Self::PrettyJson => app::pretty_failure(message, exit_code),
+        }
+    }
+}
 
 fn main() {
     std::panic::set_hook(Box::new(|_| {}));
-    let code = std::panic::catch_unwind(run).unwrap_or_else(|_| {
-        emit(app::failure(
-            "The utility stopped because an internal dependency failed. Check the configuration and selected index, then retry the command.",
-            1,
-        ))
-    });
+    let code = catch_run(run).unwrap_or_else(emit);
     std::process::exit(code);
 }
 
-fn run() -> i32 {
+fn catch_run(
+    execute: impl FnOnce(&AtomicBool) -> i32 + std::panic::UnwindSafe,
+) -> Result<i32, Outcome> {
+    let pretty_errors = AtomicBool::new(false);
+    std::panic::catch_unwind(|| execute(&pretty_errors)).map_err(|_| {
+        ErrorOutput::Json.with_debug(pretty_errors.into_inner()).failure(
+            "The utility stopped because an internal dependency failed. Check the configuration and selected index, then retry the command.",
+            1,
+        )
+    })
+}
+
+fn run(pretty_errors: &AtomicBool) -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = match first_command(&args) {
         Ok(command) => command,
-        Err(error) => return fail(&error, 2, false),
+        Err(error) => return fail(&error, 2, ErrorOutput::Text),
     };
     if help::requested(&args) {
         return print_help(&args);
     }
-    let search_output = !matches!(
-        command,
-        Some("build" | "rebuild" | "list" | "stats" | "migrate")
-    );
-    let redirected = !io::stdin().is_terminal();
-    let invocation = match cli::parse(args, redirected) {
-        Ok(invocation) => invocation,
-        Err(error) => return fail(&error, 2, search_output),
+    let error_output = match command {
+        Some("build" | "rebuild" | "list" | "stats" | "migrate") => ErrorOutput::Text,
+        _ => ErrorOutput::Json,
     };
-    match prepare(&invocation, search_output) {
-        Ok((resolved, plan_file)) => {
-            execute(&invocation, &resolved, redirected, plan_file.as_deref())
-        }
+    let redirected = !io::stdin().is_terminal();
+    let (invocation, error_output) = match invocation_and_output(args, redirected, error_output) {
+        Ok(parsed) => parsed,
+        Err((error, output)) => return fail(&error, 2, output),
+    };
+    // Keep the selected JSON format available if execution unwinds.
+    pretty_errors.store(error_output.is_pretty(), Ordering::Relaxed);
+    match prepare(&invocation, error_output) {
+        Ok((resolved, plan_file)) => execute(
+            &invocation,
+            &resolved,
+            redirected,
+            plan_file.as_deref(),
+            error_output,
+        ),
         Err(code) => code,
     }
+}
+
+/// Parse argv together with the error output format for the invocation.
+fn invocation_and_output(
+    args: Vec<String>,
+    redirected: bool,
+    output: ErrorOutput,
+) -> Result<(Invocation, ErrorOutput), (String, ErrorOutput)> {
+    let invocation = cli::parse_with_diagnostics(args, redirected)
+        .map_err(|error| (error.message, output.with_debug(error.pretty_output)))?;
+    let output = output.after_cli_parse(&invocation);
+    Ok((invocation, output))
 }
 
 /// The command named by the first argument; no argument means no command.
@@ -71,14 +132,14 @@ fn print_help(args: &[String]) -> i32 {
 /// A failure is printed here and its exit code is returned as the error.
 fn prepare(
     invocation: &Invocation,
-    search_output: bool,
+    error_output: ErrorOutput,
 ) -> Result<(settings::Resolved, Option<PathBuf>), i32> {
     if let Some(error) = terminal_requirement(invocation) {
-        return Err(fail(error, 2, false));
+        return Err(fail(error, 2, ErrorOutput::Text));
     }
-    let plan_file =
-        plan_file(invocation).map_err(|error| fail(&error.message, error.exit_code, false))?;
-    let binary = binary_location(std::env::current_exe(), search_output)?;
+    let plan_file = plan_file(invocation)
+        .map_err(|error| fail(&error.message, error.exit_code, ErrorOutput::Text))?;
+    let binary = binary_location(std::env::current_exe(), error_output)?;
     let env_root = std::env::var("SKILL_ROOT").ok();
     let resolved = settings::load(
         &binary,
@@ -86,17 +147,20 @@ fn prepare(
         invocation.config.as_deref(),
         invocation.index.as_deref(),
     )
-    .map_err(|error| fail(&error, 1, search_output))?;
+    .map_err(|error| fail(&error, 1, error_output))?;
     Ok((resolved, plan_file))
 }
 
 /// The executable location, or a printed failure with exit code 1.
-fn binary_location(location: io::Result<PathBuf>, search_output: bool) -> Result<PathBuf, i32> {
+fn binary_location(
+    location: io::Result<PathBuf>,
+    error_output: ErrorOutput,
+) -> Result<PathBuf, i32> {
     location.map_err(|_| {
         fail(
             "The utility cannot determine its executable location. Check executable access and retry the command.",
             1,
-            search_output,
+            error_output,
         )
     })
 }
@@ -121,9 +185,10 @@ fn execute(
     resolved: &settings::Resolved,
     redirected: bool,
     plan_file: Option<&Path>,
+    error_output: ErrorOutput,
 ) -> i32 {
     if invocation.operation == Operation::Search {
-        return execute_search(invocation, resolved, redirected);
+        return execute_search(invocation, resolved, redirected, error_output);
     }
     if invocation.operation == Operation::Migrate {
         return execute_migrate(invocation, resolved, plan_file);
@@ -148,30 +213,34 @@ fn execute_maintenance(
         exclude_paths: invocation.exclude_paths.clone(),
         ..Default::default()
     };
-    match invocation.operation {
-        Operation::Build => {
-            seed_agents(invocation, resolved);
-            maintenance::build(resolved, &overrides, false, invocation.summary)
-        }
-        Operation::Rebuild => {
-            seed_agents(invocation, resolved);
-            maintenance::build(resolved, &overrides, true, invocation.summary)
-        }
-        Operation::List => listing::list(
+    let result = match invocation.operation {
+        Operation::Build => maintenance::build(resolved, &overrides, invocation.summary),
+        Operation::Rebuild => maintenance::rebuild(
             resolved,
-            invocation.scope == Some(SkillScope::RootOnly),
-            invocation.verbose,
-            invocation.pattern.as_deref(),
-            invocation.regex.as_deref(),
-            invocation.agents.first().map(String::as_str),
+            invocation.description.as_deref(),
+            invocation.summary,
         ),
+        Operation::List => {
+            return listing::list(
+                resolved,
+                invocation.scope == Some(SkillScope::RootOnly),
+                invocation.verbose,
+                invocation.pattern.as_deref(),
+                invocation.regex.as_deref(),
+                invocation.agents.first().map(String::as_str),
+            );
+        }
         Operation::Stats => {
-            maintenance::stats(resolved, invocation.agents.first().map(String::as_str))
+            return maintenance::stats(resolved, invocation.agents.first().map(String::as_str));
         }
         Operation::Migrate | Operation::Search => {
             unreachable!("search and migrate are dispatched before maintenance")
         }
+    };
+    if let Ok(0) = result {
+        seed_agents(invocation, resolved);
     }
+    result
 }
 
 /// Write the default agent registry seed when it is missing; a failure is only a warning.
@@ -229,10 +298,12 @@ fn execute_migrate(
 fn migrate_request(invocation: &Invocation) -> MigrateRequest {
     MigrateRequest {
         agents: invocation.agents.clone(),
+        skill_sources: invocation.skill_sources.clone(),
         regex: invocation.regex.clone(),
         exclude: invocation.exclude,
         dry_run: invocation.dry_run || invocation.dry_run_json,
         no_confirm: invocation.no_confirm,
+        force_rebuild: invocation.force_rebuild,
         skills_root: invocation.skills_root.clone(),
         index_path: invocation.index.clone(),
         config: invocation.config.clone(),
@@ -273,9 +344,7 @@ fn real_run(
     if let Some(file) = plan_file {
         save_plan(&plan, file)?;
     }
-    let moves = plan.totals.move_global + plan.totals.move_scope;
-    let folders = moves + plan.totals.remove_duplicate;
-    if !proceed(request.no_confirm, moves, folders)? {
+    if !confirm_migration(request, &plan, interactive(), ask_confirmation)? {
         return Ok(cancel());
     }
     let report = migrate::execute(&plan, resolved, env)?;
@@ -289,12 +358,36 @@ fn cancel() -> i32 {
     0
 }
 
-/// Run the final question unless `--no-confirm` skipped it. `true` means carry on.
-fn proceed(no_confirm: bool, moves: usize, folders: usize) -> Result<bool, MigrateError> {
-    if no_confirm {
+fn confirm_migration(
+    request: &MigrateRequest,
+    plan: &MigratePlan,
+    terminal: bool,
+    mut ask: impl FnMut(&str) -> Result<String, MigrateError>,
+) -> Result<bool, MigrateError> {
+    if !confirm_rebuild(request, plan, terminal, &mut ask)? {
+        return Ok(false);
+    }
+    if request.no_confirm {
         return Ok(true);
     }
-    confirm(moves, folders)
+    confirm_moves(plan, terminal, ask)
+}
+
+fn confirm_rebuild(
+    request: &MigrateRequest,
+    plan: &MigratePlan,
+    terminal: bool,
+    ask: impl FnOnce(&str) -> Result<String, MigrateError>,
+) -> Result<bool, MigrateError> {
+    const QUESTION: &str = "The index was made by a different encoder, so all skills must be embedded again. Rebuild it first? [y/N]";
+    const NO_TERMINAL: &str = "The index was made by a different encoder, so migrate needs your answer to rebuild it first. Run again with --force-rebuild, or run: skill-finder rebuild";
+    if !plan.index.rebuild_first || request.force_rebuild {
+        return Ok(true);
+    }
+    if !terminal {
+        return Err(MigrateError::new(2, NO_TERMINAL));
+    }
+    Ok(matches!(ask(QUESTION)?.trim(), "y" | "yes"))
 }
 
 /// Save the plan for `--persist-plan` and say where it went.
@@ -330,20 +423,38 @@ fn choose_skills(
 }
 
 /// Ask the final question. Without a terminal it is an argument error.
-fn confirm(moves: usize, folders: usize) -> Result<bool, MigrateError> {
-    if !interactive() {
+fn confirm_moves(
+    plan: &MigratePlan,
+    terminal: bool,
+    ask: impl FnOnce(&str) -> Result<String, MigrateError>,
+) -> Result<bool, MigrateError> {
+    if !terminal {
         return Err(MigrateError::new(
             2,
             "Migrate needs a terminal to ask for confirmation. Run it in a terminal, or add --no-confirm.",
         ));
     }
-    print!("Move {moves} skills and remove {folders} folders from the agent folders? [y/N] ");
+    let moves = plan.totals.move_global + plan.totals.move_scope;
+    let folders = moves + plan.totals.remove_duplicate;
+    let group = if plan.sources.is_empty() {
+        "agent"
+    } else {
+        "source"
+    };
+    let answer = ask(&format!(
+        "Move {moves} skills and remove {folders} folders from the {group} folders? [y/N]"
+    ))?;
+    Ok(is_yes(&answer))
+}
+
+fn ask_confirmation(question: &str) -> Result<String, MigrateError> {
+    print!("{question} ");
     let _ = io::stdout().flush();
     let mut answer = String::new();
     io::stdin()
         .read_line(&mut answer)
         .map_err(|error| MigrateError::new(1, format!("The answer could not be read: {error}.")))?;
-    Ok(is_yes(&answer))
+    Ok(answer)
 }
 
 fn is_yes(answer: &str) -> bool {
@@ -394,10 +505,15 @@ impl MigrateEnv for ProcessEnv {
     }
 }
 
-fn execute_search(invocation: &Invocation, resolved: &settings::Resolved, redirected: bool) -> i32 {
+fn execute_search(
+    invocation: &Invocation,
+    resolved: &settings::Resolved,
+    redirected: bool,
+    error_output: ErrorOutput,
+) -> i32 {
     let mut config = match Config::from_settings(resolved) {
         Ok(config) => config,
-        Err(error) => return emit(app::failure(&error, 1)),
+        Err(error) => return fail(&error, 1, error_output),
     };
     config.root_only = invocation.scope != Some(SkillScope::All);
     config.agent = invocation.agents.first().cloned();
@@ -429,14 +545,8 @@ fn emit(outcome: Outcome) -> i32 {
     }
 }
 
-fn fail(message: &str, code: i32, search_output: bool) -> i32 {
-    if search_output {
-        return emit(app::failure(message, code));
-    }
-    emit(Outcome {
-        line: format!("Failed: {message}"),
-        exit_code: code,
-    })
+fn fail(message: &str, code: i32, output: ErrorOutput) -> i32 {
+    emit(output.failure(message, code))
 }
 
 #[cfg(test)]
@@ -445,6 +555,95 @@ mod tests {
 
     fn parse(args: &[&str]) -> Invocation {
         cli::parse(args.iter().map(|arg| (*arg).to_owned()).collect(), true).unwrap()
+    }
+
+    #[test]
+    fn one_interactive_debug_flag_selects_pretty_output() {
+        // Only an applied, non-repeated debug flag selects pretty JSON.
+        let args = ["search", "alpha", "--debug"].map(str::to_owned);
+        let interactive = cli::parse(args.to_vec(), false).unwrap();
+        assert!(matches!(
+            ErrorOutput::Json.after_cli_parse(&interactive),
+            ErrorOutput::PrettyJson
+        ));
+        let redirected = cli::parse(args.to_vec(), true).unwrap();
+        assert!(matches!(
+            ErrorOutput::Json.after_cli_parse(&redirected),
+            ErrorOutput::Json
+        ));
+        let mut repeated = args.to_vec();
+        repeated.push("--debug".into());
+        let repeated = cli::parse(repeated, false).unwrap();
+        assert!(matches!(
+            ErrorOutput::Json.after_cli_parse(&repeated),
+            ErrorOutput::Json
+        ));
+    }
+
+    #[test]
+    fn command_parse_errors_honor_one_debug_flag() {
+        // Unknown options still report the same error with the requested indentation.
+        let args = ["search", "--debug", "--bogus"].map(str::to_owned).to_vec();
+        let Err((error, output)) = invocation_and_output(args, false, ErrorOutput::Json) else {
+            panic!("unknown option unexpectedly accepted");
+        };
+        assert_eq!(
+            error,
+            "The option `--bogus` is not supported by `search`. Remove it or use a supported option. Run `skill-finder search --help` for its options."
+        );
+        assert!(matches!(output, ErrorOutput::PrettyJson));
+    }
+
+    #[test]
+    fn a_debug_flag_after_an_invalid_option_still_formats_the_first_error() {
+        // Parsing an invalid option does not hide later output controls.
+        let args = ["search", "--bogus", "--debug"].map(str::to_owned).to_vec();
+        assert!(matches!(
+            invocation_and_output(args, false, ErrorOutput::Json),
+            Err((_, ErrorOutput::PrettyJson))
+        ));
+    }
+
+    #[test]
+    fn command_parse_errors_stay_compact_without_one_applied_debug_flag() {
+        // Redirection, repetition, and a flag-looking option value do not request indentation.
+        for (args, redirected) in [
+            (&["search", "--debug", "--bogus"][..], true),
+            (&["search", "--bogus", "--debug", "--debug"][..], false),
+            (&["search", "alpha", "--top-n", "--debug"][..], false),
+        ] {
+            let args = args.iter().map(|arg| (*arg).to_owned()).collect();
+            assert!(matches!(
+                invocation_and_output(args, redirected, ErrorOutput::Json),
+                Err((_, ErrorOutput::Json))
+            ));
+        }
+    }
+
+    #[test]
+    fn an_internal_failure_keeps_the_parsed_debug_format() {
+        // An unwinding dependency still returns one error object with the requested formatting.
+        for pretty in [false, true] {
+            let result = catch_run(|pretty_errors| {
+                pretty_errors.store(pretty, Ordering::Relaxed);
+                panic!("simulated dependency failure");
+            });
+            let Err(error) = result else {
+                panic!("dependency failure returned success");
+            };
+            assert_eq!(error.exit_code, 1);
+            let value: serde_json::Value = serde_json::from_str(&error.line).unwrap();
+            assert_eq!(
+                value["error"],
+                "The utility stopped because an internal dependency failed. Check the configuration and selected index, then retry the command."
+            );
+            let expected = if pretty {
+                serde_json::to_string_pretty(&value).unwrap()
+            } else {
+                value.to_string()
+            };
+            assert_eq!(error.line, expected);
+        }
     }
 
     #[test]
@@ -507,7 +706,6 @@ mod tests {
     fn the_first_word_names_a_command_or_is_no_command_or_an_error() {
         assert_eq!(first_command(&[]), Ok(None));
         assert_eq!(first_command(&["sta".to_owned()]), Ok(Some("stats")));
-        assert!(first_command(&["list-model".to_owned()]).is_err());
     }
 
     #[test]
@@ -539,22 +737,88 @@ mod tests {
 
     #[test]
     fn no_confirm_skips_the_final_question_and_carries_on() {
-        assert_eq!(proceed(true, 2, 3), Ok(true));
+        let request = MigrateRequest {
+            no_confirm: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            confirm_migration(&request, &MigratePlan::default(), false, |_| unreachable!()),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn rebuild_confirmation_precedes_moves_and_defaults_to_no() {
+        // A declined rebuild stops before the final question, even with --no-confirm.
+        let plan = MigratePlan {
+            index: migrate::IndexPlan {
+                rebuild_first: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let request = MigrateRequest {
+            no_confirm: true,
+            ..Default::default()
+        };
+        for answer in ["", "n", "Y", "maybe"] {
+            let mut prompts = Vec::new();
+            let confirmed = confirm_migration(&request, &plan, true, |prompt| {
+                prompts.push(prompt.to_owned());
+                Ok(answer.to_owned())
+            })
+            .unwrap();
+            assert!(!confirmed, "{answer:?}");
+            assert_eq!(
+                prompts,
+                [
+                    "The index was made by a different encoder, so all skills must be embedded again. Rebuild it first? [y/N]"
+                ]
+            );
+        }
+        let mut prompts = Vec::new();
+        assert!(
+            confirm_migration(&MigrateRequest::default(), &plan, true, |prompt| {
+                prompts.push(prompt.to_owned());
+                Ok("yes".to_owned())
+            })
+            .unwrap()
+        );
+        assert_eq!(prompts.len(), 2);
+        assert!(prompts[0].ends_with("Rebuild it first? [y/N]"));
+        assert_eq!(
+            prompts[1],
+            "Move 0 skills and remove 0 folders from the agent folders? [y/N]"
+        );
+        let force = MigrateRequest {
+            force_rebuild: true,
+            ..Default::default()
+        };
+        assert!(
+            confirm_migration(&force, &plan, true, |prompt| {
+                assert!(prompt.starts_with("Move "));
+                Ok("y".to_owned())
+            })
+            .unwrap()
+        );
     }
 
     #[test]
     fn an_unreadable_executable_location_is_exit_one_and_a_known_location_passes() {
         let path = PathBuf::from("skill-finder");
-        assert_eq!(binary_location(Ok(path.clone()), false), Ok(path));
         assert_eq!(
-            binary_location(Err(io::Error::other("gone")), false),
+            binary_location(Ok(path.clone()), ErrorOutput::Text),
+            Ok(path)
+        );
+        assert_eq!(
+            binary_location(Err(io::Error::other("gone")), ErrorOutput::Text),
             Err(1)
         );
     }
 
     #[test]
     fn literal_search_survives_dispatch() {
-        // Command selection and legacy request parsing must consume only one command keyword.
+        // Command dispatch consumes one command keyword and leaves the query intact.
         let invocation = cli::parse(vec!["search".into(), "search".into()], false).unwrap();
         let arguments = search_arguments(&invocation.search_args);
         let batch = skill_finder::protocol::parse_command_batch(&arguments, 5).unwrap();

@@ -16,14 +16,13 @@ impl Out {
         }
     }
 
-    /// One logical line. Long text wraps at a separator and never cuts a word or path.
+    /// One logical line. Wrap at a separator when it fits within the report width.
     fn line(&mut self, indent: usize, text: &str) {
         let mut pad = indent;
         let mut rest: Vec<char> = text.chars().collect();
         while pad + rest.len() > WIDTH {
             let room = WIDTH.saturating_sub(pad).max(1);
-            let cut = break_at(&rest, room);
-            let Some(cut) = cut else { break };
+            let cut = break_at(&rest, room).unwrap_or(room);
             let head: String = rest[..cut].iter().collect();
             self.push(pad, head.trim_end());
             rest = rest[cut..]
@@ -52,20 +51,20 @@ impl Out {
 fn break_at(chars: &[char], room: usize) -> Option<usize> {
     let limit = room.min(chars.len().saturating_sub(1));
     let is_break = |c: char| matches!(c, '\\' | '/' | ' ');
-    if let Some(found) = (1..=limit).rev().find(|i| is_break(chars[*i - 1])) {
-        return Some(found);
-    }
-    (limit + 1..chars.len()).find(|i| is_break(chars[*i - 1]))
+    (1..=limit).rev().find(|i| is_break(chars[*i - 1]))
 }
 
 fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-fn skill_folder<'a>(plan: &'a MigratePlan, skill: &SkillPlan) -> &'a str {
+fn skill_folder<'a>(plan: &'a MigratePlan, skill: &'a SkillPlan) -> &'a str {
+    if skill.agent.is_none() {
+        return skill.source_folder();
+    }
     plan.agents
         .iter()
-        .find(|a| a.name == skill.agent)
+        .find(|a| Some(a.name.as_str()) == skill.agent.as_deref())
         .map_or("", |a| a.skill_folder.as_str())
 }
 
@@ -112,7 +111,17 @@ fn stage_selection(out: &mut Out, plan: &MigratePlan) {
     for agent in &plan.agents {
         agent_selection_lines(out, agent);
     }
-    if plan.agents.is_empty() {
+    for source in &plan.sources {
+        out.line(
+            2,
+            &format!(
+                "{} candidates, {} selected, {} skipped",
+                source.candidates, source.selected, source.skipped
+            ),
+        );
+        out.line(10, &format!("skills {}", source.skill_folder));
+    }
+    if plan.agents.is_empty() && plan.sources.is_empty() {
         out.line(2, "none");
     }
 }
@@ -203,7 +212,7 @@ fn scope_group_lines(out: &mut Out, plan: &MigratePlan, name: &str) {
         .iter()
         .filter(|s| s.name == name && s.disposition == Disposition::MoveScope)
         .collect();
-    let agents: Vec<&str> = copies.iter().map(|s| s.agent.as_str()).collect();
+    let agents: Vec<&str> = copies.iter().map(|s| s.holder()).collect();
     let files = copies[0]
         .reason
         .clone()
@@ -218,7 +227,7 @@ fn scope_group_lines(out: &mut Out, plan: &MigratePlan, name: &str) {
             4,
             &format!(
                 "{} -> {}",
-                copy.agent,
+                copy.holder(),
                 copy.destination.clone().unwrap_or_default()
             ),
         );
@@ -236,23 +245,26 @@ fn stage_remove(out: &mut Out, plan: &MigratePlan) {
     if groups.is_empty() {
         return out.line(2, "none");
     }
-    out.line(
-        2,
-        "Identical copy kept in the root; the agent copy is removed after a verified match:",
-    );
+    let text = if plan.sources.is_empty() {
+        "Identical copy kept in the root; the agent copy is removed after a verified match:"
+    } else {
+        "Identical copy kept in the root; the source copy is removed after a verified match:"
+    };
+    out.line(2, text);
     for (folder, skills) in groups {
         out.line(4, &format!("From {folder}"));
         skills.iter().for_each(|s| out.line(6, &s.name));
     }
 }
 
-fn not_moved_groups() -> [(&'static str, &'static str, Disposition); 6] {
+fn not_moved_groups(explicit: bool) -> [(&'static str, &'static str, Disposition); 6] {
+    let conflict = if explicit {
+        "conflict (different copies of the same name)"
+    } else {
+        "conflict (the root holds a different skill of this name; nothing is overwritten)"
+    };
     [
-        (
-            "conflict (the root holds a different skill of this name; nothing is overwritten)",
-            "conflict",
-            Disposition::SkipConflict,
-        ),
+        (conflict, "conflict", Disposition::SkipConflict),
         (
             "link or junction (the agent keeps advertising it until its owner removes the link)",
             "link",
@@ -277,6 +289,8 @@ fn not_moved_line(skill: &SkillPlan) -> String {
         Disposition::SkipInvalid | Disposition::SkipUnselected => {
             format!("{}  ({reason})", skill.name)
         }
+        Disposition::SkipBootstrap if skill.name != "skill-finder" => reason,
+        Disposition::SkipConflict if skill.agent.is_none() => format!("{}  ({reason})", skill.name),
         _ => skill.name.clone(),
     }
 }
@@ -291,14 +305,15 @@ fn link_line(skill: &SkillPlan, reason: &str) -> String {
 
 /// A plugin line: the plugin name when known, and the agent that keeps it registered.
 fn plugin_line(skill: &SkillPlan) -> String {
+    let keeper = skill.agent.as_deref().unwrap_or("its owning application");
     match &skill.owner {
         Some(owner) => format!(
             "{}  (plugin: {owner}; keep it registered in {})",
-            skill.name, skill.agent
+            skill.name, keeper
         ),
         None => format!(
             "{}  (plugin package; keep it registered in {})",
-            skill.name, skill.agent
+            skill.name, keeper
         ),
     }
 }
@@ -313,7 +328,7 @@ fn stage_not_moved(out: &mut Out, plan: &MigratePlan) {
     if count == 0 {
         return out.line(2, "none");
     }
-    for (title, _, disposition) in not_moved_groups() {
+    for (title, _, disposition) in not_moved_groups(!plan.sources.is_empty()) {
         let groups = by_source(plan, &[disposition]);
         if groups.is_empty() {
             continue;
@@ -406,14 +421,33 @@ fn stage_index(out: &mut Out, plan: &MigratePlan) {
     stage_title(out, 7, &format!("Index ({})", index_mode(index)));
     if index.action == IndexAction::None {
         out.line(2, "none");
+        index_status_line(out, index);
         return out.line(2, &format!("Index path: {}", plan.index_path));
     }
     out.line(2, &index_counts_line(index));
-    out.line(2, &format!("Full rebuild needed: {}", rebuild_text(index)));
+    index_status_line(out, index);
     out.line(2, &format!("Index path: {}", plan.index_path));
     let model = index.model.clone().unwrap_or_else(|| "unknown".to_owned());
     out.line(2, &format!("Model: {model}"));
     index_entry_lines(out, index);
+}
+
+fn index_status_line(out: &mut Out, index: &IndexPlan) {
+    match index.availability() {
+        IndexAvailability::Missing => out.line(2, "Index missing: yes"),
+        IndexAvailability::Ready => out.line(2, "Index missing: no"),
+        IndexAvailability::Unusable => {
+            let reason = index.reason.as_deref().unwrap_or_default();
+            out.line(2, &format!(
+                "Index file exists but cannot be used: {reason} The build will create a new one from all skills."
+            ));
+        }
+    }
+    if index.rebuild_first {
+        out.line(2, &format!(
+            "{DIFFERENT_ENCODER} A real run will ask to rebuild it first, or rebuild it at once with --force-rebuild."
+        ));
+    }
 }
 
 /// The mode shown in the stage heading.
@@ -439,19 +473,6 @@ fn index_counts_line(index: &IndexPlan) -> String {
         scope_counts(&index.remove)
     );
     format!("{add}   {update}   {remove}")
-}
-
-/// Whether a full rebuild is needed, with the reason when one is given.
-fn rebuild_text(index: &IndexPlan) -> String {
-    if index.full_rebuild_needed {
-        let reason = index
-            .reason
-            .clone()
-            .unwrap_or_else(|| "index missing or older than schema 5".to_owned());
-        format!("yes ({reason})")
-    } else {
-        "no (schema 5)".to_owned()
-    }
 }
 
 /// One indented line per planned index entry, labelled Add, Update or Remove.
@@ -563,20 +584,21 @@ pub fn render_report(plan: &MigratePlan, report: &MigrateReport) -> String {
 }
 
 fn outcome_line(skill: &SkillPlan, report: &MigrateReport) -> String {
-    let key = format!("{}@{}", skill.name, skill.agent);
+    let key = skill.outcome_key();
     let outcome = report.outcomes.get(&key).map_or("skipped", String::as_str);
     match (outcome, &skill.reason) {
+        ("skipped", Some(reason))
+            if skill.disposition == Disposition::SkipBootstrap && skill.name != "skill-finder" =>
+        {
+            reason.clone()
+        }
         ("skipped", Some(reason)) => format!("{}: skipped ({reason})", skill.name),
         _ => format!("{}: {outcome}", skill.name),
     }
 }
 
 fn notes(out: &mut Out, plan: &MigratePlan, report: &MigrateReport) {
-    let keys: Vec<String> = plan
-        .skills
-        .iter()
-        .map(|s| format!("{}@{}", s.name, s.agent))
-        .collect();
+    let keys: Vec<String> = plan.skills.iter().map(SkillPlan::outcome_key).collect();
     let extra: Vec<(&String, &String)> = report
         .outcomes
         .iter()
@@ -617,7 +639,7 @@ mod refactor_tests {
     fn skill(name: &str, agent: &str, disposition: Disposition) -> SkillPlan {
         SkillPlan {
             name: name.to_owned(),
-            agent: agent.to_owned(),
+            agent: Some(agent.to_owned()),
             disposition,
             ..Default::default()
         }
@@ -772,7 +794,7 @@ mod refactor_tests {
         let got = text_of(|out| stage_index(out, &plan));
         assert_eq!(
             got,
-            "\nStage 7 of 7 - Index (no build; nothing moves)\n  none\n  Index path: /idx.sqlite\n"
+            "\nStage 7 of 7 - Index (no build; nothing moves)\n  none\n  Index missing: no\n  Index path: /idx.sqlite\n"
         );
     }
 
@@ -780,7 +802,7 @@ mod refactor_tests {
     fn an_incremental_index_lists_counts_entries_and_the_defaults() {
         let index = IndexPlan {
             action: IndexAction::IncrementalBuild,
-            full_rebuild_needed: true,
+            index_missing: true,
             add: vec![entry("skill-a", Some("claude")), entry("skill-c", None)],
             update: vec![entry("skill-b", None)],
             ..Default::default()
@@ -793,17 +815,15 @@ mod refactor_tests {
         let got = text_of(|out| stage_index(out, &plan));
         assert_eq!(
             got,
-            "\nStage 7 of 7 - Index (incremental; no model download)\n  Add 2 (.claude 1, global 1)   Update 1 (global 1)   Remove 0\n  Full rebuild needed: yes (index missing or older than schema 5)\n  Index path: /idx.sqlite\n  Model: unknown\n    Add skill-a (.claude)\n    Add skill-c\n    Update skill-b\n"
+            "\nStage 7 of 7 - Index (incremental; no model download)\n  Add 2 (.claude 1, global 1)   Update 1 (global 1)   Remove 0\n  Index missing: yes\n  Index path: /idx.sqlite\n  Model: unknown\n    Add skill-a (.claude)\n    Add skill-c\n    Update skill-b\n"
         );
     }
 
     #[test]
-    fn a_given_rebuild_reason_and_model_are_shown() {
+    fn an_existing_corrupt_index_is_present_in_the_report() {
         let index = IndexPlan {
             action: IndexAction::IncrementalBuild,
-            full_rebuild_needed: true,
             reason: Some("index is corrupt".to_owned()),
-            model: Some("bge-small".to_owned()),
             ..Default::default()
         };
         let plan = MigratePlan {
@@ -811,28 +831,12 @@ mod refactor_tests {
             ..Default::default()
         };
         let got = text_of(|out| stage_index(out, &plan));
+        assert!(!got.contains("  Index missing: no\n"), "{got}");
         assert!(
-            got.contains("  Full rebuild needed: yes (index is corrupt)\n"),
+            got.contains("Index file exists but cannot be used: index is corrupt"),
             "{got}"
         );
-        assert!(got.contains("  Model: bge-small\n"), "{got}");
-    }
-
-    #[test]
-    fn no_full_rebuild_is_reported_as_schema_five() {
-        let index = IndexPlan {
-            action: IndexAction::IncrementalBuild,
-            ..Default::default()
-        };
-        let plan = MigratePlan {
-            index,
-            ..Default::default()
-        };
-        let got = text_of(|out| stage_index(out, &plan));
-        assert!(
-            got.contains("  Full rebuild needed: no (schema 5)\n"),
-            "{got}"
-        );
+        assert!(got.contains("  Model: unknown\n"), "{got}");
     }
 
     #[test]
@@ -1024,19 +1028,6 @@ mod refactor_tests {
             index_counts_line(&index),
             "Add 1 (global 1)   Update 0   Remove 0"
         );
-    }
-
-    #[test]
-    fn rebuild_text_gives_the_reason_or_the_default() {
-        let needed = IndexPlan {
-            full_rebuild_needed: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            rebuild_text(&needed),
-            "yes (index missing or older than schema 5)"
-        );
-        assert_eq!(rebuild_text(&IndexPlan::default()), "no (schema 5)");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Place the Windows utility and bootstrap without indexing or acquiring models.
+Place the Windows utility and bootstrap files.
 #>
 [CmdletBinding()]
 param(
@@ -43,7 +43,6 @@ function InstallFile([string]$Source,[string]$Destination,[string]$BackupName) {
 if([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Use install.sh with a native Linux/macOS build.' }
 $InstallRoot=AbsolutePath $InstallRoot
 $SkillsRoot=AbsolutePath $SkillsRoot
-if(-not(Test-Path -LiteralPath $SkillsRoot -PathType Container)) { throw "Cannot read skills root $SkillsRoot. Supply an existing directory." }
 if(-not $IndexPath) { $IndexPath=Join-Path $SkillsRoot 'skill-finder.index.sqlite' }
 $IndexPath=AbsolutePath $IndexPath
 if(-not $SkillDirectory) { $SkillDirectory=Join-Path $InstallRoot 'skills\skill-finder' }
@@ -64,6 +63,9 @@ if(-not(Test-Path -LiteralPath $template -PathType Leaf)) { throw "Bootstrap tem
 $application=Join-Path $SkillDirectory 'scripts'
 $config=Join-Path $application 'skill-finder.toml'
 $local=Join-Path $application 'skill-finder.local.toml'
+if(-not(Test-Path -LiteralPath $SkillsRoot -PathType Container)) {
+    throw "Cannot read skills root $SkillsRoot. Supply an existing directory."
+}
 if($ReplaceConfig -and (Test-Path -LiteralPath $local)) { throw "Local overlay $local would override replacement. Review or move it before -ReplaceConfig." }
 $skillFile=Join-Path $SkillDirectory 'SKILL.md'
 $skillLicense=Join-Path $SkillDirectory 'LICENSE'
@@ -96,4 +98,4 @@ $installedExecutable = Join-Path $application 'skill-finder.exe'
 Write-Output "Installed executable: $installedExecutable"
 Write-Output "Bootstrap: $skillFile (register this directory with your agent)"
 if(Test-Path -LiteralPath $script:Backup) { Write-Output "Replaced files backed up at: $script:Backup" }
-Write-Output 'No index or model data was changed. Run the installed build --summary, stats, and search commands to finish setup.'
+Write-Output 'Run the installed build --summary, stats, and search commands to finish setup.'
