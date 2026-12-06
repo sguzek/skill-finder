@@ -1,0 +1,24 @@
+migrate-plan-build-no-root = Nie ustawiono folderu głównego umiejętności. Uruchom ponownie z opcją --skills-root PATH, na przykład: skill-finder migrate --agent claude --skills-root ./skills
+migrate-plan-build-exclude-needs-regex = Opcja --exclude jest poprawna tylko z --regex. Dodaj --regex PATTERN albo usuń --exclude.
+migrate-plan-build-regex-invalid = Wzorzec --regex jest niepoprawny. Podaj obsługiwane wyrażenie, na przykład '^(rust|python)-'.
+migrate-plan-build-regex-limit = Wzorzec --regex przekroczył obsługiwany limit dopasowania. Uprość wyrażenie i spróbuj ponownie.
+migrate-plan-build-agent-overlap = Folder agenta { $agent } ({ $folder }) nakłada się na folder główny umiejętności { $root }. Źródło i cel muszą być oddzielnymi folderami. Wybierz inny folder główny umiejętności.
+migrate-plan-build-bootstrap-name = umiejętność startowa skill-finder
+migrate-plan-build-bootstrap-case = Umiejętność { $name } nie została przeniesiona. Jej nazwa pasuje do folderu umiejętności startowej skill-finder, bez względu na wielkość liter. Aby ją przenieść, zmień nazwę folderu i uruchom migrate ponownie.
+migrate-plan-build-not-selected = nazwa niewybrana przez --regex
+migrate-plan-build-not-ticked = niezaznaczona
+migrate-plan-build-copies-differ = Wybrane foldery źródłowe zawierają różne kopie tej umiejętności. Wybierz tylko jedną kopię, aby ją przenieść.
+migrate-plan-build-root-differs = folder główny zawiera inną umiejętność o tej nazwie
+migrate-plan-build-in-scope = już w zakresie agenta
+migrate-plan-build-in-root = już w folderze głównym
+migrate-plan-build-identical-kept = zachowano identyczną kopię z { $keeper }
+migrate-plan-build-plugin-managed = zarządzana przez wtyczkę
+migrate-plan-build-preview-failed = Podgląd indeksu jest niedostępny: { $message }
+migrate-plan-build-agent-missing = Agent { $agent }: folder umiejętności { $folder } nie istnieje. Pominięto.
+migrate-plan-build-agent-redirect = Agent { $agent }: folder domowy przekierowany przez { $variable } i nieistniejący ({ $home }). Pominięto; folder domyślny nie jest używany.
+migrate-plan-build-agent-unreadable = Agent { $agent }: nie można odczytać { $folder }: { $why }. Pominięto.
+migrate-plan-build-agent-same-folder = Agent { $agent } używa tego samego folderu co { $first }. Folder jest przetwarzany raz, jako { $first }.
+migrate-plan-build-agent-discovered = Agent { $agent } został znaleziony automatycznie. Aby go zachować, dodaj tę linię do [agents.home]: { $agent } = "{ $relative }"
+migrate-plan-build-leftover-temp = Pozostały tymczasowy folder z przerwanego uruchomienia zostanie usunięty: { $path }
+migrate-plan-build-conflict-stays = Umiejętność { $name } w { $holder } pozostaje na miejscu: { $reason }.
+migrate-plan-build-bootstrap-source-missing = Źródło umiejętności startowej { $path } nie istnieje. Rzeczywiste uruchomienie kończy się kodem wyjścia 1 przed jakąkolwiek zmianą.
