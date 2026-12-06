@@ -18,13 +18,20 @@ const INDEXING: &[&str] = &["build", "rebuild"];
 const BUILD: &[&str] = &["build"];
 const AGENT_COMMANDS: &[&str] = &["search", "list", "stats", "migrate"];
 
-const OPTIONS: [OptionSpec; 22] = [
+const OPTIONS: [OptionSpec; 23] = [
     OptionSpec {
         name: "--config",
         usage: "--config PATH",
         value: true,
         commands: ALL,
         text: "(all commands) Use this configuration file. Without it, read skill-finder.toml and optional skill-finder.local.toml beside the executable. An explicit file must exist; no local overlay is loaded beside it.",
+    },
+    OptionSpec {
+        name: "--lang",
+        usage: "--lang CODE",
+        value: true,
+        commands: ALL,
+        text: "(all commands) Show messages in this language, for example en or pl. Overrides SKILL_FINDER_LANG and output.language. Without any of them, the system language is used; an unavailable language gives English.",
     },
     OptionSpec {
         name: "--index-path",

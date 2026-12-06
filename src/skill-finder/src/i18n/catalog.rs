@@ -40,11 +40,28 @@ impl Localizer {
 
 /// `pl_PL.UTF-8` -> `pl`, `PL` -> `pl`; empty input -> English.
 fn normalize(lang: &str) -> String {
-    let primary = lang.split(['_', '-', '.', '@']).next().unwrap_or_default();
-    match primary.trim().to_lowercase() {
+    match base_code(lang) {
         code if code.is_empty() => ENGLISH.to_string(),
         code => code,
     }
+}
+
+/// The lower-case language part of a locale name; empty when there is none.
+pub(super) fn base_code(lang: &str) -> String {
+    let primary = lang.split(['_', '-', '.', '@']).next().unwrap_or_default();
+    primary.trim().to_lowercase()
+}
+
+/// Whether an embedded catalogue, or a file in `override_dir`, exists for `code`.
+pub(super) fn has_language(code: &str, override_dir: Option<&Path>) -> bool {
+    embedded::CATALOGS.iter().any(|(lang, _, _)| *lang == code)
+        || override_dir.is_some_and(|dir| has_override_file(code, dir))
+}
+
+fn has_override_file(code: &str, dir: &Path) -> bool {
+    let suffix = format!(".{code}.ftl");
+    let Ok(entries) = fs::read_dir(dir) else { return false };
+    entries.filter_map(Result::ok).any(|entry| entry.file_name().to_string_lossy().ends_with(&suffix))
 }
 
 fn language_id(code: &str) -> LanguageIdentifier {

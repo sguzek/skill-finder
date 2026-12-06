@@ -4,6 +4,7 @@
 
 mod args;
 mod catalog;
+pub mod detect;
 mod ids;
 
 pub use args::Arg;
@@ -24,6 +25,11 @@ pub fn init(lang: &str) {
 /// Installs a ready-made localizer (used by tests).
 pub fn init_with(localizer: Localizer) {
     *CURRENT.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(localizer));
+}
+
+/// Whether messages exist for `code` (an embedded catalogue or an override file).
+pub fn is_available(code: &str) -> bool {
+    catalog::has_language(code, override_dir().as_deref())
 }
 
 /// Renders message `id` in the current language (English until [`init`] runs).

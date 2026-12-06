@@ -56,7 +56,7 @@ impl Fixture {
     }
 
     fn search(&self, request: Value) -> Value {
-        let mut process = Command::new(&self.binary)
+        let mut process = Command::new(&self.binary).env("SKILL_FINDER_LANG", "en")
             .arg("search")
             .env_remove("SKILL_ROOT")
             .stdin(Stdio::piped())

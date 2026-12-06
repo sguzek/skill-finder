@@ -72,7 +72,7 @@ fn site() -> Site {
 
 impl Site {
     fn run(&self, args: &[&str]) -> Output {
-        let mut process = Command::new(&self.exe)
+        let mut process = Command::new(&self.exe).env("SKILL_FINDER_LANG", "en")
             .args(args)
             .current_dir(&self.work)
             .env_remove("SKILL_ROOT")

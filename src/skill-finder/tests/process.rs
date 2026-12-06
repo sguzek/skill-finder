@@ -87,6 +87,7 @@ impl Fixture {
     }
     fn run_bytes_with_root(&self, input: &[u8], args: &[&str], set_root: bool) -> Output {
         let mut command = Command::new(&self.binary);
+        command.env("SKILL_FINDER_LANG", "en");
         command
             .args(args)
             .current_dir(self.directory.path())

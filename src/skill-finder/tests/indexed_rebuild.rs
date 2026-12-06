@@ -49,7 +49,7 @@ fn fixture(root: &Path, path: &Path) -> (Manifest, Vec<SkillRecord>) {
 fn run_rebuild(index: &Path, extra: &[&str]) -> Output {
     let config = index.with_file_name("skill-finder.toml");
     fs::write(&config, "").unwrap();
-    Command::new(env!("CARGO_BIN_EXE_skill-finder"))
+    Command::new(env!("CARGO_BIN_EXE_skill-finder")).env("SKILL_FINDER_LANG", "en")
         .args(["rebuild", "--config"])
         .arg(config)
         .arg("--index-path")

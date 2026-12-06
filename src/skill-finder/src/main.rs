@@ -6,11 +6,14 @@ mod checklist;
 use skill_finder::{
     app::{self, Input, Outcome},
     cli::{self, Invocation, Operation, SkillScope},
-    config::Config,
-    help, listing, maintenance,
+    config::{self, Config},
+    help,
+    i18n::{self, detect, msg},
+    listing, maintenance,
     migrate::{self, MigrateEnv, MigrateError, MigratePlan, MigrateRequest, persist},
     settings,
 };
+use skill_finder::t;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,11 +73,16 @@ fn catch_run(
 
 fn run(pretty_errors: &AtomicBool) -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The configuration is not read yet, so a failure before it is known is printed in the
+    // language selected from the flag, the environment and the system alone.
+    let early = detect_language(lang_flag(&args).as_deref(), None);
+    i18n::init(&early.code);
     let command = match first_command(&args) {
         Ok(command) => command,
         Err(error) => return fail(&error, 2, ErrorOutput::Text),
     };
     if help::requested(&args) {
+        warn_unsupported_language(early.unsupported, false);
         return print_help(&args);
     }
     let error_output = match command {
@@ -148,7 +156,49 @@ fn prepare(
         invocation.index.as_deref(),
     )
     .map_err(|error| fail(&error, 1, error_output))?;
+    apply_language(invocation, &resolved, error_output)?;
     Ok((resolved, plan_file))
+}
+
+/// The value of `--lang` in raw arguments, found before the arguments are parsed.
+fn lang_flag(args: &[String]) -> Option<String> {
+    args.iter().enumerate().find_map(|(index, argument)| match argument.strip_prefix("--lang=") {
+        Some(value) => Some(value.to_string()),
+        None if argument == "--lang" => args.get(index + 1).cloned(),
+        None => None,
+    })
+}
+
+fn detect_language(flag: Option<&str>, config: Option<&str>) -> detect::Detected {
+    let env = std::env::var("SKILL_FINDER_LANG").ok();
+    detect::detect(flag, env.as_deref(), config, detect::os_locale().as_deref())
+}
+
+/// Selects the language from the flag, the environment, the configuration and the system, and
+/// warns once when an explicit choice is not available.
+fn apply_language(
+    invocation: &Invocation,
+    resolved: &settings::Resolved,
+    error_output: ErrorOutput,
+) -> Result<(), i32> {
+    let configured = config::output_language(&resolved.values)
+        .map_err(|error| fail(&error, 1, error_output))?;
+    let detected = detect_language(invocation.lang.as_deref(), configured.as_deref());
+    i18n::init(&detected.code);
+    warn_unsupported_language(detected.unsupported, !matches!(error_output, ErrorOutput::Text));
+    Ok(())
+}
+
+/// Print the unavailable-language warning; JSON commands use standard error to keep their
+/// standard output clean.
+fn warn_unsupported_language(unsupported: Option<String>, to_stderr: bool) {
+    let Some(language) = unsupported else { return };
+    let line = format!("Warning: {}", t!(msg::CLI_LANGUAGE_UNSUPPORTED, language = language));
+    if to_stderr {
+        eprintln!("{line}");
+    } else {
+        println!("{line}");
+    }
 }
 
 /// The executable location, or a printed failure with exit code 1.

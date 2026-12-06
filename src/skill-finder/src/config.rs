@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 const DEFAULT_MAX_RESULTS: usize = 5;
 const MAX_RESULTS_MESSAGE: &str = "output.max_results_default must be an integer from 1 to 100. Set it to a value in that range in skill-finder.toml or skill-finder.local.toml.";
+const LANGUAGE_MESSAGE: &str = "output.language must be a string. Set it to \"auto\" or a language code such as \"en\" in skill-finder.toml or skill-finder.local.toml.";
 
 /// Effective finder configuration.
 #[derive(Clone, Debug)]
@@ -64,6 +65,17 @@ impl Config {
     pub fn identity(&self) -> Value {
         crate::granite::identity()
     }
+}
+
+/// The optional `[output] language` setting; `None` when it is not set.
+pub fn output_language(values: &toml::Value) -> Result<Option<String>, String> {
+    let Some(root_table) = values.as_table() else {
+        return Ok(None);
+    };
+    let Some(value) = consumed_section(root_table, "output")?.and_then(|table| table.get("language")) else {
+        return Ok(None);
+    };
+    value.as_str().map(|text| Some(text.to_string())).ok_or_else(|| LANGUAGE_MESSAGE.to_string())
 }
 
 fn parse_consumed(value: &toml::Value) -> Result<usize, String> {

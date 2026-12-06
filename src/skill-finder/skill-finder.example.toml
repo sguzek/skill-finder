@@ -8,3 +8,5 @@ root = "" # Infer the executable directory; SKILL_ROOT can override adjacent set
 
 [output]
 max_results_default = 5
+
+# language = "auto"   # or "en", "pl", ...

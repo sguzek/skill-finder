@@ -7,7 +7,7 @@ use std::{
 };
 
 fn run(directory: &Path, input: &[u8], args: &[&str]) -> Output {
-    let mut process = Command::new(env!("CARGO_BIN_EXE_skill-finder"))
+    let mut process = Command::new(env!("CARGO_BIN_EXE_skill-finder")).env("SKILL_FINDER_LANG", "en")
         .args(args)
         .current_dir(directory)
         .env_remove("SKILL_ROOT")

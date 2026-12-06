@@ -81,7 +81,7 @@ impl Library {
     }
 
     fn stats(&self, args: &[&str]) -> std::process::Output {
-        Command::new(&self.binary)
+        Command::new(&self.binary).env("SKILL_FINDER_LANG", "en")
             .arg("stats")
             .args(args)
             .env_remove("SKILL_ROOT")

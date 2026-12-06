@@ -35,6 +35,8 @@ pub struct Invocation {
     pub operation: Operation,
     /// Explicit application configuration file.
     pub config: Option<PathBuf>,
+    /// Output language from `--lang`.
+    pub lang: Option<String>,
     /// Explicit published index file.
     pub index: Option<PathBuf>,
     /// Source skill library override.
@@ -83,6 +85,7 @@ impl Default for Invocation {
         Self {
             operation: Operation::Search,
             config: None,
+            lang: None,
             index: None,
             skills_root: None,
             description: None,
@@ -476,7 +479,7 @@ fn apply_option(
 /// Name the group that owns an expanded option. Unknown names belong to the search group.
 fn option_group(option: &str) -> OptionGroup {
     match option {
-        "--config" | "--index-path" | "--skills-root" => OptionGroup::Location,
+        "--config" | "--index-path" | "--skills-root" | "--lang" => OptionGroup::Location,
         "--root-only" | "--all" | "--verbose" | "--regex" => OptionGroup::Listing,
         "--agent"
         | "--skill-source"
@@ -502,6 +505,7 @@ fn apply_location_option(
         "--config" => set_path(&mut invocation.config, option, value),
         "--index-path" => set_path(&mut invocation.index, option, value),
         "--skills-root" => set_path(&mut invocation.skills_root, option, value),
+        "--lang" => set_language(invocation, value),
         _ => unreachable!("expanded options are exhaustive"),
     }
 }
@@ -672,6 +676,19 @@ fn set_path(slot: &mut Option<PathBuf>, option: &str, value: Option<String>) -> 
         *slot = Some(path);
     }
     Ok(())
+}
+
+fn set_language(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
+    let value = value.expect("value options are consumed");
+    match &invocation.lang {
+        Some(previous) if previous != &value => Err(format!(
+            "The `--lang` selection conflicts with `{previous}`. Keep one language and run the command again."
+        )),
+        _ => {
+            invocation.lang = Some(value);
+            Ok(())
+        }
+    }
 }
 
 fn set_description(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
