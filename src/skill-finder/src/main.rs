@@ -199,7 +199,7 @@ fn warn_unsupported_language(unsupported: Option<String>, to_stderr: bool) {
     let Some(language) = unsupported else { return };
     let line = t!(
         msg::MAIN_WARNING,
-        message = t!(msg::CLI_LANGUAGE_UNSUPPORTED, language = language)
+        message = t!(msg::MAIN_LANGUAGE_UNSUPPORTED, language = language)
     );
     if to_stderr {
         eprintln!("{line}");

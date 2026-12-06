@@ -1,4 +1,4 @@
-cli-language-unsupported = Language "{ $language }" is not available, so English is used.
+main-language-unsupported = Language "{ $language }" is not available, so English is used.
 main-failed = Failed: { $message }
 main-warning = Warning: { $message }
 main-internal-failure = The utility stopped because an internal dependency failed. Check the configuration and selected index, then retry the command.
