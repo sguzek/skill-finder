@@ -5,6 +5,7 @@ use std::path::Path;
 #[cfg(windows)]
 use std::process::Command;
 
+use skill_finder::migrate::classify::ValidationCode;
 use skill_indexer::discovery::discover;
 use tempfile::TempDir;
 
@@ -142,12 +143,20 @@ fn reports_all_validation_failures_in_one_broken_record() {
     let result = discover(root.path(), 1, &[], &[]).unwrap();
 
     assert_eq!(result.broken.len(), 1);
-    assert!(result.broken[0].codes.contains(&"invalid_yaml".to_string()));
-    assert!(result.broken[0].codes.contains(&"missing_name".to_string()));
     assert!(
         result.broken[0]
             .codes
-            .contains(&"missing_description".to_string())
+            .contains(&ValidationCode::InvalidYaml)
+    );
+    assert!(
+        result.broken[0]
+            .codes
+            .contains(&ValidationCode::MissingName)
+    );
+    assert!(
+        result.broken[0]
+            .codes
+            .contains(&ValidationCode::MissingDescription)
     );
     assert_eq!(result.broken[0].file, "bad/SKILL.md");
     assert_eq!(result.warnings.len(), 1);

@@ -94,3 +94,16 @@ migrate-report-text-outcome-skipped = { $name }: skipped ({ $reason })
 migrate-report-text-outcome = { $name }: { $outcome }
 migrate-report-text-extra-outcome = { $key }: { $value }
 migrate-report-text-keep-root = To keep this root for search and build, set in the configuration: skills.root = '{ $root }'
+migrate-report-text-outcome-moved = moved
+migrate-report-text-outcome-removed-duplicate = removed duplicate
+migrate-report-text-outcome-skipped-word = skipped
+migrate-report-text-outcome-failed = failed
+migrate-report-text-note-create-folder = (create folder { $dest })
+migrate-report-text-note-config-seed = (configuration seed)
+migrate-report-text-note-skill-reason = { $skill } (reason)
+migrate-report-text-note-leftover = (leftover { $source })
+migrate-report-text-note-bootstrap-backup = (bootstrap backup)
+migrate-report-text-note-bootstrap = (bootstrap { $dest })
+migrate-report-text-note-closing-build = (closing build)
+migrate-report-text-note-failed = failed: { $detail }
+migrate-report-text-note-failed-exit-code = failed: exit code { $code }

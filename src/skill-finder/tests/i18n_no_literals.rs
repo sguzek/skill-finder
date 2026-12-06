@@ -546,7 +546,6 @@ fn allowlist_has_no_stale_entries() {
 }
 
 #[test]
-#[ignore = "enable when the pending conversions are done"]
 fn pending_conversions_are_empty() {
     let pending: Vec<String> = parse_allowlist(ALLOWLIST)
         .iter()

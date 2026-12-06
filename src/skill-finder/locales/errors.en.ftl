@@ -18,6 +18,7 @@ err-selected-records = The selected index file at { $path } contains invalid ski
 err-identity-mismatch = The index at { $path } was built by a different skill-finder version or encoder, so it cannot be searched. Rebuild it by running: skill-finder rebuild --index-path "{ $path }"
 err-missing-model = The local embedding model "{ $model }" is not available at { $path }. Download it by running: skill-finder build
 err-unknown-agent = The agent "{ $value }" is not supported. Use one of: { $list }, or leave the "agent" field out to search global skills only.
+err-none-indexed = (none indexed)
 err-rebuild-missing-source = Skill "{ $name }" was removed from the index because its file is gone: { $path }
 err-rebuild-invalid-source = Skill "{ $name }" was removed from the index because { $path } is no longer a valid skill: { $reason }
 err-no-valid-rebuild-skills = No recorded skill is valid any more, so nothing was changed and the previous index was kept. Run: skill-finder build

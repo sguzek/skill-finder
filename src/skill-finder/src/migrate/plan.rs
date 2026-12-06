@@ -1,7 +1,9 @@
 //! Plan and report types for named-agent and explicit-source migration.
 
+use crate::i18n::{msg, t};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 
 /// The complete plan; a dry run prints it and a real run executes it.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -155,7 +157,7 @@ pub struct SkillPlan {
     /// Planned action.
     pub disposition: Disposition,
     /// Short reason, for example `already in the root`.
-    pub reason: Option<String>,
+    pub reason: Option<SkillReason>,
     /// Destination folder, absolute, when the skill moves.
     pub destination: Option<String>,
     /// Owner or link target, when known.
@@ -177,8 +179,64 @@ impl SkillPlan {
             .unwrap_or_default()
     }
 
+    /// The reason as shown to a person; empty when the skill has none.
+    pub(crate) fn reason_text(&self) -> String {
+        self.reason
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default()
+    }
+
     pub(crate) fn outcome_key(&self) -> String {
         format!("{}@{}", self.name, self.holder())
+    }
+}
+
+/// Why the plan treats a skill as it does. The persisted plan keeps one English text per
+/// reason; the text shown to a person comes from the catalogue.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(from = "String", into = "String")]
+pub enum SkillReason {
+    /// A reason that is already a finished text.
+    Text(String),
+    /// Copies of one skill differ in these files.
+    Differs(Vec<String>),
+}
+
+const DIFFERS_PREFIX: &str = "differs: ";
+const FILE_SEPARATOR: &str = ", ";
+
+/// Reads the persisted text of a reason.
+impl From<String> for SkillReason {
+    fn from(text: String) -> Self {
+        match text.strip_prefix(DIFFERS_PREFIX) {
+            Some(files) => Self::Differs(files.split(FILE_SEPARATOR).map(str::to_owned).collect()),
+            None => Self::Text(text),
+        }
+    }
+}
+
+/// Writes the persisted text of a reason.
+impl From<SkillReason> for String {
+    fn from(reason: SkillReason) -> Self {
+        match reason {
+            SkillReason::Text(text) => text,
+            SkillReason::Differs(files) => {
+                format!("{DIFFERS_PREFIX}{}", files.join(FILE_SEPARATOR))
+            }
+        }
+    }
+}
+
+impl fmt::Display for SkillReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text(text) => f.write_str(text),
+            Self::Differs(files) => f.write_str(&t!(
+                msg::MIGRATE_PLAN_DIFFERS,
+                files = files.join(FILE_SEPARATOR)
+            )),
+        }
     }
 }
 
@@ -252,7 +310,7 @@ pub struct IndexPlan {
     /// Whether execution asks to rebuild the readable index before it moves skills.
     pub rebuild_first: bool,
     /// Why the planned build must recompute the index, when applicable.
-    pub reason: Option<String>,
+    pub reason: Option<IndexReason>,
     /// Skills the build adds.
     pub add: Vec<IndexEntry>,
     /// Skills the build updates.
@@ -263,13 +321,82 @@ pub struct IndexPlan {
     pub model: Option<String>,
 }
 
+/// Why the planned build must recompute the index. The persisted plan keeps one English text per
+/// reason; the text shown to a person comes from the catalogue.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(from = "String", into = "String")]
+pub enum IndexReason {
+    /// No index file exists at this path.
+    Missing(String),
+    /// No index file exists and there is nothing to index.
+    NoIndexOrSkills,
+    /// The index was made by a different encoder.
+    DifferentEncoder,
+    /// The index file cannot be used, for the stated finished text.
+    Other(String),
+}
+
+const MISSING_PREFIX: &str = "No index exists at ";
+const NO_INDEX_OR_SKILLS_TEXT: &str = "No index exists and there are no skills to index.";
+const DIFFERENT_ENCODER_TEXT: &str = "The index was made by a different encoder.";
+
+impl IndexReason {
+    /// The reason for a missing index file at `path`.
+    pub fn missing(path: &std::path::Path) -> Self {
+        Self::Missing(path.display().to_string())
+    }
+}
+
+/// Reads the persisted text of a reason.
+impl From<String> for IndexReason {
+    fn from(text: String) -> Self {
+        match text.as_str() {
+            NO_INDEX_OR_SKILLS_TEXT => Self::NoIndexOrSkills,
+            DIFFERENT_ENCODER_TEXT => Self::DifferentEncoder,
+            _ => match text
+                .strip_prefix(MISSING_PREFIX)
+                .and_then(|rest| rest.strip_suffix('.'))
+            {
+                Some(path) => Self::Missing(path.to_owned()),
+                None => Self::Other(text),
+            },
+        }
+    }
+}
+
+/// Writes the persisted text of a reason.
+impl From<IndexReason> for String {
+    fn from(reason: IndexReason) -> Self {
+        match reason {
+            IndexReason::Missing(path) => format!("{MISSING_PREFIX}{path}."),
+            IndexReason::NoIndexOrSkills => NO_INDEX_OR_SKILLS_TEXT.to_owned(),
+            IndexReason::DifferentEncoder => DIFFERENT_ENCODER_TEXT.to_owned(),
+            IndexReason::Other(text) => text,
+        }
+    }
+}
+
+impl fmt::Display for IndexReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing(path) => {
+                f.write_str(&t!(msg::MIGRATE_PLAN_INDEX_MISSING, path = path.as_str()))
+            }
+            Self::NoIndexOrSkills => f.write_str(&t!(msg::MIGRATE_PLAN_INDEX_NO_INDEX_OR_SKILLS)),
+            Self::DifferentEncoder => f.write_str(&t!(msg::MIGRATE_PLAN_INDEX_DIFFERENT_ENCODER)),
+            Self::Other(text) => f.write_str(text),
+        }
+    }
+}
+
 /// Derive the file state from the report fields so persisted plans render the same text.
 impl IndexPlan {
     pub(super) fn availability(&self) -> IndexAvailability {
-        match self.reason.as_deref() {
+        match &self.reason {
             _ if self.index_missing => IndexAvailability::Missing,
-            Some(NO_INDEX_OR_SKILLS) => IndexAvailability::Missing,
-            Some(reason) if reason.starts_with(MISSING_INDEX_PREFIX) => IndexAvailability::Missing,
+            Some(IndexReason::Missing(_) | IndexReason::NoIndexOrSkills) => {
+                IndexAvailability::Missing
+            }
             Some(_) if self.model.is_none() && !self.rebuild_first => IndexAvailability::Unusable,
             _ => IndexAvailability::Ready,
         }
@@ -280,14 +407,6 @@ pub(super) enum IndexAvailability {
     Ready,
     Missing,
     Unusable,
-}
-
-const MISSING_INDEX_PREFIX: &str = "No index exists at ";
-pub(crate) const NO_INDEX_OR_SKILLS: &str = "No index exists and there are no skills to index.";
-pub(crate) const DIFFERENT_ENCODER: &str = "The index was made by a different encoder.";
-
-pub(crate) fn missing_index_reason(path: &std::path::Path) -> String {
-    format!("{MISSING_INDEX_PREFIX}{}.", path.display())
 }
 
 /// A warning in the plan.
@@ -322,12 +441,73 @@ pub struct Totals {
     pub index_remove: usize,
 }
 
+/// What happened to one skill in a real run.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// The skill moved to its destination.
+    Moved,
+    /// The duplicate copy was removed.
+    RemovedDuplicate,
+    /// The skill was left in place.
+    Skipped,
+    /// The move or removal failed.
+    Failed,
+}
+
+/// What a note in the report is about.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum NoteKind {
+    /// Creating a destination folder.
+    CreateFolder(String),
+    /// Writing the default agent seed to the configuration.
+    ConfigSeed,
+    /// The reason a skill failed; holds the skill's outcome key.
+    SkillReason(String),
+    /// Removing a source folder that no planned skill owns.
+    Leftover(String),
+    /// Backing up the replaced bootstrap.
+    BootstrapBackup,
+    /// Installing the bootstrap in this folder.
+    Bootstrap(String),
+    /// The closing index build.
+    ClosingBuild,
+}
+
+/// The result a note reports.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum NoteStatus {
+    /// The step failed with this error text.
+    Failed(String),
+    /// The closing build ended with this nonzero exit code.
+    FailedExitCode(i32),
+    /// The finished reason text for a failed skill.
+    Reason(String),
+}
+
+impl NoteStatus {
+    /// Whether the note records a failed step. A reason explains a skill outcome and is not one.
+    pub fn is_failure(&self) -> bool {
+        matches!(self, Self::Failed(_) | Self::FailedExitCode(_))
+    }
+}
+
+/// One extra line of the real-run report, besides the per-skill outcomes.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Note {
+    /// What the note is about.
+    pub kind: NoteKind,
+    /// What happened.
+    pub status: NoteStatus,
+}
+
 /// Outcome of a real run.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct MigrateReport {
-    /// Final outcome of each skill, by name and agent: `moved`, `removed duplicate`,
-    /// `skipped` or `failed`.
-    pub outcomes: BTreeMap<String, String>,
+    /// Final outcome of each skill, by name and agent.
+    pub outcomes: BTreeMap<String, Outcome>,
+    /// Failed steps and failure reasons, one per subject.
+    pub notes: Vec<Note>,
     /// Totals of what happened.
     pub totals: Totals,
     /// Exit code: 0 on success, 1 when a skill or the closing build failed.

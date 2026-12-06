@@ -107,23 +107,8 @@ migrate/plan_build.rs |  --skill-source {} | command-line text that the plan rep
 migrate/plan_build.rs |  --regex {} | command-line text that the plan reports as a re-runnable command
 migrate/registry.rs | .{name}.tmp-{} | file or folder name
 protocol.rs | --top-n | command-line option syntax
+migrate/plan.rs | No index exists at  | English text that the persisted plan keeps for this reason; the person reads the catalogue message
+migrate/plan.rs | No index exists and there are no skills to index. | English text that the persisted plan keeps for this reason; the person reads the catalogue message
+migrate/plan.rs | The index was made by a different encoder. | English text that the persisted plan keeps for this reason; the person reads the catalogue message
 
 # == PENDING CONVERSION ==
-errors.rs | (none indexed) | shown to the user inside the unknown-agent error; needs a catalogue message
-migrate/classify.rs | not_a_file | machine code that indexing/discovery.rs maps to a catalogue text; should become an enum
-migrate/classify.rs | not_utf8 | machine code that indexing/discovery.rs maps to a catalogue text; should become an enum
-migrate/execute.rs | (create folder {dest}) | note key shown in the migrate report as an extra outcome line
-migrate/execute.rs | failed: {error} | note value shown in the migrate report; execute.rs tests failure with starts_with("failed")
-migrate/execute.rs | (configuration seed) | note key shown in the migrate report as an extra outcome line
-migrate/execute.rs | {} (reason) | note key shown in the migrate report as an extra outcome line
-migrate/execute.rs | (leftover {source}) | note key shown in the migrate report as an extra outcome line
-migrate/execute.rs | (bootstrap backup) | note key shown in the migrate report as an extra outcome line
-migrate/execute.rs | (bootstrap {dest}) | note key shown in the migrate report as an extra outcome line
-migrate/execute.rs | removed duplicate | outcome word shown in the migrate report and compared in execute.rs totals
-migrate/execute.rs | (closing build) | note key shown in the migrate report as an extra outcome line
-migrate/execute.rs | failed: exit code {code} | note value shown in the migrate report; execute.rs tests failure with starts_with("failed")
-migrate/execute.rs | failed: {message} | note value shown in the migrate report; execute.rs tests failure with starts_with("failed")
-migrate/plan.rs | No index exists at  | prefix matched with starts_with in IndexPlan::availability; the report shows the text
-migrate/plan.rs | No index exists and there are no skills to index. | value compared in IndexPlan::availability and shown in the migrate report
-migrate/plan.rs | The index was made by a different encoder. | value shown in the migrate report (report_text.rs uses it as an argument)
-migrate/plan_build.rs | differs: {} | reason text shown in the migrate report; report_text.rs strips the "differs: " prefix again

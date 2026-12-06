@@ -189,7 +189,10 @@ fn a_name_not_matched_by_regex_is_skipped_with_the_regex_reason() {
     let plan = plan_for(&world, &request);
     let beta = find(&plan, "beta", "claude");
     assert_eq!(beta.disposition, Disposition::SkipUnselected);
-    assert_eq!(beta.reason.as_deref(), Some("name not selected by --regex"));
+    assert_eq!(
+        beta.reason.as_ref().map(ToString::to_string).as_deref(),
+        Some("name not selected by --regex")
+    );
     assert_eq!(
         find(&plan, "alpha", "claude").disposition,
         Disposition::MoveGlobal
@@ -210,7 +213,10 @@ fn an_unticked_checklist_box_is_skipped_with_the_not_ticked_reason() {
     let plan = plan_for(&world, &request);
     let beta = find(&plan, "beta", "claude");
     assert_eq!(beta.disposition, Disposition::SkipUnselected);
-    assert_eq!(beta.reason.as_deref(), Some("not ticked"));
+    assert_eq!(
+        beta.reason.as_ref().map(ToString::to_string).as_deref(),
+        Some("not ticked")
+    );
     assert_eq!(
         find(&plan, "alpha", "claude").disposition,
         Disposition::MoveGlobal
@@ -229,7 +235,7 @@ fn an_identical_second_copy_is_kept_from_the_first_agent() {
     let kept = find(&plan, "review", "codex");
     assert_eq!(kept.disposition, Disposition::RemoveDuplicate);
     assert_eq!(
-        kept.reason.as_deref(),
+        kept.reason.as_ref().map(ToString::to_string).as_deref(),
         Some("identical copy kept from claude")
     );
     assert_eq!(find(&plan, "review", "claude").reason, None);
@@ -251,7 +257,10 @@ fn differing_copies_are_moved_into_each_agent_scope() {
             entry.destination.as_deref(),
             Some(text(&world.root.join(format!(".{agent}")).join("review")).as_str())
         );
-        assert_eq!(entry.reason.as_deref(), Some("differs: SKILL.md"));
+        assert_eq!(
+            entry.reason.as_ref().map(ToString::to_string).as_deref(),
+            Some("differs: SKILL.md")
+        );
     }
 }
 
@@ -268,7 +277,11 @@ fn a_differing_copy_already_in_its_scope_is_a_duplicate() {
     let claude_entry = find(&plan, "review", "claude");
     assert_eq!(claude_entry.disposition, Disposition::RemoveDuplicate);
     assert_eq!(
-        claude_entry.reason.as_deref(),
+        claude_entry
+            .reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
         Some("already in the agent scope")
     );
     assert_eq!(
@@ -291,7 +304,7 @@ fn a_differing_copy_clashing_with_its_scope_stays_in_place() {
     assert_eq!(entry.disposition, Disposition::SkipConflict);
     assert_eq!(entry.destination, None);
     assert_eq!(
-        entry.reason.as_deref(),
+        entry.reason.as_ref().map(ToString::to_string).as_deref(),
         Some("the root holds a different skill of this name")
     );
     assert!(warning_codes(&plan).contains(&"conflict".to_owned()));
@@ -318,7 +331,10 @@ fn a_differing_group_with_one_ticked_copy_goes_to_the_root() {
     );
     let unticked = find(&plan, "review", "codex");
     assert_eq!(unticked.disposition, Disposition::SkipUnselected);
-    assert_eq!(unticked.reason.as_deref(), Some("not ticked"));
+    assert_eq!(
+        unticked.reason.as_ref().map(ToString::to_string).as_deref(),
+        Some("not ticked")
+    );
 }
 
 #[test]
@@ -331,7 +347,10 @@ fn an_identical_copy_already_in_the_root_is_a_duplicate() {
     let plan = plan_for(&world, &world.request(&["claude"]));
     let entry = find(&plan, "review", "claude");
     assert_eq!(entry.disposition, Disposition::RemoveDuplicate);
-    assert_eq!(entry.reason.as_deref(), Some("already in the root"));
+    assert_eq!(
+        entry.reason.as_ref().map(ToString::to_string).as_deref(),
+        Some("already in the root")
+    );
     assert_eq!(
         entry.destination.as_deref(),
         Some(text(&world.root.join("review")).as_str())
@@ -350,7 +369,7 @@ fn a_skill_clashing_with_a_different_root_skill_stays_in_place() {
     assert_eq!(entry.disposition, Disposition::SkipConflict);
     assert_eq!(entry.destination, None);
     assert_eq!(
-        entry.reason.as_deref(),
+        entry.reason.as_ref().map(ToString::to_string).as_deref(),
         Some("the root holds a different skill of this name")
     );
 }

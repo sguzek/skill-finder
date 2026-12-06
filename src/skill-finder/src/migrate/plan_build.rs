@@ -231,21 +231,21 @@ fn skill_plan(c: &Candidate, named: bool) -> SkillPlan {
         Status::Movable => {}
         Status::Invalid(codes) => {
             plan.disposition = Disposition::SkipInvalid;
-            plan.reason = Some(codes.join("; "));
+            plan.reason = Some(classify::join_codes(codes).into());
         }
         Status::Link { reason, owner } => {
             plan.disposition = Disposition::SkipLink;
-            plan.reason = Some(reason.clone());
+            plan.reason = Some(reason.clone().into());
             plan.owner = owner.clone();
         }
         Status::Plugin { owner } => {
             plan.disposition = Disposition::SkipPlugin;
-            plan.reason = Some(t!(msg::MIGRATE_PLAN_BUILD_PLUGIN_MANAGED));
+            plan.reason = Some(t!(msg::MIGRATE_PLAN_BUILD_PLUGIN_MANAGED).into());
             plan.owner = owner.clone();
         }
         Status::Bootstrap => {
             plan.disposition = Disposition::SkipBootstrap;
-            plan.reason = Some(bootstrap_reason(&c.name));
+            plan.reason = Some(bootstrap_reason(&c.name).into());
         }
     }
     plan
@@ -330,7 +330,7 @@ fn destination_name(plans: &[SkillPlan], member: usize) -> String {
 
 fn mark_unselected(plans: &mut [SkillPlan], member: usize, reason: &str) {
     plans[member].disposition = Disposition::SkipUnselected;
-    plans[member].reason = Some(reason.to_owned());
+    plans[member].reason = Some(reason.to_owned().into());
 }
 
 /// Files that differ between the copies of a group. Empty unless the group differs.
@@ -346,7 +346,7 @@ fn group_files(ctx: &Ctx<'_>, class: SkillClass, group: &Group) -> Vec<String> {
 fn set_class(plan: &mut SkillPlan, class: SkillClass, files: &[String]) {
     plan.class = class;
     if !files.is_empty() {
-        plan.reason = Some(format!("differs: {}", files.join(", ")));
+        plan.reason = Some(SkillReason::Differs(files.to_vec()));
     }
 }
 
@@ -384,7 +384,7 @@ fn decide_differing(ctx: &Ctx<'_>, ticked: &[usize], plans: &mut [SkillPlan]) {
     for member in ticked {
         let plan = &mut plans[*member];
         plan.disposition = Disposition::SkipConflict;
-        plan.reason = Some(t!(msg::MIGRATE_PLAN_BUILD_COPIES_DIFFER));
+        plan.reason = Some(t!(msg::MIGRATE_PLAN_BUILD_COPIES_DIFFER).into());
     }
 }
 
@@ -405,7 +405,7 @@ fn decide_group(ctx: &Ctx<'_>, group: &Group, plans: &mut [SkillPlan]) -> Result
 
 fn conflict(plan: &mut SkillPlan) {
     plan.disposition = Disposition::SkipConflict;
-    plan.reason = Some(t!(msg::MIGRATE_PLAN_BUILD_ROOT_DIFFERS));
+    plan.reason = Some(t!(msg::MIGRATE_PLAN_BUILD_ROOT_DIFFERS).into());
     plan.destination = None;
 }
 
@@ -437,7 +437,7 @@ fn set_move(plan: &mut SkillPlan, disposition: Disposition, dest: &Path) {
 fn set_duplicate(plan: &mut SkillPlan, dest: &Path, reason: &str) {
     plan.disposition = Disposition::RemoveDuplicate;
     plan.destination = Some(paths::display(dest));
-    plan.reason = Some(reason.to_owned());
+    plan.reason = Some(reason.to_owned().into());
 }
 
 fn decide_global(ctx: &Ctx<'_>, ticked: &[usize], plans: &mut [SkillPlan]) {
@@ -1072,11 +1072,7 @@ fn conflict_warnings(plans: &[SkillPlan]) -> Vec<Warning> {
                 msg::MIGRATE_PLAN_BUILD_CONFLICT_STAYS,
                 name = p.name.as_str(),
                 holder = p.holder(),
-                reason = p
-                    .reason
-                    .as_deref()
-                    .unwrap_or_default()
-                    .trim_end_matches('.')
+                reason = p.reason_text().trim_end_matches('.')
             ),
             skill: Some(p.name.clone()),
             agent: p.agent.clone(),

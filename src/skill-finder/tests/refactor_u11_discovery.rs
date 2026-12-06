@@ -28,7 +28,13 @@ fn broken_codes(root: &Path, file: &str) -> Vec<String> {
         .broken
         .iter()
         .find(|broken| broken.file == file)
-        .map(|broken| broken.codes.clone())
+        .map(|broken| {
+            broken
+                .codes
+                .iter()
+                .map(|code| code.as_str().to_owned())
+                .collect()
+        })
         .unwrap_or_default()
 }
 

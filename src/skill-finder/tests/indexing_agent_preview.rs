@@ -198,7 +198,14 @@ fn preview_reports_a_missing_index_and_adds_everything() {
     let plan = preview(&config, &[planned(&root, None, "gamma")]).unwrap();
 
     assert!(plan.index_missing);
-    assert!(plan.reason.as_deref().unwrap().contains("No index"));
+    assert!(
+        plan.reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref()
+            .unwrap()
+            .contains("No index")
+    );
     assert_eq!(plan.add.len(), 3);
     assert_eq!(plan.action, IndexAction::IncrementalBuild);
     assert_eq!(plan.model, None);
@@ -213,7 +220,14 @@ fn preview_replaces_unsupported_schema_without_marking_the_index_missing() {
     let plan = preview(&config, &[]).unwrap();
 
     assert!(!plan.index_missing);
-    assert!(plan.reason.as_deref().unwrap().contains("schema version 4"));
+    assert!(
+        plan.reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref()
+            .unwrap()
+            .contains("schema version 4")
+    );
     assert_eq!(plan.add.len(), 2);
     assert_eq!(plan.action, IndexAction::IncrementalBuild);
 }

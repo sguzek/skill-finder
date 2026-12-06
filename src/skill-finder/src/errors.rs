@@ -94,7 +94,7 @@ pub fn missing_model(model: &str, path: &Path) -> String {
 /// Formats the unsupported `agent` selection diagnostic with the agent names the index holds.
 pub fn unknown_agent(value: &str, names: &[String]) -> String {
     let list = if names.is_empty() {
-        "(none indexed)".to_owned()
+        t!(msg::ERR_NONE_INDEXED)
     } else {
         names.join(", ")
     };

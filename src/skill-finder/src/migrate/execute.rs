@@ -4,7 +4,7 @@ use super::plan::*;
 use super::{MigrateEnv, MigrateError, classify, paths, plan_build, registry};
 use crate::i18n::{msg, t};
 use crate::settings::Resolved;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -62,7 +62,7 @@ struct State<'a> {
     failed: HashSet<usize>,
     conflicted: HashSet<usize>,
     done: HashSet<usize>,
-    notes: BTreeMap<String, String>,
+    notes: Vec<Note>,
 }
 
 /// True when the copy and the original both have the expected digest.
@@ -118,7 +118,7 @@ impl<'a> State<'a> {
             failed: HashSet::new(),
             conflicted: HashSet::new(),
             done: HashSet::new(),
-            notes: BTreeMap::new(),
+            notes: Vec::new(),
         }
     }
 
@@ -128,6 +128,11 @@ impl<'a> State<'a> {
             .as_ref()
             .and_then(|s| self.by_source.get(s))
             .copied()
+    }
+
+    /// Records a note; a later note about the same subject replaces the earlier one.
+    fn note(&mut self, kind: NoteKind, status: NoteStatus) {
+        record_note(&mut self.notes, Note { kind, status });
     }
 
     fn blocked(&self, index: usize) -> bool {
@@ -153,9 +158,9 @@ impl<'a> State<'a> {
             return;
         };
         if let Err(error) = fs::create_dir_all(dest) {
-            self.notes.insert(
-                format!("(create folder {dest})"),
-                format!("failed: {error}"),
+            self.note(
+                NoteKind::CreateFolder(dest.clone()),
+                NoteStatus::Failed(error.to_string()),
             );
         }
     }
@@ -165,10 +170,7 @@ impl<'a> State<'a> {
             return;
         };
         if let Err(error) = registry::write_seed(Path::new(dest)) {
-            self.notes.insert(
-                "(configuration seed)".to_owned(),
-                format!("failed: {error}"),
-            );
+            self.note(NoteKind::ConfigSeed, NoteStatus::Failed(error.to_string()));
         }
     }
 
@@ -190,9 +192,11 @@ impl<'a> State<'a> {
 
     fn fail(&mut self, index: usize, why: &str) {
         self.failed.insert(index);
-        let skill = &self.plan.skills[index];
-        self.notes
-            .insert(format!("{} (reason)", skill.outcome_key()), why.to_owned());
+        let key = self.plan.skills[index].outcome_key();
+        self.note(
+            NoteKind::SkillReason(key),
+            NoteStatus::Reason(why.to_owned()),
+        );
     }
 
     fn verify(&mut self, action: &FsAction) {
@@ -270,8 +274,10 @@ impl<'a> State<'a> {
     /// Removes a source folder that no planned skill owns. A failure is noted, not counted.
     fn remove_leftover(&mut self, source: &str) {
         if let Err(error) = remove_dir(Path::new(source)) {
-            self.notes
-                .insert(format!("(leftover {source})"), format!("failed: {error}"));
+            self.note(
+                NoteKind::Leftover(source.to_owned()),
+                NoteStatus::Failed(error.to_string()),
+            );
         }
     }
 
@@ -292,8 +298,10 @@ impl<'a> State<'a> {
             return;
         }
         if let Err(error) = copy_dir(Path::new(source), Path::new(dest)) {
-            self.notes
-                .insert("(bootstrap backup)".to_owned(), format!("failed: {error}"));
+            self.note(
+                NoteKind::BootstrapBackup,
+                NoteStatus::Failed(error.to_string()),
+            );
         }
     }
 
@@ -308,28 +316,39 @@ impl<'a> State<'a> {
             .with_file_name(format!("skill-finder.installing-{}", self.env.run_id()));
         if let Err(error) = replace_with_copy(source, &tmp, dest) {
             let _ = remove_dir(&tmp);
-            self.notes
-                .insert(format!("(bootstrap {dest})"), format!("failed: {error}"));
+            self.note(
+                NoteKind::Bootstrap(dest.clone()),
+                NoteStatus::Failed(error.to_string()),
+            );
         }
     }
 
-    fn outcome(&self, index: usize) -> &'static str {
+    fn outcome(&self, index: usize) -> Outcome {
         let skill = &self.plan.skills[index];
         match skill.disposition {
-            Disposition::MoveGlobal | Disposition::MoveScope => self.change_outcome(index, "moved"),
-            Disposition::RemoveDuplicate => self.change_outcome(index, "removed duplicate"),
-            _ => "skipped",
+            Disposition::MoveGlobal | Disposition::MoveScope => {
+                self.change_outcome(index, Outcome::Moved)
+            }
+            Disposition::RemoveDuplicate => self.change_outcome(index, Outcome::RemovedDuplicate),
+            _ => Outcome::Skipped,
         }
     }
 
-    fn change_outcome(&self, index: usize, done: &'static str) -> &'static str {
+    fn change_outcome(&self, index: usize, done: Outcome) -> Outcome {
         if self.done.contains(&index) {
             return done;
         }
         if self.conflicted.contains(&index) {
-            return "skipped";
+            return Outcome::Skipped;
         }
-        "failed"
+        Outcome::Failed
+    }
+}
+
+fn record_note(notes: &mut Vec<Note>, note: Note) {
+    match notes.iter_mut().find(|existing| existing.kind == note.kind) {
+        Some(slot) => *slot = note,
+        None => notes.push(note),
     }
 }
 
@@ -357,7 +376,7 @@ pub fn run(
     let totals = tally_outcomes(plan, &state, &mut report);
     let failed = any_failed(&state, &report);
     let build_failed = finish_build(plan, resolved, &state, &mut report);
-    report.outcomes.extend(state.notes);
+    report.notes.extend(state.notes);
     report.totals = totals;
     report.exit_code = i32::from(failed || build_failed);
     Ok(report)
@@ -405,14 +424,12 @@ fn tally_outcomes(plan: &MigratePlan, state: &State<'_>, report: &mut MigrateRep
     for (index, skill) in plan.skills.iter().enumerate() {
         let outcome = state.outcome(index);
         match (outcome, skill.disposition) {
-            ("moved", Disposition::MoveGlobal) => totals.move_global += 1,
-            ("moved", _) => totals.move_scope += 1,
-            ("removed duplicate", _) => totals.remove_duplicate += 1,
+            (Outcome::Moved, Disposition::MoveGlobal) => totals.move_global += 1,
+            (Outcome::Moved, _) => totals.move_scope += 1,
+            (Outcome::RemovedDuplicate, _) => totals.remove_duplicate += 1,
             _ => totals.not_moved += 1,
         }
-        report
-            .outcomes
-            .insert(skill.outcome_key(), outcome.to_owned());
+        report.outcomes.insert(skill.outcome_key(), outcome);
     }
     totals
 }
@@ -422,8 +439,8 @@ fn any_failed(state: &State<'_>, report: &MigrateReport) -> bool {
     let notes_failed = state
         .notes
         .iter()
-        .any(|(key, value)| key != "(configuration seed)" && value.starts_with("failed"));
-    notes_failed || report.outcomes.values().any(|o| o == "failed")
+        .any(|note| note.kind != NoteKind::ConfigSeed && note.status.is_failure());
+    notes_failed || report.outcomes.values().any(|o| *o == Outcome::Failed)
 }
 
 fn finish_build(
@@ -437,20 +454,18 @@ fn finish_build(
     }
     match closing_build(plan, resolved) {
         Ok(0) => false,
-        Ok(code) => {
-            report.outcomes.insert(
-                "(closing build)".to_owned(),
-                format!("failed: exit code {code}"),
-            );
-            true
-        }
-        Err(message) => {
-            report
-                .outcomes
-                .insert("(closing build)".to_owned(), format!("failed: {message}"));
-            true
-        }
+        Ok(code) => closing_build_failed(report, NoteStatus::FailedExitCode(code)),
+        Err(message) => closing_build_failed(report, NoteStatus::Failed(message)),
     }
+}
+
+/// Notes the failed closing build and returns true.
+fn closing_build_failed(report: &mut MigrateReport, status: NoteStatus) -> bool {
+    report.notes.push(Note {
+        kind: NoteKind::ClosingBuild,
+        status,
+    });
+    true
 }
 
 #[cfg(test)]
@@ -546,7 +561,12 @@ mod refactor_tests {
         let missing = std::env::temp_dir().join("skill-finder-u3-no-such-source-xyz");
         state.move_copy(0, &missing.to_string_lossy(), "dest-unused");
         assert!(state.failed.contains(&0));
-        assert!(state.notes["@ (reason)"].starts_with("rename failed: "));
+        let subject = NoteKind::SkillReason("@".to_owned());
+        let reason = state.notes.iter().find(|n| n.kind == subject);
+        assert!(matches!(
+            reason.map(|n| &n.status),
+            Some(NoteStatus::Reason(text)) if text.starts_with("rename failed: ")
+        ));
     }
 
     #[test]
@@ -562,8 +582,9 @@ mod refactor_tests {
         assert!(state.notes.is_empty());
         let missing = dir.join("nothing").to_string_lossy().into_owned();
         state.remove_leftover(&missing);
-        let note = &state.notes[&format!("(leftover {missing})")];
-        assert!(note.starts_with("failed: "));
+        assert_eq!(state.notes.len(), 1);
+        assert_eq!(state.notes[0].kind, NoteKind::Leftover(missing));
+        assert!(matches!(state.notes[0].status, NoteStatus::Failed(_)));
     }
 
     #[test]
@@ -588,18 +609,20 @@ mod refactor_tests {
         let mut state = State::new(&plan, &env);
         let mut report = MigrateReport::default();
         assert!(!any_failed(&state, &report));
-        state
-            .notes
-            .insert("(configuration seed)".to_owned(), "failed: x".to_owned());
+        state.note(NoteKind::ConfigSeed, NoteStatus::Failed("x".to_owned()));
         assert!(!any_failed(&state, &report));
-        state
-            .notes
-            .insert("(bootstrap x)".to_owned(), "failed: x".to_owned());
+        state.note(
+            NoteKind::SkillReason("a@b".to_owned()),
+            NoteStatus::Reason("copy failed: x".to_owned()),
+        );
+        assert!(!any_failed(&state, &report));
+        state.note(
+            NoteKind::Bootstrap("x".to_owned()),
+            NoteStatus::Failed("x".to_owned()),
+        );
         assert!(any_failed(&state, &report));
         state.notes.clear();
-        report
-            .outcomes
-            .insert("a@b".to_owned(), "failed".to_owned());
+        report.outcomes.insert("a@b".to_owned(), Outcome::Failed);
         assert!(any_failed(&state, &report));
     }
 
@@ -617,7 +640,7 @@ mod refactor_tests {
         let mut report = MigrateReport::default();
         let totals = tally_outcomes(&plan, &state, &mut report);
         assert_eq!(totals.not_moved, 1);
-        assert_eq!(report.outcomes["a@b"], "skipped");
+        assert_eq!(report.outcomes["a@b"], Outcome::Skipped);
     }
 
     #[test]

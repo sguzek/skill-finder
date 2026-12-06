@@ -7,13 +7,60 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
+/// Why a skill folder or its `SKILL.md` is invalid. [`ValidationCode::as_str`] is the stable
+/// spelling that plans and discovery warnings print.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ValidationCode {
+    /// The folder cannot be read.
+    Unreadable,
+    /// `SKILL.md` is missing or is not a regular file.
+    NotAFile,
+    /// `SKILL.md` cannot be read as UTF-8 text.
+    NotUtf8,
+    /// There is no frontmatter block.
+    NoFrontmatter,
+    /// The frontmatter block never closes.
+    UnclosedFrontmatter,
+    /// The frontmatter is not valid YAML.
+    InvalidYaml,
+    /// The frontmatter has no name.
+    MissingName,
+    /// The frontmatter has no description.
+    MissingDescription,
+    /// The name differs from the folder name.
+    NameMismatch,
+}
+
+impl ValidationCode {
+    /// The stable machine spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unreadable => "unreadable",
+            Self::NotAFile => "not_a_file",
+            Self::NotUtf8 => "not_utf8",
+            Self::NoFrontmatter => "no_frontmatter",
+            Self::UnclosedFrontmatter => "unclosed_frontmatter",
+            Self::InvalidYaml => "invalid_yaml",
+            Self::MissingName => "missing_name",
+            Self::MissingDescription => "missing_description",
+            Self::NameMismatch => "name_mismatch",
+        }
+    }
+}
+
+/// The codes in their machine spelling, separated by `; `.
+pub fn join_codes(codes: &[ValidationCode]) -> String {
+    let spelled: Vec<&str> = codes.iter().map(|code| code.as_str()).collect();
+    spelled.join("; ")
+}
+
 /// What kind of candidate a folder is.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Status {
     /// A valid skill that may move.
     Movable,
     /// An invalid skill, with its failure codes.
-    Invalid(Vec<String>),
+    Invalid(Vec<ValidationCode>),
     /// A link or junction, or a folder that holds one.
     Link {
         reason: String,
@@ -155,7 +202,7 @@ fn read_folder(agent: &str, name: &str, path: &Path) -> Option<Candidate> {
     let mut files = BTreeMap::new();
     let mut link = None;
     if walk(path, path, &mut files, &mut link).is_err() {
-        let codes = vec!["unreadable".to_owned()];
+        let codes = vec![ValidationCode::Unreadable];
         return Some(candidate(agent, name, path, Status::Invalid(codes)));
     }
     if let Some(link) = link {
@@ -231,55 +278,58 @@ pub fn is_valid_skill(dir: &Path) -> bool {
 }
 
 /// Validate a `SKILL.md` under the discovery rules; `Err` holds the failure codes.
-pub fn validate_skill_md(file: &Path, folder: &str) -> Result<(), Vec<String>> {
-    let meta = fs::symlink_metadata(file).map_err(|_| vec!["not_a_file".to_owned()])?;
+pub fn validate_skill_md(file: &Path, folder: &str) -> Result<(), Vec<ValidationCode>> {
+    let meta = fs::symlink_metadata(file).map_err(|_| vec![ValidationCode::NotAFile])?;
     if !meta.is_file() {
-        return Err(vec!["not_a_file".to_owned()]);
+        return Err(vec![ValidationCode::NotAFile]);
     }
-    let bytes = fs::read(file).map_err(|_| vec!["not_utf8".to_owned()])?;
-    let raw = String::from_utf8(bytes).map_err(|_| vec!["not_utf8".to_owned()])?;
+    let bytes = fs::read(file).map_err(|_| vec![ValidationCode::NotUtf8])?;
+    let raw = String::from_utf8(bytes).map_err(|_| vec![ValidationCode::NotUtf8])?;
     validate_text(&raw, folder)
 }
 
-fn validate_text(raw: &str, folder: &str) -> Result<(), Vec<String>> {
+fn validate_text(raw: &str, folder: &str) -> Result<(), Vec<ValidationCode>> {
     let Some(front) = frontmatter(raw) else {
-        return Err(vec![missing_frontmatter_code(raw).to_owned()]);
+        return Err(vec![missing_frontmatter_code(raw)]);
     };
     let (value, mut codes) = parse_front(front);
     let name = yaml_string(&value, "name");
     codes.extend(missing_field_codes(&value, name.as_deref()));
     if name_mismatches(name.as_deref(), folder) {
-        codes.push("name_mismatch".to_owned());
+        codes.push(ValidationCode::NameMismatch);
     }
     if codes.is_empty() { Ok(()) } else { Err(codes) }
 }
 
 /// The code for a file whose frontmatter block is absent (`no_frontmatter`) or never closed.
-fn missing_frontmatter_code(raw: &str) -> &'static str {
+fn missing_frontmatter_code(raw: &str) -> ValidationCode {
     let closed = raw.starts_with("---\n") || raw.starts_with("---\r\n");
     if closed {
-        "unclosed_frontmatter"
+        ValidationCode::UnclosedFrontmatter
     } else {
-        "no_frontmatter"
+        ValidationCode::NoFrontmatter
     }
 }
 
 /// The parsed frontmatter, or a null value and the `invalid_yaml` code when it does not parse.
-fn parse_front(front: &str) -> (serde_yaml_ng::Value, Vec<String>) {
+fn parse_front(front: &str) -> (serde_yaml_ng::Value, Vec<ValidationCode>) {
     match serde_yaml_ng::from_str::<serde_yaml_ng::Value>(front) {
         Ok(value) => (value, Vec::new()),
-        Err(_) => (serde_yaml_ng::Value::Null, vec!["invalid_yaml".to_owned()]),
+        Err(_) => (
+            serde_yaml_ng::Value::Null,
+            vec![ValidationCode::InvalidYaml],
+        ),
     }
 }
 
 /// The `missing_name` and `missing_description` codes, in that order.
-fn missing_field_codes(value: &serde_yaml_ng::Value, name: Option<&str>) -> Vec<String> {
+fn missing_field_codes(value: &serde_yaml_ng::Value, name: Option<&str>) -> Vec<ValidationCode> {
     let mut codes = Vec::new();
     if name.is_none_or(str::is_empty) {
-        codes.push("missing_name".to_owned());
+        codes.push(ValidationCode::MissingName);
     }
     if yaml_string(value, "description").is_none_or(|d| d.is_empty()) {
-        codes.push("missing_description".to_owned());
+        codes.push(ValidationCode::MissingDescription);
     }
     codes
 }
@@ -357,14 +407,14 @@ mod refactor_tests {
 
     #[test]
     fn a_missing_frontmatter_code_is_unclosed_only_when_a_dash_line_opens_it() {
-        assert_eq!(missing_frontmatter_code("x"), "no_frontmatter");
+        assert_eq!(missing_frontmatter_code("x"), ValidationCode::NoFrontmatter);
         assert_eq!(
             missing_frontmatter_code("---\nname: a"),
-            "unclosed_frontmatter"
+            ValidationCode::UnclosedFrontmatter
         );
         assert_eq!(
             missing_frontmatter_code("---\r\nname: a"),
-            "unclosed_frontmatter"
+            ValidationCode::UnclosedFrontmatter
         );
     }
 
@@ -372,7 +422,7 @@ mod refactor_tests {
     fn unparsable_frontmatter_gives_null_and_the_invalid_yaml_code() {
         let (value, codes) = parse_front("name: [");
         assert_eq!(value, serde_yaml_ng::Value::Null);
-        assert_eq!(codes, vec!["invalid_yaml".to_owned()]);
+        assert_eq!(codes, vec![ValidationCode::InvalidYaml]);
     }
 
     #[test]
@@ -387,7 +437,10 @@ mod refactor_tests {
         let value = serde_yaml_ng::Value::Null;
         assert_eq!(
             missing_field_codes(&value, None),
-            vec!["missing_name".to_owned(), "missing_description".to_owned()]
+            vec![
+                ValidationCode::MissingName,
+                ValidationCode::MissingDescription
+            ]
         );
     }
 
@@ -402,7 +455,7 @@ mod refactor_tests {
         let (value, _) = parse_front("description: d");
         assert_eq!(
             missing_field_codes(&value, Some("")),
-            vec!["missing_name".to_owned()]
+            vec![ValidationCode::MissingName]
         );
     }
 
@@ -414,15 +467,15 @@ mod refactor_tests {
         assert!(name_mismatches(Some("a"), "b"));
     }
 
-    fn failure(codes: &[&str]) -> Result<(), Vec<String>> {
-        Err(codes.iter().map(|c| (*c).to_owned()).collect())
+    fn failure(codes: &[ValidationCode]) -> Result<(), Vec<ValidationCode>> {
+        Err(codes.to_vec())
     }
 
     #[test]
     fn a_text_without_a_frontmatter_block_gives_no_frontmatter() {
         assert_eq!(
             validate_text("# Title\n", "a"),
-            failure(&["no_frontmatter"])
+            failure(&[ValidationCode::NoFrontmatter])
         );
     }
 
@@ -430,7 +483,7 @@ mod refactor_tests {
     fn an_unclosed_frontmatter_block_with_lf_gives_unclosed_frontmatter() {
         assert_eq!(
             validate_text("---\nname: a\n", "a"),
-            failure(&["unclosed_frontmatter"])
+            failure(&[ValidationCode::UnclosedFrontmatter])
         );
     }
 
@@ -438,7 +491,7 @@ mod refactor_tests {
     fn an_unclosed_frontmatter_block_with_crlf_gives_unclosed_frontmatter() {
         assert_eq!(
             validate_text("---\r\nname: a\r\n", "a"),
-            failure(&["unclosed_frontmatter"])
+            failure(&[ValidationCode::UnclosedFrontmatter])
         );
     }
 
@@ -446,7 +499,7 @@ mod refactor_tests {
     fn a_dash_line_without_a_line_break_gives_no_frontmatter() {
         assert_eq!(
             validate_text("---name: a", "a"),
-            failure(&["no_frontmatter"])
+            failure(&[ValidationCode::NoFrontmatter])
         );
     }
 
@@ -461,38 +514,57 @@ mod refactor_tests {
         let raw = "---\nname: [\n---\n";
         assert_eq!(
             validate_text(raw, "x"),
-            failure(&["invalid_yaml", "missing_name", "missing_description"])
+            failure(&[
+                ValidationCode::InvalidYaml,
+                ValidationCode::MissingName,
+                ValidationCode::MissingDescription
+            ])
         );
     }
 
     #[test]
     fn a_missing_name_is_reported() {
         let raw = "---\ndescription: d\n---\n";
-        assert_eq!(validate_text(raw, "a"), failure(&["missing_name"]));
+        assert_eq!(
+            validate_text(raw, "a"),
+            failure(&[ValidationCode::MissingName])
+        );
     }
 
     #[test]
     fn an_empty_name_is_missing_and_is_not_also_a_mismatch() {
         let raw = "---\nname: ''\ndescription: d\n---\n";
-        assert_eq!(validate_text(raw, "a"), failure(&["missing_name"]));
+        assert_eq!(
+            validate_text(raw, "a"),
+            failure(&[ValidationCode::MissingName])
+        );
     }
 
     #[test]
     fn a_name_that_is_not_text_is_missing() {
         let raw = "---\nname: 5\ndescription: d\n---\n";
-        assert_eq!(validate_text(raw, "a"), failure(&["missing_name"]));
+        assert_eq!(
+            validate_text(raw, "a"),
+            failure(&[ValidationCode::MissingName])
+        );
     }
 
     #[test]
     fn a_missing_description_is_reported() {
         let raw = "---\nname: a\n---\n";
-        assert_eq!(validate_text(raw, "a"), failure(&["missing_description"]));
+        assert_eq!(
+            validate_text(raw, "a"),
+            failure(&[ValidationCode::MissingDescription])
+        );
     }
 
     #[test]
     fn an_empty_description_is_missing() {
         let raw = "---\nname: a\ndescription: ''\n---\n";
-        assert_eq!(validate_text(raw, "a"), failure(&["missing_description"]));
+        assert_eq!(
+            validate_text(raw, "a"),
+            failure(&[ValidationCode::MissingDescription])
+        );
     }
 
     #[test]
@@ -500,14 +572,20 @@ mod refactor_tests {
         let raw = "---\nother: 1\n---\n";
         assert_eq!(
             validate_text(raw, "a"),
-            failure(&["missing_name", "missing_description"])
+            failure(&[
+                ValidationCode::MissingName,
+                ValidationCode::MissingDescription
+            ])
         );
     }
 
     #[test]
     fn a_name_that_differs_from_the_folder_is_a_mismatch() {
         let raw = "---\nname: a\ndescription: d\n---\n";
-        assert_eq!(validate_text(raw, "b"), failure(&["name_mismatch"]));
+        assert_eq!(
+            validate_text(raw, "b"),
+            failure(&[ValidationCode::NameMismatch])
+        );
     }
 
     #[test]

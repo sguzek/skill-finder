@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::i18n::{msg, t};
+use crate::migrate::classify::{ValidationCode, join_codes};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use unicode_normalization::UnicodeNormalization;
 
@@ -35,7 +36,7 @@ pub struct BrokenSkill {
     /// Root-relative path to the broken `SKILL.md`.
     pub file: String,
     /// All applicable validation failure codes.
-    pub codes: Vec<String>,
+    pub codes: Vec<ValidationCode>,
 }
 
 /// A discovery warning for a broken, nested, or duplicate skill.
@@ -300,7 +301,7 @@ pub(crate) enum SkillCheck {
         raw: String,
     },
     /// The file fails validation with these codes.
-    Broken(Vec<String>),
+    Broken(Vec<ValidationCode>),
 }
 
 /// Records the `SKILL.md` of one folder as a valid skill, a broken skill, or nothing.
@@ -318,7 +319,7 @@ fn consider_skill(
     let check = if meta.file_type().is_file() {
         check_skill_file(&path, folder_name(dir))?
     } else {
-        SkillCheck::Broken(vec!["not_a_file".to_string()])
+        SkillCheck::Broken(vec![ValidationCode::NotAFile])
     };
     match check {
         SkillCheck::Valid {
@@ -356,28 +357,36 @@ pub(crate) fn read_recorded_skill(path: &Path) -> Result<Option<SkillCheck>, Str
         let folder = path.parent().map_or("", folder_name);
         check_skill_file(path, folder)?
     } else {
-        SkillCheck::Broken(vec!["not_a_file".into()])
+        SkillCheck::Broken(vec![ValidationCode::NotAFile])
     };
     Ok(Some(check))
 }
 
 /// Translate discovery's validation codes for a human-facing rebuild warning.
-pub(crate) fn describe_validation(codes: &[String]) -> String {
+pub(crate) fn describe_validation(codes: &[ValidationCode]) -> String {
     codes
         .iter()
-        .map(|code| match code.as_str() {
-            "not_a_file" => t!(msg::INDEXING_DISCOVERY_VALIDATION_NOT_A_FILE),
-            "not_utf8" => t!(msg::INDEXING_DISCOVERY_VALIDATION_NOT_UTF8),
-            "no_frontmatter" => t!(msg::INDEXING_DISCOVERY_VALIDATION_NO_FRONTMATTER),
-            "unclosed_frontmatter" => t!(msg::INDEXING_DISCOVERY_VALIDATION_UNCLOSED_FRONTMATTER),
-            "invalid_yaml" => t!(msg::INDEXING_DISCOVERY_VALIDATION_INVALID_YAML),
-            "missing_name" => t!(msg::INDEXING_DISCOVERY_VALIDATION_MISSING_NAME),
-            "missing_description" => t!(msg::INDEXING_DISCOVERY_VALIDATION_MISSING_DESCRIPTION),
-            "name_mismatch" => t!(msg::INDEXING_DISCOVERY_VALIDATION_NAME_MISMATCH),
-            _ => t!(msg::INDEXING_DISCOVERY_VALIDATION_FAILED),
-        })
+        .map(|code| describe_code(*code))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn describe_code(code: ValidationCode) -> String {
+    match code {
+        ValidationCode::NotAFile => t!(msg::INDEXING_DISCOVERY_VALIDATION_NOT_A_FILE),
+        ValidationCode::NotUtf8 => t!(msg::INDEXING_DISCOVERY_VALIDATION_NOT_UTF8),
+        ValidationCode::NoFrontmatter => t!(msg::INDEXING_DISCOVERY_VALIDATION_NO_FRONTMATTER),
+        ValidationCode::UnclosedFrontmatter => {
+            t!(msg::INDEXING_DISCOVERY_VALIDATION_UNCLOSED_FRONTMATTER)
+        }
+        ValidationCode::InvalidYaml => t!(msg::INDEXING_DISCOVERY_VALIDATION_INVALID_YAML),
+        ValidationCode::MissingName => t!(msg::INDEXING_DISCOVERY_VALIDATION_MISSING_NAME),
+        ValidationCode::MissingDescription => {
+            t!(msg::INDEXING_DISCOVERY_VALIDATION_MISSING_DESCRIPTION)
+        }
+        ValidationCode::NameMismatch => t!(msg::INDEXING_DISCOVERY_VALIDATION_NAME_MISMATCH),
+        ValidationCode::Unreadable => t!(msg::INDEXING_DISCOVERY_VALIDATION_FAILED),
+    }
 }
 
 /// Reads a skill file and validates its contents; an error only when the file cannot be read.
@@ -385,7 +394,7 @@ fn check_skill_file(path: &Path, folder: &str) -> Result<SkillCheck, String> {
     let bytes =
         fs::read(path).map_err(|_| t!(msg::INDEXING_DISCOVERY_SKILL_UNREADABLE, path = path))?;
     let Ok(raw) = String::from_utf8(bytes) else {
-        return Ok(SkillCheck::Broken(vec!["not_utf8".into()]));
+        return Ok(SkillCheck::Broken(vec![ValidationCode::NotUtf8]));
     };
     match validate(&raw, folder) {
         Ok((name, description)) => Ok(SkillCheck::Valid {
@@ -427,19 +436,19 @@ fn record_valid(
 }
 
 /// Adds a broken skill and its warning; a record without codes is left out.
-fn record_broken(out: &mut Discovery, file: String, codes: Vec<String>) {
+fn record_broken(out: &mut Discovery, file: String, codes: Vec<ValidationCode>) {
     if codes.is_empty() {
         return;
     }
     out.warnings.push(Warning {
         file: file.clone(),
-        message: codes.join("; "),
+        message: join_codes(&codes),
     });
     out.broken.push(BrokenSkill { file, codes });
 }
 
 /// Validates the text of a skill file; `Err` carries every failure code found.
-fn validate(raw: &str, folder: &str) -> Result<(String, String), Vec<String>> {
+fn validate(raw: &str, folder: &str) -> Result<(String, String), Vec<ValidationCode>> {
     let mut codes = Vec::new();
     let Some(frontmatter) = frontmatter(raw, &mut codes) else {
         return Err(codes);
@@ -455,11 +464,11 @@ fn validate(raw: &str, folder: &str) -> Result<(String, String), Vec<String>> {
 }
 
 /// Parses frontmatter text as YAML; invalid YAML adds `invalid_yaml` and yields an empty value.
-fn parse_yaml(frontmatter: &str, codes: &mut Vec<String>) -> serde_yaml_ng::Value {
+fn parse_yaml(frontmatter: &str, codes: &mut Vec<ValidationCode>) -> serde_yaml_ng::Value {
     match serde_yaml_ng::from_str::<serde_yaml_ng::Value>(frontmatter) {
         Ok(value) => value,
         Err(_) => {
-            codes.push("invalid_yaml".into());
+            codes.push(ValidationCode::InvalidYaml);
             serde_yaml_ng::Value::Null
         }
     }
@@ -470,16 +479,16 @@ fn check_required_fields(
     name: Option<&str>,
     description: Option<&str>,
     folder: &str,
-    codes: &mut Vec<String>,
+    codes: &mut Vec<ValidationCode>,
 ) {
     if name.is_none_or(str::is_empty) {
-        codes.push("missing_name".into());
+        codes.push(ValidationCode::MissingName);
     }
     if description.is_none_or(str::is_empty) {
-        codes.push("missing_description".into());
+        codes.push(ValidationCode::MissingDescription);
     }
     if name_mismatches(name, folder) {
-        codes.push("name_mismatch".into());
+        codes.push(ValidationCode::NameMismatch);
     }
 }
 
@@ -489,13 +498,13 @@ fn name_mismatches(name: Option<&str>, folder: &str) -> bool {
 }
 
 /// The text between the opening and closing frontmatter fences; a missing fence adds a code.
-fn frontmatter<'a>(raw: &'a str, codes: &mut Vec<String>) -> Option<&'a str> {
+fn frontmatter<'a>(raw: &'a str, codes: &mut Vec<ValidationCode>) -> Option<&'a str> {
     let Some(rest) = after_opening_fence(raw) else {
-        codes.push("no_frontmatter".into());
+        codes.push(ValidationCode::NoFrontmatter);
         return None;
     };
     let Some(end) = closing_fence_offset(rest) else {
-        codes.push("unclosed_frontmatter".into());
+        codes.push(ValidationCode::UnclosedFrontmatter);
         return None;
     };
     Some(&rest[..end])

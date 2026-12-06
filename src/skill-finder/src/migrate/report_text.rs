@@ -267,6 +267,14 @@ fn joined_agents(agents: &[&str]) -> String {
     })
 }
 
+/// The files in which the copies of a skill differ.
+fn differing_files(copy: &SkillPlan) -> String {
+    match &copy.reason {
+        Some(SkillReason::Differs(files)) => files.join(", "),
+        _ => copy.reason_text(),
+    }
+}
+
 /// The heading for one skill that differs between agents, then one line per agent copy.
 fn scope_group_lines(out: &mut Out, plan: &MigratePlan, name: &str) {
     let copies: Vec<&SkillPlan> = plan
@@ -275,11 +283,7 @@ fn scope_group_lines(out: &mut Out, plan: &MigratePlan, name: &str) {
         .filter(|s| s.name == name && s.disposition == Disposition::MoveScope)
         .collect();
     let agents: Vec<&str> = copies.iter().map(|s| s.holder()).collect();
-    let files = copies[0]
-        .reason
-        .clone()
-        .unwrap_or_default()
-        .replace("differs: ", "");
+    let files = differing_files(copies[0]);
     out.line(
         2,
         &t!(
@@ -369,7 +373,7 @@ fn skill_with_reason(skill: &SkillPlan, reason: &str) -> String {
 }
 
 fn not_moved_line(skill: &SkillPlan) -> String {
-    let reason = skill.reason.clone().unwrap_or_default();
+    let reason = skill.reason_text();
     match skill.disposition {
         Disposition::SkipLink => link_line(skill, &reason),
         Disposition::SkipPlugin => plugin_line(skill),
@@ -587,7 +591,11 @@ fn index_status_line(out: &mut Out, index: &IndexPlan) {
         IndexAvailability::Missing => out.line(2, &t!(msg::MIGRATE_REPORT_TEXT_INDEX_MISSING_YES)),
         IndexAvailability::Ready => out.line(2, &t!(msg::MIGRATE_REPORT_TEXT_INDEX_MISSING_NO)),
         IndexAvailability::Unusable => {
-            let reason = index.reason.as_deref().unwrap_or_default();
+            let reason = index
+                .reason
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default();
             out.line(
                 2,
                 &t!(msg::MIGRATE_REPORT_TEXT_INDEX_UNUSABLE, reason = reason),
@@ -599,7 +607,7 @@ fn index_status_line(out: &mut Out, index: &IndexPlan) {
             2,
             &t!(
                 msg::MIGRATE_REPORT_TEXT_INDEX_REBUILD_FIRST,
-                encoder = DIFFERENT_ENCODER
+                encoder = IndexReason::DifferentEncoder.to_string()
             ),
         );
     }
@@ -778,7 +786,7 @@ pub fn render_report(plan: &MigratePlan, report: &MigrateReport) -> String {
             out.line(2, &outcome_line(skill, report));
         }
     }
-    notes(&mut out, plan, report);
+    notes(&mut out, report);
     let t = &report.totals;
     out.blank();
     out.line(
@@ -803,45 +811,106 @@ pub fn render_report(plan: &MigratePlan, report: &MigrateReport) -> String {
 }
 
 fn outcome_line(skill: &SkillPlan, report: &MigrateReport) -> String {
-    let key = skill.outcome_key();
-    let outcome = report.outcomes.get(&key).map_or("skipped", String::as_str);
+    let outcome = report
+        .outcomes
+        .get(&skill.outcome_key())
+        .copied()
+        .unwrap_or(Outcome::Skipped);
     match (outcome, &skill.reason) {
-        ("skipped", Some(reason))
+        (Outcome::Skipped, Some(reason))
             if skill.disposition == Disposition::SkipBootstrap && skill.name != "skill-finder" =>
         {
-            reason.clone()
+            reason.to_string()
         }
-        ("skipped", Some(reason)) => t!(
+        (Outcome::Skipped, Some(reason)) => t!(
             msg::MIGRATE_REPORT_TEXT_OUTCOME_SKIPPED,
             name = skill.name.as_str(),
-            reason = reason.as_str()
+            reason = reason.to_string()
         ),
         _ => t!(
             msg::MIGRATE_REPORT_TEXT_OUTCOME,
             name = skill.name.as_str(),
-            outcome = outcome
+            outcome = outcome_word(outcome)
         ),
     }
 }
 
-fn notes(out: &mut Out, plan: &MigratePlan, report: &MigrateReport) {
-    let keys: Vec<String> = plan.skills.iter().map(SkillPlan::outcome_key).collect();
-    let extra: Vec<(&String, &String)> = report
-        .outcomes
+fn outcome_word(outcome: Outcome) -> String {
+    match outcome {
+        Outcome::Moved => t!(msg::MIGRATE_REPORT_TEXT_OUTCOME_MOVED),
+        Outcome::RemovedDuplicate => t!(msg::MIGRATE_REPORT_TEXT_OUTCOME_REMOVED_DUPLICATE),
+        Outcome::Skipped => t!(msg::MIGRATE_REPORT_TEXT_OUTCOME_SKIPPED_WORD),
+        Outcome::Failed => t!(msg::MIGRATE_REPORT_TEXT_OUTCOME_FAILED),
+    }
+}
+
+fn note_subject(kind: &NoteKind) -> String {
+    match kind {
+        NoteKind::CreateFolder(dest) => {
+            t!(
+                msg::MIGRATE_REPORT_TEXT_NOTE_CREATE_FOLDER,
+                dest = dest.as_str()
+            )
+        }
+        NoteKind::ConfigSeed => t!(msg::MIGRATE_REPORT_TEXT_NOTE_CONFIG_SEED),
+        NoteKind::SkillReason(skill) => {
+            t!(
+                msg::MIGRATE_REPORT_TEXT_NOTE_SKILL_REASON,
+                skill = skill.as_str()
+            )
+        }
+        NoteKind::Leftover(source) => {
+            t!(
+                msg::MIGRATE_REPORT_TEXT_NOTE_LEFTOVER,
+                source = source.as_str()
+            )
+        }
+        NoteKind::BootstrapBackup => t!(msg::MIGRATE_REPORT_TEXT_NOTE_BOOTSTRAP_BACKUP),
+        NoteKind::Bootstrap(dest) => {
+            t!(
+                msg::MIGRATE_REPORT_TEXT_NOTE_BOOTSTRAP,
+                dest = dest.as_str()
+            )
+        }
+        NoteKind::ClosingBuild => t!(msg::MIGRATE_REPORT_TEXT_NOTE_CLOSING_BUILD),
+    }
+}
+
+fn note_result(status: &NoteStatus) -> String {
+    match status {
+        NoteStatus::Failed(detail) => {
+            t!(
+                msg::MIGRATE_REPORT_TEXT_NOTE_FAILED,
+                detail = detail.as_str()
+            )
+        }
+        NoteStatus::FailedExitCode(code) => t!(
+            msg::MIGRATE_REPORT_TEXT_NOTE_FAILED_EXIT_CODE,
+            code = i64::from(*code)
+        ),
+        NoteStatus::Reason(text) => text.clone(),
+    }
+}
+
+/// The notes in the order of their subject text, after a blank line.
+fn notes(out: &mut Out, report: &MigrateReport) {
+    let mut lines: Vec<(String, String)> = report
+        .notes
         .iter()
-        .filter(|(k, _)| !keys.contains(k))
+        .map(|note| (note_subject(&note.kind), note_result(&note.status)))
         .collect();
-    if extra.is_empty() {
+    if lines.is_empty() {
         return;
     }
+    lines.sort();
     out.blank();
-    for (key, value) in extra {
+    for (key, value) in lines {
         out.line(
             0,
             &t!(
                 msg::MIGRATE_REPORT_TEXT_EXTRA_OUTCOME,
-                key = key.as_str(),
-                value = value.as_str()
+                key = key,
+                value = value
             ),
         );
     }
@@ -1063,7 +1132,7 @@ mod refactor_tests {
     fn an_existing_corrupt_index_is_present_in_the_report() {
         let index = IndexPlan {
             action: IndexAction::IncrementalBuild,
-            reason: Some("index is corrupt".to_owned()),
+            reason: Some(IndexReason::Other("index is corrupt".to_owned())),
             ..Default::default()
         };
         let plan = MigratePlan {
@@ -1082,10 +1151,10 @@ mod refactor_tests {
     #[test]
     fn copies_of_one_skill_in_several_agents_share_one_heading() {
         let mut copy_a = skill("x", "claude", Disposition::MoveScope);
-        copy_a.reason = Some("differs: SKILL.md".to_owned());
+        copy_a.reason = Some(SkillReason::Differs(vec!["SKILL.md".to_owned()]));
         copy_a.destination = Some("/a".to_owned());
         let mut copy_b = skill("x", "codex", Disposition::MoveScope);
-        copy_b.reason = Some("differs: SKILL.md".to_owned());
+        copy_b.reason = Some(SkillReason::Differs(vec!["SKILL.md".to_owned()]));
         copy_b.destination = Some("/b".to_owned());
         let plan = MigratePlan {
             skills: vec![
@@ -1178,14 +1247,14 @@ mod refactor_tests {
     fn a_link_shows_the_owner_it_points_at() {
         let mut link = skill("x", "claude", Disposition::SkipLink);
         link.owner = Some("/o".to_owned());
-        link.reason = Some("owned elsewhere".to_owned());
+        link.reason = Some("owned elsewhere".to_owned().into());
         assert_eq!(not_moved_line(&link), "x -> /o (owned elsewhere)");
     }
 
     #[test]
     fn a_link_without_a_known_owner_shows_only_the_reason() {
         let mut link = skill("x", "claude", Disposition::SkipLink);
-        link.reason = Some("already in the root".to_owned());
+        link.reason = Some("already in the root".to_owned().into());
         assert_eq!(not_moved_line(&link), "x (already in the root)");
     }
 
@@ -1211,9 +1280,9 @@ mod refactor_tests {
     #[test]
     fn invalid_and_unselected_skills_show_their_reason() {
         let mut invalid = skill("x", "claude", Disposition::SkipInvalid);
-        invalid.reason = Some("bad".to_owned());
+        invalid.reason = Some("bad".to_owned().into());
         let mut unselected = skill("x", "claude", Disposition::SkipUnselected);
-        unselected.reason = Some("not chosen".to_owned());
+        unselected.reason = Some("not chosen".to_owned().into());
         assert_eq!(not_moved_line(&invalid), "x  (bad)");
         assert_eq!(not_moved_line(&unselected), "x  (not chosen)");
     }
@@ -1299,7 +1368,7 @@ mod refactor_tests {
     #[test]
     fn scope_group_lines_write_the_heading_and_each_copy() {
         let mut copy = skill("x", "claude", Disposition::MoveScope);
-        copy.reason = Some("differs: SKILL.md".to_owned());
+        copy.reason = Some(SkillReason::Differs(vec!["SKILL.md".to_owned()]));
         copy.destination = Some("/a".to_owned());
         let plan = MigratePlan {
             skills: vec![copy],

@@ -18,8 +18,9 @@ use crate::settings::Resolved;
 use std::path::PathBuf;
 
 pub use plan::{
-    AgentPlan, Disposition, FsAction, FsOp, IndexAction, IndexEntry, IndexPlan, MigratePlan,
-    MigrateReport, Selection, SelectionMode, SkillClass, SkillPlan, SourcePlan, Totals, Warning,
+    AgentPlan, Disposition, FsAction, FsOp, IndexAction, IndexEntry, IndexPlan, IndexReason,
+    MigratePlan, MigrateReport, Note, NoteKind, NoteStatus, Outcome, Selection, SelectionMode,
+    SkillClass, SkillPlan, SkillReason, SourcePlan, Totals, Warning,
 };
 
 /// Parsed `migrate` arguments, with file selectors already resolved to absolute paths.

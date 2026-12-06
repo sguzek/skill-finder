@@ -787,7 +787,7 @@ fn preview_wanted(
         BuildInput::Missing => {
             plan.index_missing = !wanted.is_empty();
             if wanted.is_empty() {
-                plan.reason = Some(crate::migrate::plan::NO_INDEX_OR_SKILLS.into());
+                plan.reason = Some(crate::migrate::plan::IndexReason::NoIndexOrSkills);
             }
             mark_all_added(&mut plan, wanted);
         }
@@ -809,14 +809,14 @@ fn migrate_build_input(path: &Path) -> BuildInput {
 }
 
 fn index_availability(path: &Path, input: &BuildInput) -> crate::migrate::plan::IndexPlan {
-    use crate::migrate::plan::{IndexPlan, missing_index_reason};
+    use crate::migrate::plan::{IndexPlan, IndexReason};
     match input {
         BuildInput::Missing => IndexPlan {
-            reason: Some(missing_index_reason(path)),
+            reason: Some(IndexReason::missing(path)),
             ..Default::default()
         },
         BuildInput::Invalid(reason) => IndexPlan {
-            reason: Some(reason.clone()),
+            reason: Some(IndexReason::Other(reason.clone())),
             ..Default::default()
         },
         BuildInput::Ready((manifest, _)) => {
@@ -826,7 +826,7 @@ fn index_availability(path: &Path, input: &BuildInput) -> crate::migrate::plan::
                     .as_str()
                     .map(str::to_owned),
                 rebuild_first,
-                reason: rebuild_first.then(|| crate::migrate::plan::DIFFERENT_ENCODER.to_owned()),
+                reason: rebuild_first.then_some(IndexReason::DifferentEncoder),
                 ..Default::default()
             }
         }

@@ -3,7 +3,7 @@
 mod migrate_support;
 
 use migrate_support::*;
-use skill_finder::migrate::{self, Disposition, FsOp, SkillClass};
+use skill_finder::migrate::{self, Disposition, FsOp, NoteKind, Outcome, SkillClass};
 use std::fs;
 
 fn find<'a>(plan: &'a migrate::MigratePlan, name: &str, agent: &str) -> &'a migrate::SkillPlan {
@@ -132,6 +132,8 @@ fn a_skill_that_differs_only_by_an_extra_reference_file_is_differing() {
     assert!(
         find(&plan, "review", "codex")
             .reason
+            .as_ref()
+            .map(ToString::to_string)
             .as_deref()
             .unwrap()
             .contains("reference.md")
@@ -260,7 +262,10 @@ fn a_junction_to_the_root_and_one_elsewhere_are_reported_and_never_moved() {
     let plan = migrate::plan(&world.dry(&["claude"]), &world.resolved(), &world.env).unwrap();
     let in_root = find(&plan, "shared-lint", "claude");
     assert_eq!(in_root.disposition, Disposition::SkipLink);
-    assert_eq!(in_root.reason.as_deref(), Some("already in the root"));
+    assert_eq!(
+        in_root.reason.as_ref().map(ToString::to_string).as_deref(),
+        Some("already in the root")
+    );
     assert!(
         in_root
             .owner
@@ -270,7 +275,10 @@ fn a_junction_to_the_root_and_one_elsewhere_are_reported_and_never_moved() {
             .contains("shared-lint")
     );
     let other = find(&plan, "elsewhere", "claude");
-    assert_eq!(other.reason.as_deref(), Some("owned elsewhere"));
+    assert_eq!(
+        other.reason.as_ref().map(ToString::to_string).as_deref(),
+        Some("owned elsewhere")
+    );
     assert!(plan.fs_actions.iter().all(|a| a.op != FsOp::Remove));
 }
 
@@ -287,7 +295,10 @@ fn a_folder_that_contains_a_link_is_skipped_with_the_link_named() {
     let plan = migrate::plan(&world.dry(&["claude"]), &world.resolved(), &world.env).unwrap();
     let entry = find(&plan, "tooling", "claude");
     assert_eq!(entry.disposition, Disposition::SkipLink);
-    assert_eq!(entry.reason.as_deref(), Some("contains a link"));
+    assert_eq!(
+        entry.reason.as_ref().map(ToString::to_string).as_deref(),
+        Some("contains a link")
+    );
     assert!(entry.owner.as_deref().unwrap().contains("linked"));
 }
 
@@ -330,7 +341,15 @@ fn an_invalid_skill_is_reported_with_its_failure_codes_and_not_moved() {
     let plan = migrate::plan(&world.dry(&["claude"]), &world.resolved(), &world.env).unwrap();
     let entry = find(&plan, "broken", "claude");
     assert_eq!(entry.disposition, Disposition::SkipInvalid);
-    assert!(entry.reason.as_deref().unwrap().contains("no_frontmatter"));
+    assert!(
+        entry
+            .reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref()
+            .unwrap()
+            .contains("no_frontmatter")
+    );
 }
 
 #[test]
@@ -661,7 +680,12 @@ fn a_failing_closing_build_keeps_the_moves_and_the_earlier_index_and_exits_1() {
     fs::write(&index, b"earlier index").unwrap();
     let report = run(&world, &world.request(&["claude"]));
     assert_eq!(report.exit_code, 1);
-    assert!(report.outcomes["(closing build)"].starts_with("failed"));
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.kind == NoteKind::ClosingBuild && note.status.is_failure())
+    );
     assert_eq!(fs::read(&index).unwrap(), b"earlier index");
     assert!(world.root.join("alpha/SKILL.md").is_file());
 }
@@ -673,7 +697,12 @@ fn nothing_moved_means_no_build_and_exit_code_0() {
     world.agent_skills(".claude");
     let report = run(&world, &world.request(&["claude"]));
     assert_eq!(report.exit_code, 0);
-    assert!(!report.outcomes.contains_key("(closing build)"));
+    assert!(
+        report
+            .notes
+            .iter()
+            .all(|note| note.kind != NoteKind::ClosingBuild)
+    );
 }
 
 #[test]
@@ -747,7 +776,7 @@ fn a_destination_that_appears_meanwhile_becomes_a_conflict_and_the_source_stays(
     let plan = migrate::plan(&request, &resolved, &world.env).unwrap();
     skill(&world.root, "alpha", "appeared later", &[]);
     let report = migrate::execute(&plan, &resolved, &world.env).unwrap();
-    assert_eq!(report.outcomes["alpha@claude"], "skipped");
+    assert_eq!(report.outcomes["alpha@claude"], Outcome::Skipped);
     assert!(claude.join("alpha/SKILL.md").is_file());
     assert!(
         fs::read_to_string(world.root.join("alpha/SKILL.md"))
@@ -773,8 +802,8 @@ fn a_source_that_changes_after_planning_fails_verification_and_stays_in_place() 
     let plan = migrate::plan(&request, &resolved, &world.env).unwrap();
     fs::write(alpha.join("extra.txt"), "changed after planning").unwrap();
     let report = migrate::execute(&plan, &resolved, &world.env).unwrap();
-    assert_eq!(report.outcomes["alpha@claude"], "failed");
-    assert_eq!(report.outcomes["beta@claude"], "moved");
+    assert_eq!(report.outcomes["alpha@claude"], Outcome::Failed);
+    assert_eq!(report.outcomes["beta@claude"], Outcome::Moved);
     assert_eq!(report.exit_code, 1);
     assert!(alpha.join("SKILL.md").is_file());
     assert!(!world.root.join("alpha").exists());
@@ -841,7 +870,11 @@ fn an_absent_index_without_wanted_skills_is_still_reported_as_missing() {
     assert_eq!(plan.index.action, migrate::IndexAction::None);
     assert!(!plan.index.index_missing);
     assert_eq!(
-        plan.index.reason.as_deref(),
+        plan.index
+            .reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
         Some("No index exists and there are no skills to index.")
     );
     assert!(migrate::render_text(&plan).contains("  Index missing: yes\n"));

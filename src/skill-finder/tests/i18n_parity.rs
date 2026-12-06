@@ -266,17 +266,53 @@ fn reference_check_matches_whole_tokens_only() {
     assert!(!is_referenced("t!(msg::ERR_AB)", "ERR_A"));
 }
 
+/// The text of every `.rs` file under the crate's `tests` folder.
+fn test_text() -> String {
+    let mut files = Vec::new();
+    rust_files(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests"),
+        &mut files,
+    );
+    files
+        .iter()
+        .map(|f| fs::read_to_string(f).expect("read test source"))
+        .collect()
+}
+
+/// The text of every catalogue file, where one message may use another as `{ id }`.
+fn catalogue_text() -> String {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+    fs::read_dir(dir)
+        .expect("read locales folder")
+        .flatten()
+        .map(|entry| fs::read_to_string(entry.path()).expect("read catalogue"))
+        .collect()
+}
+
+/// True when a catalogue message refers to the message as `{ id }`.
+fn is_term_referenced(catalogues: &str, name: &str) -> bool {
+    let id = name.to_lowercase().replace('_', "-");
+    catalogues.contains(&format!("{{ {id} }}"))
+}
+
 #[test]
-#[ignore = "enable after all areas are converted"]
+fn term_check_matches_whole_references_only() {
+    assert!(is_term_referenced("a = { err-a } b", "ERR_A"));
+    assert!(!is_term_referenced("a = { err-ab }", "ERR_A"));
+}
+
+#[test]
 fn every_message_constant_is_used() {
-    let source = source_text();
+    let sources = [source_text(), test_text()];
+    let catalogues = catalogue_text();
     let dead: Vec<String> = constant_names()
         .into_iter()
-        .filter(|n| !is_referenced(&source, n))
+        .filter(|n| !sources.iter().any(|text| is_referenced(text, n)))
+        .filter(|n| !is_term_referenced(&catalogues, n))
         .collect();
     assert!(
         dead.is_empty(),
-        "message constants never used outside src/i18n:\n{}",
+        "message constants used by no program source, test or catalogue message:\n{}",
         dead.join("\n")
     );
 }
