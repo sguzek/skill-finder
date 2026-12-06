@@ -1,5 +1,6 @@
 //! Append-only diagnostics and build warning counts for the skill indexer.
 
+use crate::i18n::{msg, t};
 use chrono::{SecondsFormat, Utc};
 use std::{
     fs, io,
@@ -30,12 +31,14 @@ impl Logger {
     /// Appends one RFC3339 UTC record, rotating an oversized current log first.
     pub fn write(&self, severity: &str, path: Option<&str>, message: &str) -> Result<(), String> {
         if !matches!(severity, "INFO" | "WARN" | "ERROR") {
-            return Err(format!(
-                "Cannot write index log: severity {severity:?} is invalid; use INFO, WARN, or ERROR."
+            return Err(t!(
+                msg::INDEXING_LOGGING_INVALID_SEVERITY,
+                severity = format!("{severity:?}")
             ));
         }
         if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).map_err(|e| io_error("create log directory", parent, &e))?;
+            fs::create_dir_all(parent)
+                .map_err(|e| io_error(msg::INDEXING_LOGGING_OP_CREATE_DIRECTORY, parent, &e))?;
         }
         self.rotate_if_needed()?;
         self.append(severity, path, message)
@@ -57,9 +60,9 @@ impl Logger {
             .create(true)
             .append(true)
             .open(&self.path)
-            .map_err(|e| io_error("open log", &self.path, &e))?;
+            .map_err(|e| io_error(msg::INDEXING_LOGGING_OP_OPEN, &self.path, &e))?;
         file.write_all(record.as_bytes())
-            .map_err(|e| io_error("write log", &self.path, &e))
+            .map_err(|e| io_error(msg::INDEXING_LOGGING_OP_WRITE, &self.path, &e))
     }
 
     /// Counts WARN records in the most recent build bracketed by BUILD START and BUILD COMPLETE.
@@ -100,7 +103,11 @@ impl Logger {
         match fs::metadata(&self.path) {
             Ok(metadata) => Ok(Some(metadata.len())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(io_error("inspect log", &self.path, &error)),
+            Err(error) => Err(io_error(
+                msg::INDEXING_LOGGING_OP_INSPECT,
+                &self.path,
+                &error,
+            )),
         }
     }
 
@@ -113,7 +120,8 @@ impl Logger {
         }
         let first = self.path.with_file_name(ROTATIONS[0]);
         remove_if_exists(&first)?;
-        fs::rename(&self.path, &first).map_err(|e| io_error("rotate log", &self.path, &e))
+        fs::rename(&self.path, &first)
+            .map_err(|e| io_error(msg::INDEXING_LOGGING_OP_ROTATE, &self.path, &e))
     }
 
     /// Moves archive `index` one slot older when it exists.
@@ -124,7 +132,8 @@ impl Logger {
         }
         let destination = self.path.with_file_name(ROTATIONS[index + 1]);
         remove_if_exists(&destination)?;
-        fs::rename(&source, &destination).map_err(|e| io_error("rotate log", &source, &e))
+        fs::rename(&source, &destination)
+            .map_err(|e| io_error(msg::INDEXING_LOGGING_OP_ROTATE, &source, &e))
     }
 }
 
@@ -133,14 +142,11 @@ fn read_log_text(path: &Path) -> Result<Option<String>, String> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(io_error("read log", path, &error)),
+        Err(error) => return Err(io_error(msg::INDEXING_LOGGING_OP_READ, path, &error)),
     };
-    String::from_utf8(bytes).map(Some).map_err(|_| {
-        format!(
-            "Cannot read index log {}: it contains invalid UTF-8; inspect or replace the damaged log file.",
-            path.display()
-        )
-    })
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| t!(msg::INDEXING_LOGGING_INVALID_UTF8, path = path.display()))
 }
 
 /// Tracks the build markers while the log lines are read in order.
@@ -181,7 +187,7 @@ impl BuildScan {
 /// Prints non-sensitive debug output only when `SKILL_INDEXER_DEBUG=1`.
 pub fn debug(message: &str) {
     if std::env::var("SKILL_INDEXER_DEBUG").as_deref() == Ok("1") {
-        println!("Debug: {message}");
+        println!("{}", t!(msg::INDEXING_LOGGING_DEBUG, message = message));
     }
 }
 
@@ -189,13 +195,20 @@ fn remove_if_exists(path: &Path) -> Result<(), String> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(io_error("remove old log rotation", path, &error)),
+        Err(error) => Err(io_error(
+            msg::INDEXING_LOGGING_OP_REMOVE_ROTATION,
+            path,
+            &error,
+        )),
     }
 }
 
-fn io_error(operation: &str, path: &Path, error: &io::Error) -> String {
-    format!(
-        "Cannot {operation} at {}: {error}; check the path and its permissions, then retry the indexer command.",
-        path.display()
+/// `operation_id` is the message id of the operation name, translated as a whole.
+fn io_error(operation_id: &str, path: &Path, error: &io::Error) -> String {
+    t!(
+        msg::INDEXING_LOGGING_IO_ERROR,
+        operation = t!(operation_id),
+        path = path.display(),
+        error = error.to_string()
     )
 }
