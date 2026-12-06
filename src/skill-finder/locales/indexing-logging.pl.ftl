@@ -1,0 +1,11 @@
+indexing-logging-invalid-severity = Nie można zapisać dziennika indeksu: poziom { $severity } jest nieprawidłowy; użyj INFO, WARN lub ERROR.
+indexing-logging-invalid-utf8 = Nie można odczytać dziennika indeksu { $path }: zawiera nieprawidłowy UTF-8; sprawdź lub zastąp uszkodzony plik dziennika.
+indexing-logging-io-error = Nie można { $operation } w { $path }: { $error }; sprawdź ścieżkę i jej uprawnienia, a potem ponów polecenie indeksowania.
+indexing-logging-op-create-directory = utworzyć folder dziennika
+indexing-logging-op-open = otworzyć dziennik
+indexing-logging-op-write = zapisać dziennik
+indexing-logging-op-inspect = sprawdzić dziennik
+indexing-logging-op-rotate = obrócić dziennik
+indexing-logging-op-read = odczytać dziennik
+indexing-logging-op-remove-rotation = usunąć starą kopię rotacji dziennika
+indexing-logging-debug = Debug: { $message }

@@ -1,0 +1,11 @@
+indexing-config-invalid-setting = Konfiguracja zawiera nieprawidłowe ustawienie lub wartość. Sprawdź ustawienia umiejętności w wybranych plikach konfiguracji.
+indexing-config-root-unresolvable = Nie można rozwiązać --skills-root względem folderu wywołania. Podaj ścieżkę dostępnego folderu umiejętności.
+indexing-config-root-relative = skills.root musi być ścieżką bezwzględną, a { $path } jest względna. Ustaw skills.root lub SKILL_ROOT na bezwzględną ścieżkę folderu.
+indexing-config-root-missing = Nie można znaleźć folderu umiejętności: { $path } nie istnieje lub nie można go odczytać. Ustaw skills.root w wybranym pliku konfiguracji albo ustaw zmienną środowiskową SKILL_ROOT.
+indexing-config-unsafe-glob = { $setting } zawiera niebezpieczny wzorzec ścieżki { $pattern }. Usuń ścieżki bezwzględne i składniki odwołujące się do folderu nadrzędnego.
+indexing-config-invalid-glob = { $setting } zawiera nieprawidłowy wzorzec. Popraw składnię wzorca w konfiguracji.
+indexing-config-root-not-table = Korzeń konfiguracji musi być tabelą TOML. Popraw skill-finder.toml lub skill-finder.local.toml.
+indexing-config-section-not-table = { $section } musi być tabelą. Popraw tę sekcję w skill-finder.toml lub skill-finder.local.toml.
+indexing-config-field-not-string = { $section }.{ $name } musi być ciągiem znaków. Popraw to ustawienie w skill-finder.toml lub skill-finder.local.toml.
+indexing-config-field-not-list = { $section }.{ $name } musi być tablicą ciągów znaków. Popraw to ustawienie w skill-finder.toml lub skill-finder.local.toml.
+indexing-config-depth-invalid = skills.discovery_depth musi być nieujemną liczbą całkowitą. Ustaw 0 dla nieograniczonej głębokości albo dodatnią liczbę poziomów.
