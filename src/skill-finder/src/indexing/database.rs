@@ -1,6 +1,7 @@
 //! SQLite snapshot serialization and validation for the indexer.
 
 use crate::granite;
+use crate::i18n::{msg, t};
 use crate::indexing::index::{Manifest, SCHEMA_VERSION, SkillRecord};
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
@@ -10,7 +11,6 @@ use std::io::Read;
 use std::path::Path;
 
 const EXTENSION_VERSION: &str = "0.1.9";
-const BUILD_REMEDY: &str = " Run skill-finder build to create a usable index.";
 const MANDATORY: [&str; 6] = [
     "embedding_parameters",
     "built_at",
@@ -35,15 +35,22 @@ fn register_extension() {
 }
 
 fn fail(path: &Path, message: &str) -> String {
-    format!("SQLite index {} {message}.{BUILD_REMEDY}", path.display())
+    t!(
+        msg::INDEXING_DATABASE_FAILURE,
+        path = path,
+        reason = message,
+        remedy = t!(msg::INDEXING_DATABASE_BUILD_REMEDY)
+    )
 }
 
 /// Give read errors from the index-only command a remedy that can recreate the index.
 pub(crate) fn build_remedy(path: &Path, error: &str) -> String {
-    let reason = error.strip_suffix(BUILD_REMEDY).unwrap_or(error);
-    format!(
-        "{reason} Run skill-finder build --index-path \"{}\" to create a usable index.",
-        path.display()
+    let remedy = format!(" {}", t!(msg::INDEXING_DATABASE_BUILD_REMEDY));
+    let reason = error.strip_suffix(&remedy).unwrap_or(error);
+    t!(
+        msg::INDEXING_DATABASE_INDEX_PATH_REMEDY,
+        reason = reason,
+        path = path
     )
 }
 
@@ -129,7 +136,10 @@ fn check_manifest_counts(
     records: &[SkillRecord],
 ) -> Result<(), String> {
     if manifest.schema_version != SCHEMA_VERSION || manifest.skill_count != records.len() {
-        return Err(fail(path, "has inconsistent schema version or skill count"));
+        return Err(fail(
+            path,
+            &t!(msg::INDEXING_DATABASE_REASON_INCONSISTENT_VERSION_COUNT),
+        ));
     }
     Ok(())
 }
@@ -153,10 +163,7 @@ fn check_vectors(
             )
         })
     {
-        return Err(fail(
-            path,
-            "contains empty, non-finite, or inconsistent vectors",
-        ));
+        return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_BAD_VECTORS)));
     }
     Ok(dimensions)
 }
@@ -178,14 +185,24 @@ fn valid_vector_bytes(bytes: &[u8], dimensions: usize) -> bool {
 
 /// Create the SQLite file and switch it to the rollback journal mode.
 fn open_writer(path: &Path) -> Result<Connection, String> {
-    let connection = Connection::open(path)
-        .map_err(|error| fail(path, &format!("could not be created: {error}")))?;
+    let connection = Connection::open(path).map_err(|error| {
+        fail(
+            path,
+            &t!(
+                msg::INDEXING_DATABASE_REASON_CREATE_FAILED,
+                error = error.to_string()
+            ),
+        )
+    })?;
     connection
         .query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))
         .map_err(|error| {
             fail(
                 path,
-                &format!("could not set rollback journal mode: {error}"),
+                &t!(
+                    msg::INDEXING_DATABASE_REASON_JOURNAL_MODE_FAILED,
+                    error = error.to_string()
+                ),
             )
         })?;
     Ok(connection)
@@ -199,7 +216,7 @@ fn create_schema(connection: &Connection, path: &Path, dimensions: usize) -> Res
         CREATE TABLE skills(skill_id INTEGER PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,file TEXT NOT NULL UNIQUE,embedding_text TEXT NOT NULL,nested INTEGER NOT NULL CHECK(nested IN (0,1)),duplicate INTEGER NOT NULL CHECK(duplicate IN (0,1)),agent TEXT);
         CREATE VIRTUAL TABLE skill_fts USING fts5(description,tokenize='unicode61');")
         .and_then(|_| connection.execute_batch(&format!("CREATE VIRTUAL TABLE skill_vectors USING vec0(skill_id INTEGER PRIMARY KEY,embedding float[{dimensions}] distance_metric=cosine);")))
-        .map_err(|error| fail(path, &format!("schema creation failed: {error}")))
+        .map_err(|error| fail(path, &t!(msg::INDEXING_DATABASE_REASON_SCHEMA_FAILED, error = error.to_string())))
 }
 
 /// Start the one transaction that holds every row of the snapshot.
@@ -207,9 +224,15 @@ fn begin_transaction<'a>(
     connection: &'a Connection,
     path: &Path,
 ) -> Result<rusqlite::Transaction<'a>, String> {
-    connection
-        .unchecked_transaction()
-        .map_err(|error| fail(path, &format!("transaction failed: {error}")))
+    connection.unchecked_transaction().map_err(|error| {
+        fail(
+            path,
+            &t!(
+                msg::INDEXING_DATABASE_REASON_TRANSACTION_FAILED,
+                error = error.to_string()
+            ),
+        )
+    })
 }
 
 /// Insert every record with its stable ID, vector and full-text row.
@@ -259,7 +282,10 @@ fn stable_id(prior_ids: &BTreeMap<String, i64>, file: &str, next_id: &mut i64) -
 /// Reserve a stable ID; reject zero, a negative value or an ID that is already used.
 fn claim_id(used: &mut HashSet<i64>, id: i64, path: &Path) -> Result<(), String> {
     if id <= 0 || !used.insert(id) {
-        return Err(fail(path, "contains duplicate or invalid stable skill IDs"));
+        return Err(fail(
+            path,
+            &t!(msg::INDEXING_DATABASE_REASON_DUPLICATE_SKILL_IDS),
+        ));
     }
     Ok(())
 }
@@ -279,7 +305,7 @@ fn insert_skill(tx: &Connection, path: &Path, id: i64, record: &SkillRecord) -> 
             record.agent
         ],
     )
-    .map_err(|error| fail(path, &format!("skill insertion failed: {error}")))?;
+    .map_err(|error| fail(path, &t!(msg::INDEXING_DATABASE_REASON_SKILL_INSERT_FAILED, error = error.to_string())))?;
     Ok(())
 }
 
@@ -289,7 +315,15 @@ fn insert_vector(tx: &Connection, path: &Path, id: i64, embedding: &[u8]) -> Res
         "INSERT INTO skill_vectors(skill_id,embedding) VALUES(?1,?2)",
         params![id, embedding],
     )
-    .map_err(|error| fail(path, &format!("vector insertion failed: {error}")))?;
+    .map_err(|error| {
+        fail(
+            path,
+            &t!(
+                msg::INDEXING_DATABASE_REASON_VECTOR_INSERT_FAILED,
+                error = error.to_string()
+            ),
+        )
+    })?;
     Ok(())
 }
 
@@ -299,7 +333,15 @@ fn insert_lexical(tx: &Connection, path: &Path, id: i64, description: &str) -> R
         "INSERT INTO skill_fts(rowid,description) VALUES(?1,?2)",
         params![id, description],
     )
-    .map_err(|error| fail(path, &format!("lexical insertion failed: {error}")))?;
+    .map_err(|error| {
+        fail(
+            path,
+            &t!(
+                msg::INDEXING_DATABASE_REASON_LEXICAL_INSERT_FAILED,
+                error = error.to_string()
+            ),
+        )
+    })?;
     Ok(())
 }
 
@@ -398,8 +440,15 @@ fn set_user_version(tx: &Connection, path: &Path) -> Result<(), String> {
 
 /// Commit the transaction so that every row becomes visible at once.
 fn commit_transaction(tx: rusqlite::Transaction<'_>, path: &Path) -> Result<(), String> {
-    tx.commit()
-        .map_err(|error| fail(path, &format!("commit failed: {error}")))
+    tx.commit().map_err(|error| {
+        fail(
+            path,
+            &t!(
+                msg::INDEXING_DATABASE_REASON_COMMIT_FAILED,
+                error = error.to_string()
+            ),
+        )
+    })
 }
 
 /// Close the writer connection and report an error if SQLite cannot close it.
@@ -407,7 +456,10 @@ fn close_writer(connection: Connection, path: &Path) -> Result<(), String> {
     connection.close().map_err(|(_, error)| {
         fail(
             path,
-            &format!("writer connection could not be closed: {error}"),
+            &t!(
+                msg::INDEXING_DATABASE_REASON_CLOSE_FAILED,
+                error = error.to_string()
+            ),
         )
     })
 }
@@ -464,7 +516,7 @@ fn check_is_file(path: &Path) -> Result<(), String> {
     if path.is_file() {
         return Ok(());
     }
-    Err(fail(path, "does not exist or is not a file"))
+    Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_NOT_A_FILE)))
 }
 
 /// Check whether the selected file exists without treating an access error as missing.
@@ -487,10 +539,7 @@ pub(crate) fn check_no_sidecars(path: &Path) -> Result<(), String> {
         let mut full_path = path.as_os_str().to_owned();
         full_path.push(suffix);
         if index_exists(Path::new(&full_path))? {
-            return Err(fail(
-                path,
-                "has a SQLite sidecar and is not a standalone snapshot",
-            ));
+            return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_SIDECAR)));
         }
     }
     Ok(())
@@ -501,18 +550,37 @@ fn check_header(path: &Path) -> Result<(), String> {
     let mut header = [0; 20];
     let mut file = File::open(path).map_err(|error| fail(path, &error.to_string()))?;
     if file.read_exact(&mut header).is_err() || header[18] != 1 || header[19] != 1 {
-        return Err(fail(path, "is not a standalone rollback-journal database"));
+        return Err(fail(
+            path,
+            &t!(msg::INDEXING_DATABASE_REASON_NOT_ROLLBACK_JOURNAL),
+        ));
     }
     Ok(())
 }
 
 /// Open the snapshot read-only and start a consistent read transaction.
 fn open_snapshot(path: &Path) -> Result<Connection, String> {
-    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|error| fail(path, &format!("could not be opened read-only: {error}")))?;
+    let connection =
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|error| {
+            fail(
+                path,
+                &t!(
+                    msg::INDEXING_DATABASE_REASON_OPEN_FAILED,
+                    error = error.to_string()
+                ),
+            )
+        })?;
     connection
         .execute_batch("BEGIN DEFERRED")
-        .map_err(|error| fail(path, &format!("could not start a consistent read: {error}")))?;
+        .map_err(|error| {
+            fail(
+                path,
+                &t!(
+                    msg::INDEXING_DATABASE_REASON_READ_START_FAILED,
+                    error = error.to_string()
+                ),
+            )
+        })?;
     Ok(connection)
 }
 
@@ -526,8 +594,10 @@ fn check_schema_version(connection: &Connection, path: &Path) -> Result<(), Stri
     }
     Err(fail(
         path,
-        &format!(
-            "uses schema version {version}, but this writer needs version {SCHEMA_VERSION} (agent scopes)"
+        &t!(
+            msg::INDEXING_DATABASE_REASON_SCHEMA_VERSION,
+            version = u64::from(version),
+            schema_version = u64::from(SCHEMA_VERSION)
         ),
     ))
 }
@@ -536,9 +606,17 @@ fn check_schema_version(connection: &Connection, path: &Path) -> Result<(), Stri
 fn check_extension_version(connection: &Connection, path: &Path) -> Result<(), String> {
     let extension: String = connection
         .query_row("SELECT vec_version()", [], |row| row.get(0))
-        .map_err(|error| fail(path, &format!("sqlite-vec is unavailable: {error}")))?;
+        .map_err(|error| {
+            fail(
+                path,
+                &t!(
+                    msg::INDEXING_DATABASE_REASON_VEC_UNAVAILABLE,
+                    error = error.to_string()
+                ),
+            )
+        })?;
     if extension.trim_start_matches('v') != EXTENSION_VERSION {
-        return Err(fail(path, "uses an incompatible sqlite-vec version"));
+        return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_VEC_VERSION)));
     }
     Ok(())
 }
@@ -549,7 +627,7 @@ fn check_integrity(connection: &Connection, path: &Path) -> Result<(), String> {
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
         .map_err(|error| fail(path, &error.to_string()))?;
     if integrity != "ok" {
-        return Err(fail(path, "failed SQLite structural integrity validation"));
+        return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_INTEGRITY)));
     }
     Ok(())
 }
@@ -568,12 +646,22 @@ fn read_metadata(connection: &Connection, path: &Path) -> Result<BTreeMap<String
     {
         let (key, value) = row.map_err(|error| fail(path, &error.to_string()))?;
         if values.contains_key(&key) {
-            return Err(fail(path, "contains duplicate metadata keys"));
+            return Err(fail(
+                path,
+                &t!(msg::INDEXING_DATABASE_REASON_DUPLICATE_METADATA_KEYS),
+            ));
         }
         values.insert(
             key,
-            serde_json::from_str(&value)
-                .map_err(|error| fail(path, &format!("has invalid JSON metadata: {error}")))?,
+            serde_json::from_str(&value).map_err(|error| {
+                fail(
+                    path,
+                    &t!(
+                        msg::INDEXING_DATABASE_REASON_INVALID_JSON_METADATA,
+                        error = error.to_string()
+                    ),
+                )
+            })?,
         );
     }
     Ok(values)
@@ -587,7 +675,7 @@ fn check_metadata_identity(values: &BTreeMap<String, Value>, path: &Path) -> Res
     {
         return Err(fail(
             path,
-            "is missing required metadata or has an incompatible extension identity",
+            &t!(msg::INDEXING_DATABASE_REASON_MISSING_METADATA),
         ));
     }
     Ok(())
@@ -599,7 +687,10 @@ fn check_description_type(values: &BTreeMap<String, Value>, path: &Path) -> Resu
         .get("description")
         .is_some_and(|description| !description.is_string())
     {
-        return Err(fail(path, "contains a non-string index description"));
+        return Err(fail(
+            path,
+            &t!(msg::INDEXING_DATABASE_REASON_DESCRIPTION_TYPE),
+        ));
     }
     Ok(())
 }
@@ -622,7 +713,10 @@ fn check_storage_profile(
     if dimensions == 0
         || values["retrieval_profile"] != profile(dimensions, preprocessing(identity))
     {
-        return Err(fail(path, "uses an incompatible storage profile"));
+        return Err(fail(
+            path,
+            &t!(msg::INDEXING_DATABASE_REASON_STORAGE_PROFILE),
+        ));
     }
     Ok(())
 }
@@ -734,7 +828,7 @@ fn check_raw_skill(raw: &RawSkill, dimensions: Option<usize>, path: &Path) -> Re
 /// Reject a skill ID that is zero or negative.
 fn check_skill_id(skill_id: i64, path: &Path) -> Result<(), String> {
     if skill_id <= 0 {
-        return Err(fail(path, "contains a non-positive skill ID"));
+        return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_SKILL_ID)));
     }
     Ok(())
 }
@@ -742,10 +836,7 @@ fn check_skill_id(skill_id: i64, path: &Path) -> Result<(), String> {
 /// Reject classification flags that are not exactly zero or one.
 fn check_flags(nested: i64, duplicate: i64, path: &Path) -> Result<(), String> {
     if !(0..=1).contains(&nested) || !(0..=1).contains(&duplicate) {
-        return Err(fail(
-            path,
-            "contains non-boolean skill classification flags",
-        ));
+        return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_FLAGS)));
     }
     Ok(())
 }
@@ -757,7 +848,7 @@ fn check_agent(record: &SkillRecord, path: &Path) -> Result<(), String> {
         .as_deref()
         .is_some_and(|agent| !valid_agent(agent))
     {
-        return Err(fail(path, "contains an invalid agent name"));
+        return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_AGENT_NAME)));
     }
     Ok(())
 }
@@ -774,7 +865,7 @@ fn check_vector_and_lexical(
     {
         return Err(fail(
             path,
-            "contains inconsistent lexical content or invalid vector data",
+            &t!(msg::INDEXING_DATABASE_REASON_LEXICAL_VECTOR),
         ));
     }
     Ok(())
@@ -786,10 +877,7 @@ fn check_text_and_path(record: &SkillRecord, path: &Path) -> Result<(), String> 
         || record.description.trim().is_empty()
         || !valid_skill_path(&record.file)
     {
-        return Err(fail(
-            path,
-            "contains an invalid skill name, description, or source path",
-        ));
+        return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_NAME_PATH)));
     }
     Ok(())
 }
@@ -819,10 +907,7 @@ fn check_skill_counts(
     path: &Path,
 ) -> Result<(), String> {
     if records != count || skill_count != count {
-        return Err(fail(
-            path,
-            "has inconsistent skill, vector, or lexical row counts",
-        ));
+        return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_ROW_COUNTS)));
     }
     Ok(())
 }
@@ -834,7 +919,7 @@ fn check_orphan_counts(connection: &Connection, path: &Path, count: usize) -> Re
         count_rows(connection, "skill_vectors", path)?,
     ];
     if counts != [count, count] {
-        return Err(fail(path, "contains orphan lexical or vector rows"));
+        return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_ORPHAN_ROWS)));
     }
     Ok(())
 }
@@ -860,7 +945,7 @@ fn check_db_metadata(manifest: &Manifest, dimensions: usize, path: &Path) -> Res
     }
     Err(fail(
         path,
-        "contains invalid build time or embedding identity",
+        &t!(msg::INDEXING_DATABASE_REASON_BUILD_IDENTITY),
     ))
 }
 
@@ -877,19 +962,13 @@ fn valid_agent(agent: &str) -> bool {
 fn validate_tables(connection: &Connection, path: &Path, dimensions: usize) -> Result<(), String> {
     let skills = table_sql(connection, "skills", path)?;
     if normalize_sql(&skills) != SKILLS_DDL {
-        return Err(fail(
-            path,
-            "does not contain the required skills table with its nullable agent column",
-        ));
+        return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_SKILLS_TABLE)));
     }
     let fts = table_sql(connection, "skill_fts", path)?;
     if normalize_sql(&fts)
         != "createvirtualtableskill_ftsusingfts5(description,tokenize='unicode61')"
     {
-        return Err(fail(
-            path,
-            "does not contain the required FTS5 unicode61 table",
-        ));
+        return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_FTS_TABLE)));
     }
     let vectors = table_sql(connection, "skill_vectors", path)?;
     let normalized = normalize_sql(&vectors);
@@ -897,10 +976,7 @@ fn validate_tables(connection: &Connection, path: &Path, dimensions: usize) -> R
         "createvirtualtableskill_vectorsusingvec0(skill_idintegerprimarykey,embeddingfloat[{dimensions}]distance_metric=cosine)"
     );
     if normalized != expected {
-        return Err(fail(
-            path,
-            "does not contain the required cosine vec0 table",
-        ));
+        return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_VEC_TABLE)));
     }
     Ok(())
 }
@@ -912,7 +988,16 @@ fn table_sql(connection: &Connection, name: &str, path: &Path) -> Result<String,
             [name],
             |row| row.get(0),
         )
-        .map_err(|error| fail(path, &format!("is missing table {name}: {error}")))
+        .map_err(|error| {
+            fail(
+                path,
+                &t!(
+                    msg::INDEXING_DATABASE_REASON_MISSING_TABLE,
+                    name = name,
+                    error = error.to_string()
+                ),
+            )
+        })
 }
 
 fn normalize_sql(sql: &str) -> String {
@@ -956,13 +1041,13 @@ fn check_dictionary_row(
     path: &Path,
 ) -> Result<(), String> {
     if !(0..=1).contains(&mandatory) || description.trim().is_empty() {
-        return Err(fail(
-            path,
-            "contains an invalid metadata dictionary definition",
-        ));
+        return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_DICTIONARY)));
     }
     if mandatory == 1 && !MANDATORY.contains(&key) {
-        return Err(fail(path, "requires an unsupported metadata key"));
+        return Err(fail(
+            path,
+            &t!(msg::INDEXING_DATABASE_REASON_UNSUPPORTED_KEY),
+        ));
     }
     Ok(())
 }
@@ -978,10 +1063,7 @@ fn check_documented(
             .iter()
             .any(|key| !values.contains_key(*key) || definitions.get(*key) != Some(&true))
     {
-        return Err(fail(
-            path,
-            "has undocumented values or invalid required metadata",
-        ));
+        return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_UNDOCUMENTED)));
     }
     Ok(())
 }

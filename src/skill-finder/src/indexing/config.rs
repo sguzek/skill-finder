@@ -1,5 +1,6 @@
 //! Configuration loading and validation for the skill indexer.
 
+use crate::i18n::{msg, t};
 use globset::Glob;
 use serde::Deserialize;
 use serde_json::Value;
@@ -202,7 +203,9 @@ fn load_file_config(
 /// Check file values before deserializing the settings used by the operation.
 fn parse_file_config(values: toml::Value) -> Result<FileConfig, String> {
     validate_file_value(&values)?;
-    values.try_into().map_err(|_| "The configuration contains an invalid setting or value. Check the skills settings in the selected configuration files.".to_string())
+    values
+        .try_into()
+        .map_err(|_| t!(msg::INDEXING_CONFIG_INVALID_SETTING))
 }
 
 /// Resolves the skills root; a command-line root is always checked, and the configured root is checked when building.
@@ -212,7 +215,8 @@ fn resolve_root(
     build: bool,
 ) -> Result<PathBuf, String> {
     if let Some(source_override) = &overrides.skills_root {
-        let root = std::path::absolute(source_override).map_err(|_| "Cannot resolve --skills-root from the invocation directory. Supply an accessible skills folder path.".to_string())?;
+        let root = std::path::absolute(source_override)
+            .map_err(|_| t!(msg::INDEXING_CONFIG_ROOT_UNRESOLVABLE))?;
         validate_root(&root)?;
         return Ok(root);
     }
@@ -288,15 +292,9 @@ fn exclude_index_parent(excludes: &mut Vec<String>, root: &Path, index_path: &Pa
 
 fn validate_root(root: &Path) -> Result<(), String> {
     if !root.is_absolute() {
-        return Err(format!(
-            "skills.root must be an absolute path, but {} is relative. Set skills.root or SKILL_ROOT to an absolute folder path.",
-            root.display()
-        ));
+        return Err(t!(msg::INDEXING_CONFIG_ROOT_RELATIVE, path = root));
     }
-    let missing = format!(
-        "Cannot find the skills folder: {} does not exist or cannot be read. Set skills.root in the selected configuration file, or set the SKILL_ROOT environment variable.",
-        root.display()
-    );
+    let missing = t!(msg::INDEXING_CONFIG_ROOT_MISSING, path = root);
     if !root.is_dir() {
         return Err(missing);
     }
@@ -334,25 +332,21 @@ fn escapes_root(setting: &str, pattern: &str) -> bool {
 
 /// The message for a pattern that is absolute or climbs out of the root.
 fn unsafe_pattern_error(setting: &str, pattern: &str) -> String {
-    format!(
-        "{} contains an unsafe path glob {:?}. Remove absolute paths and parent-directory components.",
-        setting, pattern
+    t!(
+        msg::INDEXING_CONFIG_UNSAFE_GLOB,
+        setting = setting,
+        pattern = format!("{pattern:?}")
     )
 }
 
 /// Checks that a glob pattern parses.
 fn check_glob_syntax(setting: &str, pattern: &str) -> Result<(), String> {
-    Glob::new(pattern).map_err(|_| {
-        format!(
-            "{} contains an invalid glob pattern. Correct the pattern syntax in the configuration.",
-            setting
-        )
-    })?;
+    Glob::new(pattern).map_err(|_| t!(msg::INDEXING_CONFIG_INVALID_GLOB, setting = setting))?;
     Ok(())
 }
 fn validate_file_value(value: &toml::Value) -> Result<(), String> {
     let Some(table) = value.as_table() else {
-        return Err("The configuration root must be a TOML table. Correct skill-finder.toml or skill-finder.local.toml.".into());
+        return Err(t!(msg::INDEXING_CONFIG_ROOT_NOT_TABLE));
     };
     for (section_name, string_fields, list_fields) in [
         ("index", &["path"][..], &[][..]),
@@ -378,9 +372,9 @@ fn validate_section(
         return Ok(());
     };
     let Some(section) = section.as_table() else {
-        return Err(format!(
-            "{} must be a table. Correct that section in skill-finder.toml or skill-finder.local.toml.",
-            section_name
+        return Err(t!(
+            msg::INDEXING_CONFIG_SECTION_NOT_TABLE,
+            section = section_name
         ));
     };
     for name in string_fields {
@@ -399,9 +393,10 @@ fn check_string_field(
     name: &str,
 ) -> Result<(), String> {
     if section.get(name).is_some_and(|field| !field.is_str()) {
-        return Err(format!(
-            "{}.{} must be a string. Correct that setting in skill-finder.toml or skill-finder.local.toml.",
-            section_name, name
+        return Err(t!(
+            msg::INDEXING_CONFIG_FIELD_NOT_STRING,
+            section = section_name,
+            name = name
         ));
     }
     Ok(())
@@ -417,9 +412,10 @@ fn check_list_field(
         .get(name)
         .is_some_and(|field| !is_string_list(field))
     {
-        return Err(format!(
-            "{}.{} must be an array of strings. Correct that setting in skill-finder.toml or skill-finder.local.toml.",
-            section_name, name
+        return Err(t!(
+            msg::INDEXING_CONFIG_FIELD_NOT_LIST,
+            section = section_name,
+            name = name
         ));
     }
     Ok(())
@@ -441,7 +437,7 @@ fn check_discovery_depth(table: &toml::map::Map<String, toml::Value>) -> Result<
         .get("discovery_depth")
         .is_some_and(|depth| !is_valid_depth(depth))
     {
-        return Err("skills.discovery_depth must be a nonnegative integer. Set it to 0 for unlimited depth or a positive level.".into());
+        return Err(t!(msg::INDEXING_CONFIG_DEPTH_INVALID));
     }
     Ok(())
 }

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::i18n::{msg, t};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use unicode_normalization::UnicodeNormalization;
 
@@ -64,12 +65,9 @@ pub fn discover(
     exclude_paths: &[String],
     include_dirs: &[String],
 ) -> Result<Discovery, String> {
-    let root = root.canonicalize().map_err(|_| {
-        format!(
-            "Cannot read skills root {}. Check that it exists and is accessible.",
-            root.display()
-        )
-    })?;
+    let root = root
+        .canonicalize()
+        .map_err(|_| t!(msg::INDEXING_DISCOVERY_ROOT_UNREADABLE, path = root))?;
     let excludes = compile_globs(exclude_paths)?;
     let includes = compile_globs(include_dirs)?;
     let mut discovery = Discovery {
@@ -94,12 +92,15 @@ fn compile_globs(patterns: &[String]) -> Result<GlobSet, String> {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {
         builder.add(Glob::new(pattern).map_err(|_| {
-            format!("Invalid discovery glob {pattern}. Correct the configured path pattern.")
+            t!(
+                msg::INDEXING_DISCOVERY_INVALID_GLOB,
+                pattern = pattern.as_str()
+            )
         })?);
     }
-    builder.build().map_err(|_| {
-        "Cannot compile discovery path patterns. Check exclude_paths and include_dirs.".to_string()
-    })
+    builder
+        .build()
+        .map_err(|_| t!(msg::INDEXING_DISCOVERY_GLOBS_UNCOMPILABLE))
 }
 
 /// Fixed parameters of one walk: the whole root, or one agent scope inside it.
@@ -169,19 +170,10 @@ fn visit_entries(
     stack: &mut Vec<PathBuf>,
     out: &mut Discovery,
 ) -> Result<(), String> {
-    let entries = fs::read_dir(dir).map_err(|_| {
-        format!(
-            "Cannot read discovery directory {}. Check its permissions and filesystem availability.",
-            dir.display()
-        )
-    })?;
+    let entries =
+        fs::read_dir(dir).map_err(|_| t!(msg::INDEXING_DISCOVERY_DIR_UNREADABLE, path = dir))?;
     for entry in entries {
-        let entry = entry.map_err(|_| {
-            format!(
-                "Cannot read an entry in discovery directory {}. Check its permissions and filesystem availability.",
-                dir.display()
-            )
-        })?;
+        let entry = entry.map_err(|_| t!(msg::INDEXING_DISCOVERY_ENTRY_UNREADABLE, path = dir))?;
         visit_child(ctx, &entry.path(), dir_depth, stack, out)?;
     }
     Ok(())
@@ -351,10 +343,7 @@ fn skill_metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => Ok(Some(meta)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(format!(
-            "Cannot inspect skill file {}. Check its permissions and filesystem availability.",
-            path.display()
-        )),
+        Err(_) => Err(t!(msg::INDEXING_DISCOVERY_SKILL_UNINSPECTABLE, path = path)),
     }
 }
 
@@ -377,15 +366,15 @@ pub(crate) fn describe_validation(codes: &[String]) -> String {
     codes
         .iter()
         .map(|code| match code.as_str() {
-            "not_a_file" => "the path is not a regular file",
-            "not_utf8" => "the file is not valid UTF-8",
-            "no_frontmatter" => "missing frontmatter",
-            "unclosed_frontmatter" => "the frontmatter is not closed",
-            "invalid_yaml" => "the frontmatter is not valid YAML",
-            "missing_name" => "the frontmatter has no skill name",
-            "missing_description" => "the frontmatter has no skill description",
-            "name_mismatch" => "the skill name does not match its folder name",
-            _ => "the skill file failed validation",
+            "not_a_file" => t!(msg::INDEXING_DISCOVERY_VALIDATION_NOT_A_FILE),
+            "not_utf8" => t!(msg::INDEXING_DISCOVERY_VALIDATION_NOT_UTF8),
+            "no_frontmatter" => t!(msg::INDEXING_DISCOVERY_VALIDATION_NO_FRONTMATTER),
+            "unclosed_frontmatter" => t!(msg::INDEXING_DISCOVERY_VALIDATION_UNCLOSED_FRONTMATTER),
+            "invalid_yaml" => t!(msg::INDEXING_DISCOVERY_VALIDATION_INVALID_YAML),
+            "missing_name" => t!(msg::INDEXING_DISCOVERY_VALIDATION_MISSING_NAME),
+            "missing_description" => t!(msg::INDEXING_DISCOVERY_VALIDATION_MISSING_DESCRIPTION),
+            "name_mismatch" => t!(msg::INDEXING_DISCOVERY_VALIDATION_NAME_MISMATCH),
+            _ => t!(msg::INDEXING_DISCOVERY_VALIDATION_FAILED),
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -393,12 +382,8 @@ pub(crate) fn describe_validation(codes: &[String]) -> String {
 
 /// Reads a skill file and validates its contents; an error only when the file cannot be read.
 fn check_skill_file(path: &Path, folder: &str) -> Result<SkillCheck, String> {
-    let bytes = fs::read(path).map_err(|_| {
-        format!(
-            "Cannot read skill file {}. Check its permissions and encoding.",
-            path.display()
-        )
-    })?;
+    let bytes =
+        fs::read(path).map_err(|_| t!(msg::INDEXING_DISCOVERY_SKILL_UNREADABLE, path = path))?;
     let Ok(raw) = String::from_utf8(bytes) else {
         return Ok(SkillCheck::Broken(vec!["not_utf8".into()]));
     };
@@ -426,7 +411,7 @@ fn record_valid(
     if nested {
         out.warnings.push(Warning {
             file: file.clone(),
-            message: scoped_message("nested skill", ctx.agent),
+            message: scoped_message(t!(msg::INDEXING_DISCOVERY_NESTED_SKILL), ctx.agent),
         });
     }
     out.skills.push(DiscoveredSkill {
@@ -598,7 +583,11 @@ fn mark_duplicate(out: &mut Discovery, loser: usize, winner_path: &str) {
     out.warnings.push(Warning {
         file: loser_file.clone(),
         message: scoped_message(
-            &format!("duplicate of {winner_path}; losing path {loser_file}"),
+            t!(
+                msg::INDEXING_DISCOVERY_DUPLICATE_SKILL,
+                winner = winner_path,
+                loser = loser_file.as_str()
+            ),
             agent.as_deref(),
         ),
     });
@@ -628,9 +617,13 @@ fn relative_slashes(root: &Path, path: &Path) -> String {
         .join("/")
 }
 
-fn scoped_message(message: &str, agent: Option<&str>) -> String {
+fn scoped_message(message: String, agent: Option<&str>) -> String {
     match agent {
-        Some(agent) => format!("{message} in scope {agent}"),
-        None => message.to_string(),
+        Some(agent) => t!(
+            msg::INDEXING_DISCOVERY_IN_SCOPE,
+            message = message,
+            agent = agent
+        ),
+        None => message,
     }
 }
