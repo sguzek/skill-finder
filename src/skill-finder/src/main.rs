@@ -379,7 +379,7 @@ fn confirm_rebuild(
     terminal: bool,
     ask: impl FnOnce(&str) -> Result<String, MigrateError>,
 ) -> Result<bool, MigrateError> {
-    const QUESTION: &str = "The index was made by a different encoder, so all skills must be embedded again. Rebuild it first? [y/N]";
+    const QUESTION: &str = "The index was made by a different encoder, so all skills must be embedded again. Rebuild it first? [Y/n]";
     const NO_TERMINAL: &str = "The index was made by a different encoder, so migrate needs your answer to rebuild it first. Run again with --force-rebuild, or run: skill-finder rebuild";
     if !plan.index.rebuild_first || request.force_rebuild {
         return Ok(true);
@@ -387,7 +387,12 @@ fn confirm_rebuild(
     if !terminal {
         return Err(MigrateError::new(2, NO_TERMINAL));
     }
-    Ok(matches!(ask(QUESTION)?.trim(), "y" | "yes"))
+    let answer = ask(QUESTION)?;
+    Ok(match answer.trim() {
+        "" => answer.ends_with('\n'),
+        "y" | "yes" => true,
+        _ => false,
+    })
 }
 
 /// Save the plan for `--persist-plan` and say where it went.
@@ -748,8 +753,8 @@ mod tests {
     }
 
     #[test]
-    fn rebuild_confirmation_precedes_moves_and_defaults_to_no() {
-        // A declined rebuild stops before the final question, even with --no-confirm.
+    fn rebuild_confirmation_precedes_moves_and_defaults_to_yes() {
+        // Enter confirms the rebuild, while a closed input or a declined answer cancels.
         let plan = MigratePlan {
             index: migrate::IndexPlan {
                 rebuild_first: true,
@@ -761,31 +766,35 @@ mod tests {
             no_confirm: true,
             ..Default::default()
         };
-        for answer in ["", "n", "Y", "maybe"] {
+        let rebuild_prompt = "The index was made by a different encoder, so all skills must be embedded again. Rebuild it first? [Y/n]";
+        for (answer, expected) in [
+            ("\n", true),
+            ("\r\n", true),
+            ("yes\n", true),
+            ("", false),
+            ("n", false),
+            ("Y", false),
+            ("maybe", false),
+        ] {
             let mut prompts = Vec::new();
             let confirmed = confirm_migration(&request, &plan, true, |prompt| {
                 prompts.push(prompt.to_owned());
                 Ok(answer.to_owned())
             })
             .unwrap();
-            assert!(!confirmed, "{answer:?}");
-            assert_eq!(
-                prompts,
-                [
-                    "The index was made by a different encoder, so all skills must be embedded again. Rebuild it first? [y/N]"
-                ]
-            );
+            assert_eq!(confirmed, expected, "{answer:?}");
+            assert_eq!(prompts, [rebuild_prompt]);
         }
         let mut prompts = Vec::new();
-        assert!(
+        assert_eq!(
             confirm_migration(&MigrateRequest::default(), &plan, true, |prompt| {
                 prompts.push(prompt.to_owned());
-                Ok("yes".to_owned())
-            })
-            .unwrap()
+                Ok("\n".to_owned())
+            }),
+            Ok(false)
         );
         assert_eq!(prompts.len(), 2);
-        assert!(prompts[0].ends_with("Rebuild it first? [y/N]"));
+        assert_eq!(prompts[0], rebuild_prompt);
         assert_eq!(
             prompts[1],
             "Move 0 skills and remove 0 folders from the agent folders? [y/N]"
