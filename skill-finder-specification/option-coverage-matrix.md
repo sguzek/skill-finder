@@ -21,6 +21,7 @@ For every cell marked `no`, a **rejection** test shows exit code 2, an actionabl
 | Option | build | rebuild | search | list | stats | migrate | Value |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `--config PATH` | yes | yes | yes | yes | yes | yes | path |
+| `--lang CODE` | yes | yes | yes | yes | yes | yes | language code |
 | `--index-path PATH` | yes | yes | yes | yes | yes | yes | path |
 | `--skills-root PATH` | yes | no | no | no | no | yes | path |
 | `--help`, `-h` | yes | yes | yes | yes | yes | yes | none |

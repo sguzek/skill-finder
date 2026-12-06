@@ -84,6 +84,10 @@ The relative `index.path` is resolved from the configuration file's directory. T
 
 To select a library for one session, resolve its path at runtime as in the PowerShell example. If the library moves, update any configured absolute paths and run `build` to refresh the stored skill locations. Root selection uses an explicit `--config` root, `SKILL_ROOT`, adjacent main/local settings, then the executable directory. Index selection uses CLI `--index-path` first; without it, the first applicable explicit-config index/root, `SKILL_ROOT` default, adjacent index/root, or executable-directory default wins. A higher-priority root supplies its default index before a lower-priority index setting. `--config PATH` selects one required explicit file and does not load a local overlay beside it. Use `--index-path PATH` for an exact writable database file, especially when the library is read-only.
 
+## Interface language
+
+The message catalogues are embedded in the executable, so no installation step is needed. To add or change a language without a rebuild, create a `locales` folder in the executable directory and put files named `*.<code>.ftl` in it, for example `search.pl.ftl`. Files there replace the embedded messages with the same identifiers. Select the language with `--lang CODE`, `SKILL_FINDER_LANG` or `language` in the `[output]` section of `skill-finder.toml`. The [localization contract](skill-finder-specification/localization-contract.md) describes the file format and the fallback rules.
+
 ## Build the first index and verify search
 
 The first build downloads the model into `models/` beside the selected index. Later builds reuse those files offline.

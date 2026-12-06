@@ -22,6 +22,7 @@ The skills repository contains folders with `SKILL.md` files. Indexing and query
 - [Finder specification](skill-finder-specification.md) routes to search and command behavior.
 - [Agent registry contract](agent-registry-contract.md) defines the `[agents.home]` and `[agents.redirect]` configuration sections, the default seed of known agents and its initialisation, home-folder redirect variables, and automatic discovery of other agents in the user profile.
 - [Migrate command contract](migrate-contract.md) defines moving agent skills into the skills root, duplicate detection across agents, agent-specific skills, the bootstrap installation and the dry-run text and JSON reports.
+- [Localization contract](localization-contract.md) defines the language of interface text, its selection with `--lang`, `SKILL_FINDER_LANG` and `[output] language`, the Fluent catalogues, fallback and how to add a language.
 - [Option coverage matrix](option-coverage-matrix.md) lists every command, option and input mode with the tests each requires.
 - [Common coding standards](common-coding-standards.md) applies to the combined utility.
 

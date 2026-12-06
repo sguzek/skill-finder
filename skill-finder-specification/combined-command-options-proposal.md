@@ -34,6 +34,7 @@ Options apply only to the commands listed below. Help is independent of configur
 | `--config PATH` | All commands; select one required explicit configuration source. Also accepts `--config=PATH`. |
 | `--index-path PATH` | `build`, `rebuild`, `search`, `list`, `stats`, `migrate`; select the exact database file. Also accepts `--index-path=PATH`. The model cache follows the selected index directory. |
 | `--skills-root PATH` | Source-discovery override for `build`; it does not change the selected index or model cache. For `migrate` it selects the destination root and, only when it is the sole source of a root, the default index, under the [migrate contract](migrate-contract.md#skills-root-requirement). |
+| `--lang CODE` | All commands; select the language of interface text. Also accepts `--lang=CODE`. The [localization contract](localization-contract.md) defines the choice and its fallback. |
 | `--help`, `-h` | Show global or command-specific usage without configuration or model initialization. |
 
 Options follow the selected command, as in `skill-finder search --config team.toml "code review"`. Missing values and conflicting file selections are argument errors.

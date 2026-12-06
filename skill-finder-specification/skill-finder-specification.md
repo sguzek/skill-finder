@@ -14,5 +14,6 @@ The utility accepts one or more quoted command-line query arguments, or a single
 - [Search](skill-finder-search.md): prioritize literal skill-name matches alongside semantic relevance and return a bounded list.
 - [Protocol](skill-finder-protocol.md): validate requests and shape JSON responses.
 - [Commands](skill-finder-commands.md): map human commands to the same behavior.
+- [Localization](localization-contract.md): choose the language of interface text.
 
 The [common coding standards](common-coding-standards.md) apply throughout.

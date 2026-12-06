@@ -205,12 +205,26 @@ An index stores skill names, paths to their `SKILL.md` files, and embeddings mad
 Use configured exclusions or the build-time `--exclude-path GLOB` option to narrow an index's source selection.
 
 - `--index-path PATH` selects the exact index for any command. Reads fail if that explicit selection is missing or invalid.
+- `--lang CODE` selects the language of messages, errors and help for any command. See [Language](#language).
 - `--skills-root PATH` changes source discovery for `build` and selects the destination root for `migrate`; it does not move the selected index for `build`.
 - `SKILL_ROOT` selects a library and its default `<skills root>/skill-finder.index.sqlite`. More precise configuration and CLI selections follow the [configuration contract](skill-finder-specification/config-contract.md).
 - Relative command-line paths use the current working directory; relative `index.path` settings use the configuration file's directory.
 - `--description TEXT` sets the index's scope note. Omission preserves an existing note; `--description=` clears it.
 
 A read-only library can use a separate writable index. Search returns the absolute skill paths recorded at indexing time; moving a library requires refreshing those records.
+
+## Language
+
+Skill Finder shows its messages, errors, warnings, prompts and help in English or in another installed language. It chooses the language in this order: `--lang CODE`, the environment variable `SKILL_FINDER_LANG`, `language` in the `[output]` section of the configuration, the language of the operating system, then English. The value `auto` in the configuration means the operating system language. An unavailable language chosen with the first three sources gives one warning and English text.
+
+```sh
+skill-finder --lang pl stats
+SKILL_FINDER_LANG=pl skill-finder stats
+```
+
+To add a language, copy each `src/skill-finder/locales/*.en.ftl` file to `*.<code>.ftl` and translate the values. Keep the message identifiers and the `$variables`. Put the new files in that folder and rebuild, or put them in a `locales` folder beside the executable, which needs no rebuild. Run `cargo test --test i18n_parity` in `src/skill-finder` to check the files against the English ones. The [localization contract](skill-finder-specification/localization-contract.md) has the details.
+
+Not translated: command and option names, configuration keys, JSON fields and values, log markers, and skill names and descriptions. The encoder is English-focused, so the interface language does not change search results.
 
 ## Maintain an index
 
@@ -302,6 +316,7 @@ Selective loading limits context exposure. Trust, project policy, and permission
 - [Installation and platform support](INSTALL.md)
 - [Agent bootstrap instructions](skills/skill-finder/SKILL.md)
 - [Configuration contract](skill-finder-specification/config-contract.md)
+- [Localization contract](skill-finder-specification/localization-contract.md)
 - [Search behavior](skill-finder-specification/skill-finder-search.md)
 - [Encoder benchmark and its limitations](skill-finder-specification/encoder-benchmark-information.md)
 - [Benchmark tooling](benchmarks/README.md)

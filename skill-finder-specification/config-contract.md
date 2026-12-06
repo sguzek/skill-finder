@@ -37,13 +37,13 @@ The encoder is built into the application and has no configuration setting. The 
 | `skills` | `root` | Absolute skills repository path. An empty value contributes no root at that tier; if no source supplies a root, use "Skills root inference". |
 | `index` | `path` | Optional nonempty index-file path shared by all operations. Relative paths resolve from the file supplying this value. It overrides that source's root-derived default and participates in the location precedence above. `--index-path` overrides it. A selected missing or invalid finder index never falls back to another index. |
 
-The finder also consumes `output.max_results_default` and ignores indexer-only discovery settings. The indexer validates its build settings before indexing. The finder compares the selected index identity with the built-in identity before searching. No operation substitutes another encoder.
+The finder also consumes `output.max_results_default` and `output.language`, and ignores indexer-only discovery settings. The indexer validates its build settings before indexing. The finder compares the selected index identity with the built-in identity before searching. No operation substitutes another encoder.
 
 ## Supported agents
 
 Agents are configured in two sections, defined in the [agent registry contract](agent-registry-contract.md): `[agents.home]` (agent name to home folder relative to the profile) and the optional `[agents.redirect]` (agent name to an environment variable, optionally with a relative path). No agent name or folder is fixed in the program. The [registry initialization rules](agent-registry-contract.md#initialisation) define when commands write the default seed to the selected configuration. The scope folder in the skills root is always `.<agent name>` and is not configurable.
 
-Translation of skill text before embedding is reserved for a later version and is not implemented. A `[translation]` section in a configuration file is ignored by all operations.
+Interface text has its own language setting, `output.language`, under the [localization contract](localization-contract.md). That setting does not translate skill text. Translation of skill text before embedding is reserved for a later version and is not implemented. A `[translation]` section in a configuration file is ignored by all operations.
 
 ## Indexer-only discovery options
 
@@ -58,6 +58,14 @@ Translation of skill text before embedding is reserved for a later version and i
 | Section | Option | Allowed value and effect |
 | --- | --- | --- |
 | `output` | `max_results_default` | Maximum records returned by each search when `top_n` is omitted, including batch entries; integer 1–100, default `5`. |
+
+## Interface language
+
+| Section | Option | Allowed value and effect |
+| --- | --- | --- |
+| `output` | `language` | Language code such as `en` or `pl`, or `auto`. `auto` or an absent value uses the next source. All operations read it. |
+
+The language is chosen in this order: `--lang CODE`, the environment variable `SKILL_FINDER_LANG`, `output.language`, the operating-system locale, then `en`. `--lang=CODE` is a shared startup option for all commands and has no JSON request field. The [localization contract](localization-contract.md) defines the fallback rules.
 
 ## Indexing command parameters
 
