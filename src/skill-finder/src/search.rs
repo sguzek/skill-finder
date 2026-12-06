@@ -1,5 +1,6 @@
 //! Deterministic cosine ranking for a validated skill snapshot.
 
+use crate::i18n::{msg, t};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -41,7 +42,7 @@ pub fn rank(
 /// Rejects a query embedding that holds a nonfinite value.
 fn check_query_finite(query: &[f32]) -> Result<(), String> {
     if query.iter().any(|value| !value.is_finite()) {
-        return Err("The query embedding contains a nonfinite value. Retry the search with a valid embedding.".into());
+        return Err(t!(msg::SEARCH_QUERY_EMBEDDING_NONFINITE));
     }
     Ok(())
 }
@@ -64,10 +65,10 @@ fn scored_result(
 /// Rejects a record whose embedding has another size or a nonfinite value.
 fn check_record(query: &[f32], record: &crate::snapshot::SkillRecord) -> Result<(), String> {
     if record.embedding.len() != query.len() {
-        return Err("A skill embedding has a different dimension from the query. Rebuild the index with the configured embedding model.".into());
+        return Err(t!(msg::SEARCH_SKILL_EMBEDDING_DIMENSION));
     }
     if record.embedding.iter().any(|value| !value.is_finite()) {
-        return Err("A skill embedding contains a nonfinite value. Rebuild the index with the configured embedding model.".into());
+        return Err(t!(msg::SEARCH_SKILL_EMBEDDING_NONFINITE));
     }
     Ok(())
 }

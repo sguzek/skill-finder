@@ -2,6 +2,7 @@
 
 use serde_json::Value;
 
+use crate::i18n::{msg, t};
 use crate::{errors, preprocess};
 
 /// A validated semantic search request.
@@ -88,7 +89,7 @@ fn required_query(fields: &serde_json::Map<String, Value>) -> Result<&str, Strin
         return Err(errors::missing_query());
     };
     let Some(query) = query.as_str() else {
-        return Err("The \"query\" field must be a string. Send a text query, for example {\"query\": \"code review\"}.".to_owned());
+        return Err(t!(msg::PROTOCOL_QUERY_NOT_STRING));
     };
     Ok(query)
 }
@@ -97,7 +98,7 @@ fn parse_agent(value: Option<&Value>) -> Result<Option<String>, String> {
     match value {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(name)) => Ok(Some(name.clone())),
-        Some(_) => Err("The \"agent\" field must be a string. Send one agent name, for example {\"query\": \"code review\", \"agent\": \"claude\"}, or leave the field out.".to_owned()),
+        Some(_) => Err(t!(msg::PROTOCOL_AGENT_NOT_STRING)),
     }
 }
 
@@ -105,7 +106,7 @@ fn parse_agent(value: Option<&Value>) -> Result<Option<String>, String> {
 pub fn parse_command(args: &[String], default: usize) -> Result<Request, String> {
     let batch = parse_command_batch(args, default)?;
     if batch.requests.len() > 1 {
-        return Err("The command contains multiple query arguments. Use parse_command_batch to parse independent searches, or quote a multiword query as one argument.".to_owned());
+        return Err(t!(msg::PROTOCOL_MULTIPLE_QUERIES));
     }
     batch
         .requests
@@ -175,7 +176,11 @@ fn command_request(
 fn check_command_query(query: &str, index: usize, batch: bool) -> Result<(), String> {
     validate_query(query).map_err(|error| {
         if batch {
-            format!("Batch entry {}: {error}", index + 1)
+            t!(
+                msg::PROTOCOL_BATCH_ENTRY_ERROR,
+                position = index + 1,
+                error = error
+            )
         } else {
             error
         }
@@ -193,7 +198,13 @@ fn parse_batch_entry(entry: &Value, position: usize, default: usize) -> Result<R
         Value::Object(fields) => parse_object(fields, default),
         _ => return Err(errors::invalid_batch_entry(position)),
     };
-    result.map_err(|error| format!("Batch entry {position}: {error}"))
+    result.map_err(|error| {
+        t!(
+            msg::PROTOCOL_BATCH_ENTRY_ERROR,
+            position = position,
+            error = error
+        )
+    })
 }
 
 /// Serializes a one-field JSON error response without appending a newline.
@@ -243,10 +254,9 @@ fn parse_json_debug(value: Option<&Value>) -> Result<bool, String> {
     let Some(value) = value else {
         return Ok(false);
     };
-    value.as_bool().ok_or_else(|| {
-        "The \"debug\" field must be a boolean. Set it to true or false, or leave it out."
-            .to_owned()
-    })
+    value
+        .as_bool()
+        .ok_or_else(|| t!(msg::PROTOCOL_DEBUG_NOT_BOOLEAN))
 }
 
 /// Reads command arguments into queries and the `--top-n` and `--debug` options.
@@ -333,13 +343,11 @@ fn parse_command_top_n(value: Option<&str>, default: usize) -> Result<usize, Str
 }
 
 fn unknown_argument(argument: &str) -> String {
-    format!(
-        "The command argument {argument} is not supported. Run: skill-finder search \"code review\" [--top-n N], or send a JSON request on standard input."
-    )
+    t!(msg::PROTOCOL_UNKNOWN_ARGUMENT, argument = argument)
 }
 
 fn duplicate_debug_error() -> String {
-    "The --debug flag was provided more than once. Use it only once to enable debug output, or omit it to disable debug output.".to_owned()
+    t!(msg::PROTOCOL_DUPLICATE_DEBUG)
 }
 
 #[cfg(test)]
@@ -505,7 +513,10 @@ mod refactor_tests {
             serde_json::from_str::<serde_json::Map<String, Value>>(r#"{"query":"code"}"#).unwrap();
         assert_eq!(required_query(&fields), Ok("code"));
         let missing = serde_json::Map::new();
-        assert_eq!(required_query(&missing).unwrap_err(), errors::missing_query());
+        assert_eq!(
+            required_query(&missing).unwrap_err(),
+            errors::missing_query()
+        );
     }
     #[test]
     fn helper_command_arguments_drops_only_the_leading_search_word() {

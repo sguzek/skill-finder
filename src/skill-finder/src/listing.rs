@@ -1,5 +1,6 @@
 //! Read-only enumeration and name filtering for published skill records.
 
+use crate::i18n::{msg, t};
 use crate::{settings::Resolved, snapshot};
 use fancy_regex::{Regex, RegexBuilder};
 use globset::{GlobBuilder, GlobMatcher};
@@ -15,21 +16,18 @@ enum NameFilter {
 impl NameFilter {
     fn new(pattern: Option<&str>, regex: Option<&str>) -> Result<Self, String> {
         match (pattern, regex) {
-            (Some(_), Some(_)) => Err(
-                "List accepts one wildcard pattern or --regex. Remove one filter and retry."
-                    .into(),
-            ),
+            (Some(_), Some(_)) => Err(t!(msg::LISTING_TWO_FILTERS)),
             (Some(pattern), None) => GlobBuilder::new(pattern)
                 .case_insensitive(true)
                 .build()
                 .map(|glob| Self::Wildcard(glob.compile_matcher()))
-                .map_err(|_| "The list wildcard pattern is invalid. Supply a valid name pattern such as '[AB]*'.".into()),
+                .map_err(|_| t!(msg::LISTING_WILDCARD_INVALID)),
             (None, Some(pattern)) => RegexBuilder::new(pattern)
                 .case_insensitive(true)
                 .backtrack_limit(REGEX_BACKTRACK_LIMIT)
                 .build()
                 .map(Self::Regex)
-                .map_err(|_| "The --regex pattern is invalid. Supply a supported expression such as '^[AB]'.".into()),
+                .map_err(|_| t!(msg::LISTING_REGEX_INVALID)),
             (None, None) => Ok(Self::Any),
         }
     }
@@ -38,9 +36,9 @@ impl NameFilter {
         match self {
             Self::Any => Ok(true),
             Self::Wildcard(glob) => Ok(glob.is_match(name)),
-            Self::Regex(regex) => regex.is_match(name).map_err(|_| {
-                "The --regex pattern exceeded the supported matching limit. Simplify the expression and retry.".into()
-            }),
+            Self::Regex(regex) => regex
+                .is_match(name)
+                .map_err(|_| t!(msg::LISTING_REGEX_LIMIT)),
         }
     }
 }

@@ -1,5 +1,6 @@
 //! Human-facing index build and inspection operations.
 
+use crate::i18n::{msg, t};
 use crate::{
     indexing::{
         config::{Config, Overrides},
@@ -20,13 +21,19 @@ use std::path::{Path, PathBuf};
 /// successful complete publication replaces the selected database.
 pub fn build(resolved: &Resolved, overrides: &Overrides, summary: bool) -> Result<i32, String> {
     let config = Config::from_settings(resolved, overrides)?;
-    println!("using: {}", crate::granite::MODEL);
+    println!(
+        "{}",
+        t!(msg::MAINTENANCE_USING_MODEL, model = crate::granite::MODEL)
+    );
     print_index_location(&config)?;
     let data = config.index_path();
     if config.inferred_root {
         println!(
-            "Using inferred skills root: {}",
-            config.skills.root.display()
+            "{}",
+            t!(
+                msg::MAINTENANCE_INFERRED_ROOT,
+                path = config.skills.root.display()
+            )
         );
     }
     let mut embedder = LazyEmbedder::new(&data);
@@ -46,13 +53,16 @@ pub fn rebuild(
     summary: bool,
 ) -> Result<i32, String> {
     let config = Config::for_rebuild(resolved, description);
-    println!("using: {}", crate::granite::MODEL);
+    println!(
+        "{}",
+        t!(msg::MAINTENANCE_USING_MODEL, model = crate::granite::MODEL)
+    );
     print_index_location(&config)?;
     let mut embedder = LazyEmbedder::new(&config.index_path());
     let mut stats = RebuildStats::default();
     let result = index::reembed_existing(&config, &mut embedder, &mut stats);
     if let Err(error) = &result {
-        println!("Failed: {error}");
+        println!("{}", t!(msg::MAINTENANCE_FAILED, error = error.as_str()));
     }
     if summary {
         print!("{}", stats.render());
@@ -73,9 +83,12 @@ pub fn stats(resolved: &Resolved, agent: Option<&str>) -> Result<i32, String> {
     check_agent_filter(agent, &records)?;
     let counts = scope_counts(records.iter().map(|r| r.agent.as_deref()), agent);
     let total = selected_total(agent, &counts, manifest.skill_count);
-    println!("skills: {total}");
+    println!("{}", t!(msg::MAINTENANCE_SKILLS_TOTAL, total = total));
     for (scope, count) in counts {
-        println!("scope {scope}: {count}");
+        println!(
+            "{}",
+            t!(msg::MAINTENANCE_SCOPE_COUNT, scope = scope, count = count)
+        );
     }
     print_manifest_details(&manifest, &logger, &data)?;
     Ok(0)
@@ -83,12 +96,12 @@ pub fn stats(resolved: &Resolved, agent: Option<&str>) -> Result<i32, String> {
 
 /// Print the report for an index that has not been built.
 fn print_missing_index(data: &Path, logger: &Logger) {
+    println!("{}", t!(msg::MAINTENANCE_NO_INDEX, path = data.display()));
+    println!("{}", t!(msg::MAINTENANCE_WARNINGS, count = 0_i64));
     println!(
-        "status: no index found at {}. Build one by running: skill-finder build",
-        data.display()
+        "{}",
+        t!(msg::MAINTENANCE_LOG, path = logger.path().display())
     );
-    println!("warnings: 0");
-    println!("log: {}", logger.path().display());
 }
 
 /// Reject a malformed agent name, listing the agents that hold records.
@@ -118,22 +131,43 @@ fn print_manifest_details(
     logger: &Logger,
     path: &Path,
 ) -> Result<(), String> {
-    let description = manifest.description.as_deref().unwrap_or("(not set)");
+    let description = manifest
+        .description
+        .clone()
+        .unwrap_or_else(|| t!(msg::MAINTENANCE_DESCRIPTION_UNSET));
     println!(
-        "description: {}",
-        description.replace('\r', "\\r").replace('\n', "\\n")
+        "{}",
+        t!(
+            msg::MAINTENANCE_DESCRIPTION,
+            text = description.replace('\r', "\\r").replace('\n', "\\n")
+        )
     );
-    println!("built: {}", manifest.built_at);
-    println!("age: {}", age(&manifest.built_at));
+    println!(
+        "{}",
+        t!(msg::MAINTENANCE_BUILT, built = manifest.built_at.as_str())
+    );
+    println!(
+        "{}",
+        t!(msg::MAINTENANCE_AGE, age = age(&manifest.built_at))
+    );
     let model = manifest.embedding_parameters["model"]
         .as_str()
         .unwrap_or_default();
-    println!("model: {model}");
+    println!("{}", t!(msg::MAINTENANCE_MODEL, model = model));
     if manifest.embedding_parameters != crate::granite::identity() {
         println!("{}", crate::errors::stats_identity_warning(path));
     }
-    println!("warnings: {}", logger.completed_warnings()?);
-    println!("log: {}", logger.path().display());
+    println!(
+        "{}",
+        t!(
+            msg::MAINTENANCE_WARNINGS,
+            count = logger.completed_warnings()?
+        )
+    );
+    println!(
+        "{}",
+        t!(msg::MAINTENANCE_LOG, path = logger.path().display())
+    );
     Ok(())
 }
 
@@ -164,30 +198,37 @@ pub fn scope_counts<'a>(
 
 fn print_index_location(config: &Config) -> Result<(), String> {
     let path = config.index_path();
-    let filename = path.file_name().ok_or_else(|| {
-        format!(
-            "The selected index path {} has no filename. Supply an index file path with --index-path or index.path in skill-finder.toml.",
-            path.display()
-        )
-    })?;
+    let filename = path
+        .file_name()
+        .ok_or_else(|| t!(msg::MAINTENANCE_NO_FILENAME, path = path.display()))?;
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let location = std::path::absolute(parent).map_err(|error| {
-        format!(
-            "Cannot resolve the selected index location {}: {error}. Check that directory and supply a usable path with --index-path or index.path.",
-            parent.display()
+        t!(
+            msg::MAINTENANCE_CANNOT_RESOLVE_LOCATION,
+            path = parent.display(),
+            error = error.to_string()
         )
     })?;
-    println!("index file: {}", filename.to_string_lossy());
-    println!("index location: {}", location.display());
+    println!(
+        "{}",
+        t!(
+            msg::MAINTENANCE_INDEX_FILE,
+            name = filename.to_string_lossy().to_string()
+        )
+    );
+    println!(
+        "{}",
+        t!(msg::MAINTENANCE_INDEX_LOCATION, path = location.display())
+    );
     Ok(())
 }
 
 fn age(timestamp: &str) -> String {
-    let (amount, unit) = age_unit(elapsed_seconds(timestamp));
-    format!("{amount} {unit}{} ago", plural_suffix(amount))
+    let (amount, id) = age_unit(elapsed_seconds(timestamp));
+    crate::i18n::render(id, &[("amount", crate::i18n::Arg::from(amount))])
 }
 
 /// Whole seconds since the timestamp, never negative; unreadable input counts as zero.
@@ -202,23 +243,18 @@ fn elapsed_seconds(timestamp: &str) -> i64 {
         .unwrap_or(0)
 }
 
-/// The largest whole unit (second, minute, hour or day) that fits the elapsed seconds.
+/// The largest whole unit (second, minute, hour or day) that fits the elapsed seconds, with its message id.
 fn age_unit(elapsed: i64) -> (i64, &'static str) {
     if elapsed < 60 {
-        return (elapsed, "second");
+        return (elapsed, msg::MAINTENANCE_AGE_SECONDS);
     }
     if elapsed < 3_600 {
-        return (elapsed / 60, "minute");
+        return (elapsed / 60, msg::MAINTENANCE_AGE_MINUTES);
     }
     if elapsed < 86_400 {
-        return (elapsed / 3_600, "hour");
+        return (elapsed / 3_600, msg::MAINTENANCE_AGE_HOURS);
     }
-    (elapsed / 86_400, "day")
-}
-
-/// The plural suffix for a count: empty for exactly one, otherwise "s".
-fn plural_suffix(amount: i64) -> &'static str {
-    if amount == 1 { "" } else { "s" }
+    (elapsed / 86_400, msg::MAINTENANCE_AGE_DAYS)
 }
 
 struct LazyEmbedder {
