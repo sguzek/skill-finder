@@ -41,15 +41,6 @@ impl LocalEmbedder {
             .filter(|vector| vector.iter().all(|value| value.is_finite()))
             .ok_or_else(error)
     }
-
-    /// Return tokens in input order, including special tokens and model truncation.
-    pub fn tokens(&self, text: &str) -> Result<Vec<String>, String> {
-        self.model
-            .tokenizer
-            .encode(text, true)
-            .map(|encoding| encoding.get_tokens().to_vec())
-            .map_err(|_| t!(msg::EMBED_TOKENIZER_FAILED))
-    }
 }
 
 #[cfg(test)]

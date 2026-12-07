@@ -73,7 +73,6 @@ fn discovers_valid_direct_child_and_keeps_raw_content() {
     assert_eq!(skill.name, "alpha");
     assert_eq!(skill.description, "A useful skill");
     assert_eq!(skill.file, "alpha/SKILL.md");
-    assert!(skill.raw.contains("body"));
     assert!(!skill.nested);
     assert!(!skill.duplicate);
     assert_eq!(skill.canonical.as_deref(), Some("alpha/SKILL.md"));
@@ -96,7 +95,7 @@ fn parsed_description_is_the_only_semantic_skill_input() {
 
     assert_eq!(skill.description, "Review Rust code");
     assert_eq!(
-        skill_indexer::preprocess::skill_text(&skill.name, &skill.description, &skill.raw),
+        skill_indexer::preprocess::normalize(&skill.description),
         "review rust code"
     );
 }

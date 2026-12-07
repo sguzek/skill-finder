@@ -80,7 +80,8 @@ pub fn stats(resolved: &Resolved, agent: Option<&str>) -> Result<i32, String> {
         print_missing_index(&data, &logger);
         return Ok(0);
     };
-    check_agent_filter(agent, &records)?;
+    let configured = crate::config::configured_agents(&resolved.values);
+    check_agent_filter(agent, &records, &configured)?;
     let counts = scope_counts(records.iter().map(|r| r.agent.as_deref()), agent);
     let total = selected_total(agent, &counts, manifest.skill_count);
     println!("{}", t!(msg::MAINTENANCE_SKILLS_TOTAL, total = total));
@@ -104,9 +105,13 @@ fn print_missing_index(data: &Path, logger: &Logger) {
     );
 }
 
-/// Reject a malformed agent name, listing the agents that hold records.
-fn check_agent_filter(agent: Option<&str>, records: &[index::SkillRecord]) -> Result<(), String> {
-    let Some(agent) = agent.filter(|a| !crate::search::valid_agent_name(a)) else {
+/// Reject an agent that is neither configured nor holds records, listing the indexed agents.
+fn check_agent_filter(
+    agent: Option<&str>,
+    records: &[index::SkillRecord],
+    configured: &[String],
+) -> Result<(), String> {
+    let Some(agent) = agent else {
         return Ok(());
     };
     let names = scope_counts(records.iter().map(|r| r.agent.as_deref()), None)
@@ -114,7 +119,7 @@ fn check_agent_filter(agent: Option<&str>, records: &[index::SkillRecord]) -> Re
         .map(|(name, _)| name)
         .filter(|name| name != "global")
         .collect::<Vec<_>>();
-    Err(crate::errors::unknown_agent(agent, &names))
+    crate::search::check_agent_among(agent, &names, configured)
 }
 
 /// The skill total: the sum of the selected scopes, or the manifest count without an agent.

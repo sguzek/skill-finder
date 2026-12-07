@@ -87,7 +87,6 @@ impl Fixture {
     }
     fn run_bytes_with_root(&self, input: &[u8], args: &[&str], set_root: bool) -> Output {
         let mut command = Command::new(&self.binary);
-        command.env("SKILL_FINDER_LANG", "en");
         command
             .args(args)
             .current_dir(self.directory.path())
@@ -130,7 +129,7 @@ fn json(output: &Output) -> Value {
 }
 
 #[test]
-fn conflicting_startup_index_options_are_argument_errors() {
+fn repeated_startup_index_options_are_argument_errors() {
     // Conflicting startup selectors fail before configuration is loaded or stdin is parsed.
     let fixture = Fixture::new();
     let output = fixture.run(
@@ -145,7 +144,7 @@ fn conflicting_startup_index_options_are_argument_errors() {
     assert_eq!(output.status.code(), Some(2));
     let response = json(&output);
     let error = response["error"].as_str().unwrap();
-    assert!(error.contains("selection conflicts with"), "{error}");
+    assert!(error.contains("given more than once"), "{error}");
 }
 
 #[test]
@@ -486,7 +485,7 @@ fn schema_mismatch_precedes_record_validation_and_model_access() {
     let path = fixture.root.join("skill-finder.index.sqlite");
     let connection = rusqlite::Connection::open(&path).unwrap();
     connection
-        .execute_batch("PRAGMA user_version=4; CREATE TABLE unrelated(id INT);")
+        .execute_batch("PRAGMA user_version=5; CREATE TABLE unrelated(id INT);")
         .unwrap();
     drop(connection);
     let output = fixture.run(r#"{"query":"test"}"#, &[]);
@@ -494,7 +493,7 @@ fn schema_mismatch_precedes_record_validation_and_model_access() {
     assert_eq!(
         json(&output)["error"],
         format!(
-            "The selected database at {path} uses application schema version 4, but this finder requires version 5. Rebuild it by running: skill-finder build --index-path \"{path}\". If the database schema is newer, update skill-finder instead.",
+            "The selected database at {path} uses application schema version 5, but this finder requires version 1. Rebuild it by running: skill-finder build --index-path \"{path}\"",
             path = path.display()
         )
     );
@@ -584,7 +583,7 @@ fn stats_of_a_current_index_has_no_encoder_warning() {
 fn write_mismatched_index(path: &std::path::Path, parameters: Value, dimensions: usize) {
     use skill_finder::indexing::{
         database,
-        index::{Manifest, SkillRecord},
+        index::{Manifest, SCHEMA_VERSION, SkillRecord},
     };
     use std::collections::BTreeMap;
     let file = "D:/skills/a-skill/SKILL.md".to_owned();
@@ -602,7 +601,7 @@ fn write_mismatched_index(path: &std::path::Path, parameters: Value, dimensions:
     let mut initial = parameters;
     initial["preprocessing_version"] = value!(2);
     let manifest = Manifest {
-        schema_version: 5,
+        schema_version: SCHEMA_VERSION,
         embedding_parameters: initial,
         built_at: "2026-11-12T12:00:00Z".into(),
         skill_count: 1,
@@ -718,23 +717,54 @@ fn successful_debug_searches_preserve_results_and_batch_limits() {
     // Literal matches from independent queries merge after applying each query's result cap.
     let fixture = Fixture::new();
     agent_support::install_cached_model(&fixture.root);
+    let mut encoder = skill_finder::embed::create(&fixture.root).unwrap();
+    let expected_alpha_query = encoder
+        .embed(&skill_finder::preprocess::normalize("  ALPHA  "))
+        .unwrap();
+    let expected_beta_query = encoder
+        .embed(&skill_finder::preprocess::normalize("BETA"))
+        .unwrap();
+    let vec_alpha = nontrivial_vector(0.4, 0.2);
+    let vec_beta = nontrivial_vector(1.7, -0.25);
+
     let path = fixture.root.join("skill-finder.index.sqlite");
-    write(
+    write_schema1(
         &path,
         &[
-            Row::global("alpha", granite_vector(&[1.0])),
-            Row::global("beta", granite_vector(&[0.0, 1.0])),
+            Row::global("alpha", vec_alpha.clone()),
+            Row::global("beta", vec_beta.clone()),
         ],
+        Some("Process fixture"),
     );
     let before = fs::read(&path).unwrap();
-    let normal = json(&fixture.run(r#"{"query":"ALPHA","top_n":1}"#, &[]));
-    let debug = json(&fixture.run(r#"{"query":"  ALPHA  ","top_n":1,"debug":true}"#, &[]));
+
+    let normal_out = fixture.run(r#"{"query":"ALPHA","top_n":1}"#, &[]);
+    assert_skill_name_first(&String::from_utf8_lossy(&normal_out.stdout), 1);
+    let normal = json(&normal_out);
+    assert_no_diagnostic_keys(&normal);
+
+    let debug_out = fixture.run(r#"{"query":"  ALPHA  ","top_n":1,"debug":true}"#, &[]);
+    assert_skill_name_first(&String::from_utf8_lossy(&debug_out.stdout), 1);
+    let debug = json(&debug_out);
+    assert_no_token_keys(&debug);
+    assert!(debug.get("queries").is_none());
     assert_eq!(debug["query"], "  ALPHA  ");
-    assert_eq!(debug["tokenization"], "local-model");
-    assert!(!debug["query-tokens"].as_array().unwrap().is_empty());
-    assert!(!debug["results"][0]["tokens"].as_array().unwrap().is_empty());
-    assert_eq!(debug["results"][0]["name"], "alpha");
-    for key in ["name", "file", "description", "score"] {
+    assert_eq!(debug["index-description"], "Process fixture");
+    assert_eq!(
+        decode_vector(&debug["query_embedding_vector"]),
+        expected_alpha_query
+    );
+    assert_eq!(
+        decode_vector(&debug["results"][0]["skill_embedding_vector"]),
+        vec_alpha
+    );
+    assert_eq!(debug["results"][0]["skill_name"], "alpha");
+    for key in [
+        "skill_name",
+        "skill_description_and_activation",
+        "skill_file_location",
+        "query_skill_similarity_score",
+    ] {
         assert_eq!(debug["results"][0][key], normal["results"][0][key]);
     }
 
@@ -742,17 +772,36 @@ fn successful_debug_searches_preserve_results_and_batch_limits() {
         {"query":"ALPHA","top_n":1},
         {"query":"BETA","top_n":1,"debug":true}
     ]);
-    let merged = json(&fixture.run(&batch.to_string(), &[]));
+    let merged_out = fixture.run(&batch.to_string(), &[]);
+    assert_skill_name_first(&String::from_utf8_lossy(&merged_out.stdout), 2);
+    let merged = json(&merged_out);
+    assert_no_token_keys(&merged);
+    assert!(merged.get("query").is_none());
+    assert!(merged.get("query_embedding_vector").is_none());
+    assert_eq!(merged["index-description"], "Process fixture");
     let names = merged["results"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|row| row["name"].as_str().unwrap())
+        .map(|row| row["skill_name"].as_str().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(names.len(), 2);
     assert!(names.contains(&"alpha") && names.contains(&"beta"));
+    for row in merged["results"].as_array().unwrap() {
+        let expected = match row["skill_name"].as_str().unwrap() {
+            "alpha" => &vec_alpha,
+            "beta" => &vec_beta,
+            other => panic!("unexpected skill {other}"),
+        };
+        assert_eq!(&decode_vector(&row["skill_embedding_vector"]), expected);
+    }
     assert_eq!(merged["queries"].as_array().unwrap().len(), 1);
     assert_eq!(merged["queries"][0]["request_index"], 2);
+    assert_eq!(merged["queries"][0]["query"], "BETA");
+    assert_eq!(
+        decode_vector(&merged["queries"][0]["query_embedding_vector"]),
+        expected_beta_query
+    );
 
     let args = ["search", "ALPHA", "BETA", "--top-n", "1", "--debug"].map(str::to_owned);
     let command = skill_finder::app::execute(
@@ -761,9 +810,119 @@ fn successful_debug_searches_preserve_results_and_batch_limits() {
         skill_finder::app::Input::Command(&args),
     );
     assert_eq!(command.exit_code, 0);
+    assert_skill_name_first(&command.line, 2);
     let command_json: Value = serde_json::from_str(&command.line).unwrap();
+    assert_no_token_keys(&command_json);
+    assert!(command_json.get("query").is_none());
+    assert!(command_json.get("query_embedding_vector").is_none());
+    assert_eq!(command_json["index-description"], "Process fixture");
     assert_eq!(command_json["results"], merged["results"]);
     assert_eq!(command_json["queries"].as_array().unwrap().len(), 2);
+    assert_eq!(command_json["queries"][0]["request_index"], 1);
+    assert_eq!(command_json["queries"][0]["query"], "ALPHA");
+    assert_eq!(
+        decode_vector(&command_json["queries"][0]["query_embedding_vector"]),
+        encoder
+            .embed(&skill_finder::preprocess::normalize("ALPHA"))
+            .unwrap()
+    );
+    assert_eq!(command_json["queries"][1]["request_index"], 2);
+    assert_eq!(command_json["queries"][1]["query"], "BETA");
+    assert_eq!(
+        decode_vector(&command_json["queries"][1]["query_embedding_vector"]),
+        expected_beta_query
+    );
     assert!(command.line.lines().count() > 1);
     assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+fn write_schema1(path: &std::path::Path, rows: &[Row], description: Option<&str>) {
+    let dims = rows
+        .first()
+        .map_or(agent_support::DIMENSIONS, |row| row.embedding.len());
+    let records: Vec<skill_finder::indexing::index::SkillRecord> = rows
+        .iter()
+        .map(|row| skill_finder::indexing::index::SkillRecord {
+            name: row.name.to_owned(),
+            description: row.description.to_owned(),
+            embedding_text: row.description.to_owned(),
+            file: row.file.clone(),
+            embedding: row.embedding.clone(),
+            nested: row.nested,
+            duplicate: false,
+            agent: row.agent.map(str::to_owned),
+        })
+        .collect();
+    let manifest = skill_finder::indexing::index::Manifest {
+        schema_version: 1,
+        embedding_parameters: identity(dims),
+        built_at: "2026-11-12T12:00:00Z".to_owned(),
+        skill_count: records.len(),
+        description: description.map(str::to_owned),
+    };
+    skill_finder::indexing::database::write(
+        path,
+        &manifest,
+        &records,
+        &std::collections::BTreeMap::new(),
+    )
+    .unwrap();
+}
+
+fn nontrivial_vector(seed: f32, bias: f32) -> Vec<f32> {
+    (0..agent_support::DIMENSIONS)
+        .map(|index| {
+            let value = ((index as f32) * 0.031_25 + seed).sin() * 2.5 + bias;
+            if index % 3 == 0 { -value } else { value }
+        })
+        .collect()
+}
+
+fn decode_vector(value: &Value) -> Vec<f32> {
+    let vector: Vec<f32> = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(vector.len(), agent_support::DIMENSIONS);
+    assert!(vector.iter().all(|component| component.is_finite()));
+    vector
+}
+
+fn assert_no_diagnostic_keys(response: &Value) {
+    let top = response.as_object().unwrap();
+    for forbidden in [
+        "query",
+        "query_embedding_vector",
+        "queries",
+        "index-description",
+        "query-tokens",
+        "tokens",
+        "tokenization",
+    ] {
+        assert!(!top.contains_key(forbidden), "unexpected key {forbidden}");
+    }
+    for result in response["results"].as_array().unwrap() {
+        let obj = result.as_object().unwrap();
+        assert!(!obj.contains_key("skill_embedding_vector"));
+        assert!(!obj.contains_key("tokens"));
+    }
+}
+
+fn assert_no_token_keys(response: &Value) {
+    let top = response.as_object().unwrap();
+    assert!(!top.contains_key("query-tokens"));
+    assert!(!top.contains_key("tokenization"));
+    assert!(!top.contains_key("tokens"));
+    if let Some(queries) = top.get("queries").and_then(Value::as_array) {
+        for entry in queries {
+            let obj = entry.as_object().unwrap();
+            assert!(!obj.contains_key("query-tokens"));
+            assert!(!obj.contains_key("tokenization"));
+        }
+    }
+    for result in response["results"].as_array().unwrap() {
+        assert!(!result.as_object().unwrap().contains_key("tokens"));
+    }
+}
+
+fn assert_skill_name_first(output: &str, result_count: usize) {
+    let pattern = regex::Regex::new(r#"\{\s*"skill_name"\s*:"#).unwrap();
+    assert_eq!(pattern.find_iter(output).count(), result_count, "{output}");
 }

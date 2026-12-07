@@ -135,7 +135,7 @@ fn persist_plan_takes_the_next_word_unless_it_is_an_option() {
 }
 
 #[test]
-fn persist_plan_given_twice_at_different_locations_is_an_error() {
+fn persist_plan_given_twice_at_different_locations_is_an_error_too() {
     let error = parse(
         &[
             "migrate",
@@ -147,12 +147,12 @@ fn persist_plan_given_twice_at_different_locations_is_an_error() {
         false,
     )
     .unwrap_err();
-    assert!(error.contains("given twice"), "{error}");
+    assert!(error.contains("given more than once"), "{error}");
 }
 
 #[test]
-fn persist_plan_given_twice_at_the_same_location_is_accepted() {
-    let invocation = parse(
+fn persist_plan_given_twice_at_the_same_location_is_an_error() {
+    let error = parse(
         &[
             "migrate",
             "--agent",
@@ -162,8 +162,11 @@ fn persist_plan_given_twice_at_the_same_location_is_accepted() {
         ],
         false,
     )
-    .unwrap();
-    assert_eq!(invocation.persist_plan, Some(Some(PathBuf::from("a.json"))));
+    .unwrap_err();
+    assert!(
+        error.contains("`--persist-plan` option was given more than once"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -177,26 +180,25 @@ fn file_selectors_resolve_against_the_current_directory_and_drop_dot_segments() 
 }
 
 #[test]
-fn a_second_different_config_path_is_a_conflict() {
-    let error = parse(&["search", "--config=a.toml", "--config=b.toml"], false).unwrap_err();
-    assert!(error.contains("conflicts with"), "{error}");
+fn a_second_config_path_is_an_error_even_when_it_is_identical() {
+    for second in ["--config=b.toml", "--config=a.toml"] {
+        let error = parse(&["search", "--config=a.toml", second], false).unwrap_err();
+        assert!(
+            error.contains("`--config` option was given more than once"),
+            "{error}"
+        );
+    }
 }
 
 #[test]
-fn a_second_identical_config_path_is_accepted() {
-    let invocation = parse(&["search", "--config=a.toml", "--config=a.toml"], false).unwrap();
-    assert!(invocation.config.unwrap().ends_with("a.toml"));
-}
-
-#[test]
-fn a_second_different_description_is_a_conflict_and_an_equal_one_is_accepted() {
-    let error = parse(&["build", "--description=a", "--description=b"], false).unwrap_err();
-    assert!(
-        error.contains("conflicts with the earlier value"),
-        "{error}"
-    );
-    let same = parse(&["build", "--description=a", "--description=a"], false).unwrap();
-    assert_eq!(same.description.as_deref(), Some("a"));
+fn a_second_description_is_an_error_even_when_it_is_equal() {
+    for second in ["--description=b", "--description=a"] {
+        let error = parse(&["build", "--description=a", second], false).unwrap_err();
+        assert!(
+            error.contains("`--description` option was given more than once"),
+            "{error}"
+        );
+    }
 }
 
 #[test]
@@ -208,23 +210,46 @@ fn root_only_then_all_is_a_scope_conflict_and_repeating_one_scope_is_not() {
 }
 
 #[test]
-fn a_second_different_regex_is_an_error_and_an_equal_one_is_accepted() {
-    let error = parse(&["list", "--regex=a", "--regex=b"], false).unwrap_err();
-    assert!(error.contains("Only one --regex expression"), "{error}");
-    let same = parse(&["list", "--regex=a", "--regex=a"], false).unwrap();
-    assert_eq!(same.regex.as_deref(), Some("a"));
+fn a_second_regex_is_an_error_even_when_it_is_equal() {
+    for second in ["--regex=b", "--regex=a"] {
+        let error = parse(&["list", "--regex=a", second], false).unwrap_err();
+        assert!(
+            error.contains("`--regex` option was given more than once"),
+            "{error}"
+        );
+    }
 }
 
 #[test]
-fn top_n_accepts_one_through_one_hundred_and_rejects_other_values() {
-    for ok in ["1", "100"] {
-        let invocation = parse(&["search", "--top-n", ok], false).unwrap();
-        assert_eq!(invocation.search_args, ["--top-n", ok]);
+fn top_n_is_passed_to_the_protocol_unchecked_so_its_errors_match_the_json_request() {
+    for value in ["1", "100", "0", "101", "x"] {
+        let invocation = parse(&["search", "--top-n", value], false).unwrap();
+        assert_eq!(invocation.search_args, ["--top-n", value]);
     }
-    for bad in ["0", "101", "x"] {
-        let error = parse(&["search", "--top-n", bad], false).unwrap_err();
-        assert!(error.contains("The result count"), "{error}");
+}
+
+#[test]
+fn a_second_top_n_is_an_error_even_when_the_request_is_redirected() {
+    for redirected in [false, true] {
+        let error = parse(&["search", "--top-n=2", "--top-n=2"], redirected).unwrap_err();
+        assert!(
+            error.contains("`--top-n` option was given more than once"),
+            "{error}"
+        );
     }
+}
+
+#[test]
+fn a_second_discovery_depth_is_an_error_even_when_it_is_equal() {
+    let depth = parse(
+        &["build", "--discovery-depth=1", "--discovery-depth=1"],
+        false,
+    )
+    .unwrap_err();
+    assert!(
+        depth.contains("`--discovery-depth` option was given more than once"),
+        "{depth}"
+    );
 }
 
 #[test]

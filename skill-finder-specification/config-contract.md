@@ -65,7 +65,7 @@ Interface text has its own language setting, `output.language`, under the [local
 | --- | --- | --- |
 | `output` | `language` | Language code such as `en` or `pl`, or `auto`. `auto` or an absent value uses the next source. All operations read it. |
 
-The language is chosen in this order: `--lang CODE`, the environment variable `SKILL_FINDER_LANG`, `output.language`, the operating-system locale, then `en`. `--lang=CODE` is a shared startup option for all commands and has no JSON request field. The [localization contract](localization-contract.md) defines the fallback rules.
+The utility language is chosen in this order: `output.language`, the operating-system locale, then `en`. There is no command-line option or dedicated environment variable for it. Only English ships; the model understands English only, so semantic search is supported for English text. The [localization contract](localization-contract.md) defines the fallback rules.
 
 ## Indexing command parameters
 

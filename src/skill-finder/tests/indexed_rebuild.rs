@@ -50,7 +50,6 @@ fn run_rebuild(index: &Path, extra: &[&str]) -> Output {
     let config = index.with_file_name("skill-finder.toml");
     fs::write(&config, "").unwrap();
     Command::new(env!("CARGO_BIN_EXE_skill-finder"))
-        .env("SKILL_FINDER_LANG", "en")
         .args(["rebuild", "--config"])
         .arg(config)
         .arg("--index-path")
@@ -398,7 +397,7 @@ fn rebuild_requires_a_readable_current_index() {
     fixture(&dir.path().join("unavailable"), &old);
     Connection::open(&old)
         .unwrap()
-        .pragma_update(None, "user_version", 4)
+        .pragma_update(None, "user_version", 5)
         .unwrap();
     fs::copy(old, &index).unwrap();
     check();

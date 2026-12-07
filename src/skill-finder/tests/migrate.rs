@@ -398,20 +398,17 @@ fn the_skill_finder_bootstrap_is_never_moved() {
 }
 
 #[test]
-fn a_missing_agent_folder_is_skipped_and_the_other_agent_continues() {
+fn a_missing_agent_folder_is_an_error_and_nothing_is_changed() {
     let world = World::new();
     world.failing_build();
     skill(&world.agent_skills(".codex"), "alpha", "x", &[]);
     let request = world.request(&["claude", "codex"]);
-    let plan = migrate::plan(&request, &world.resolved(), &world.env).unwrap();
-    assert!(!plan.agents[0].found && plan.agents[1].found);
-    assert!(
-        plan.warnings
-            .iter()
-            .any(|w| w.agent.as_deref() == Some("claude"))
-    );
-    run(&world, &request);
-    assert!(world.root.join("alpha").is_dir());
+    let error = migrate::plan(&request, &world.resolved(), &world.env).unwrap_err();
+    assert_eq!(error.exit_code, 2);
+    assert!(error.message.starts_with("Agent claude: the skill folder "));
+    assert!(error.message.contains("--skill-source PATH"));
+    assert!(world.agent_skills(".codex").join("alpha").is_dir());
+    assert!(!world.root.join("alpha").exists());
     assert!(!world.root.join(".claude").exists());
 }
 
@@ -866,6 +863,7 @@ fn the_index_preview_reports_missing_only_when_the_file_is_absent() {
 fn an_absent_index_without_wanted_skills_is_still_reported_as_missing() {
     // The text describes physical absence even when there is nothing to index.
     let world = World::new();
+    fs::create_dir_all(world.agent_skills(".claude")).unwrap();
     let plan = migrate::plan(&world.dry(&["claude"]), &world.resolved(), &world.env).unwrap();
     assert_eq!(plan.index.action, migrate::IndexAction::None);
     assert!(!plan.index.index_missing);

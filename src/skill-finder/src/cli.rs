@@ -36,8 +36,6 @@ pub struct Invocation {
     pub operation: Operation,
     /// Explicit application configuration file.
     pub config: Option<PathBuf>,
-    /// Output language from `--lang`.
-    pub lang: Option<String>,
     /// Explicit published index file.
     pub index: Option<PathBuf>,
     /// Source skill library override.
@@ -79,6 +77,8 @@ pub struct Invocation {
     /// `migrate --persist-plan [PATH]`: `None` when not requested, `Some(None)` for the default
     /// location, `Some(Some(path))` for the path exactly as typed.
     pub persist_plan: Option<Option<PathBuf>>,
+    /// Whether `--top-n` was given; a second occurrence is an error.
+    top_n_given: bool,
 }
 
 impl Default for Invocation {
@@ -86,7 +86,6 @@ impl Default for Invocation {
         Self {
             operation: Operation::Search,
             config: None,
-            lang: None,
             index: None,
             skills_root: None,
             description: None,
@@ -107,6 +106,7 @@ impl Default for Invocation {
             no_confirm: false,
             force_rebuild: false,
             persist_plan: None,
+            top_n_given: false,
         }
     }
 }
@@ -365,11 +365,8 @@ fn optional_value(
 }
 
 fn set_persist_plan(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
-    let requested = Some(value.map(PathBuf::from));
-    if invocation.persist_plan.is_some() && invocation.persist_plan != requested {
-        return Err(t!(msg::CLI_PERSIST_PLAN_CONFLICT));
-    }
-    invocation.persist_plan = requested;
+    reject_repeat(&invocation.persist_plan, "--persist-plan")?;
+    invocation.persist_plan = Some(value.map(PathBuf::from));
     Ok(())
 }
 
@@ -484,7 +481,7 @@ fn apply_option(
 /// Name the group that owns an expanded option. Unknown names belong to the search group.
 fn option_group(option: &str) -> OptionGroup {
     match option {
-        "--config" | "--index-path" | "--skills-root" | "--lang" => OptionGroup::Location,
+        "--config" | "--index-path" | "--skills-root" => OptionGroup::Location,
         "--root-only" | "--all" | "--verbose" | "--regex" => OptionGroup::Listing,
         "--agent"
         | "--skill-source"
@@ -510,7 +507,6 @@ fn apply_location_option(
         "--config" => set_path(&mut invocation.config, option, value),
         "--index-path" => set_path(&mut invocation.index, option, value),
         "--skills-root" => set_path(&mut invocation.skills_root, option, value),
-        "--lang" => set_language(invocation, value),
         _ => unreachable!("expanded options are exhaustive"),
     }
 }
@@ -642,9 +638,7 @@ fn check_agent_names(names: &[String]) -> Result<(), String> {
 }
 
 fn set_regex(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
-    if invocation.regex.is_some() && invocation.regex != value {
-        return Err(t!(msg::CLI_REGEX_CONFLICT));
-    }
+    reject_repeat(&invocation.regex, "--regex")?;
     invocation.regex = value;
     Ok(())
 }
@@ -659,47 +653,29 @@ fn set_scope(invocation: &mut Invocation, scope: SkillScope) -> Result<(), Strin
 
 fn set_path(slot: &mut Option<PathBuf>, option: &str, value: Option<String>) -> Result<(), String> {
     let value = value.expect("value options are consumed");
-    let path = absolute_path(Path::new(&value))?;
-    if let Some(previous) = slot {
-        if previous != &path {
-            return Err(t!(
-                msg::CLI_PATH_CONFLICT,
-                option = option,
-                previous = previous.display()
-            ));
-        }
-    } else {
-        *slot = Some(path);
-    }
+    reject_repeat(slot, option)?;
+    *slot = Some(absolute_path(Path::new(&value))?);
     Ok(())
 }
 
-fn set_language(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
-    let value = value.expect("value options are consumed");
-    match &invocation.lang {
-        Some(previous) if previous != &value => {
-            Err(t!(msg::CLI_LANG_CONFLICT, previous = previous.as_str()))
-        }
-        _ => {
-            invocation.lang = Some(value);
-            Ok(())
-        }
+/// Reject a second occurrence of a single-value option, even with the same value.
+fn reject_repeat<T>(slot: &Option<T>, option: &str) -> Result<(), String> {
+    match slot {
+        Some(_) => Err(t!(msg::CLI_OPTION_REPEATED, option = option)),
+        None => Ok(()),
     }
 }
 
 fn set_description(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
     let value = value.expect("value options are consumed");
-    match &invocation.description {
-        Some(previous) if previous != &value => Err(t!(msg::CLI_DESCRIPTION_CONFLICT)),
-        _ => {
-            invocation.description = Some(value);
-            Ok(())
-        }
-    }
+    reject_repeat(&invocation.description, "--description")?;
+    invocation.description = Some(value);
+    Ok(())
 }
 
 fn set_depth(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
     let raw = value.expect("value options are consumed");
+    reject_repeat(&invocation.discovery_depth, "--discovery-depth")?;
     let depth = raw
         .parse::<usize>()
         .ok()
@@ -714,12 +690,10 @@ fn set_top_n(
     redirected: bool,
 ) -> Result<(), String> {
     let value = value.expect("value options are consumed");
+    if std::mem::replace(&mut invocation.top_n_given, true) {
+        return Err(t!(msg::CLI_OPTION_REPEATED, option = "--top-n"));
+    }
     if !redirected {
-        value
-            .parse::<usize>()
-            .ok()
-            .filter(|count| (1..=100).contains(count))
-            .ok_or_else(|| t!(msg::CLI_TOP_N_INVALID, value = value.as_str()))?;
         invocation.search_args.extend(["--top-n".into(), value]);
     }
     Ok(())

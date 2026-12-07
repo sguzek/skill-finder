@@ -208,7 +208,7 @@ fn a_profile_with_wrong_dimensions_is_replaced_by_build() {
     set_metadata(
         &cfg.index_path(),
         "retrieval_profile",
-        json!({"version":1,"representation":"dense_f32","dimensions":3,"metric":"cosine","aggregation":"single_vector","lexical_tokenizer":"unicode61","preprocessing_version":2}),
+        json!({"version":1,"representation":"dense_f32","dimensions":3,"metric":"cosine","aggregation":"single_vector","preprocessing_version":2}),
     );
 
     let result = build(&cfg, &mut embedder).unwrap();
@@ -217,7 +217,7 @@ fn a_profile_with_wrong_dimensions_is_replaced_by_build() {
 }
 
 #[test]
-fn a_schema_four_index_does_not_reuse_its_skill_ids() {
+fn an_unsupported_schema_index_does_not_reuse_its_skill_ids() {
     let root = TempDir::new().unwrap();
     write_skill(&root, "alpha", "alpha", "alpha text");
     let cfg = config(&root);
@@ -233,7 +233,7 @@ fn a_schema_four_index_does_not_reuse_its_skill_ids() {
     connection
         .execute("UPDATE skills SET skill_id = 42", [])
         .unwrap();
-    connection.pragma_update(None, "user_version", 4).unwrap();
+    connection.pragma_update(None, "user_version", 5).unwrap();
     drop(connection);
 
     build(&cfg, &mut embedder).unwrap();

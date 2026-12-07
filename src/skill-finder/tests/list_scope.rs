@@ -73,7 +73,6 @@ impl Fixture {
 
     fn run(&self, args: &[&str], input: &[u8]) -> Output {
         let mut process = Command::new(&self.binary)
-            .env("SKILL_FINDER_LANG", "en")
             .args(args)
             .env_remove("SKILL_ROOT")
             .stdin(Stdio::piped())
@@ -229,13 +228,20 @@ fn search_defaults_to_roots_before_top_n_and_literal_priority() {
     assert_eq!(roots["results"].as_array().unwrap().len(), 2);
     for result in roots["results"].as_array().unwrap() {
         assert!(
-            result["file"] == fixture.records[0].file || result["file"] == fixture.records[2].file
+            result["skill_file_location"] == fixture.records[0].file
+                || result["skill_file_location"] == fixture.records[2].file
         );
     }
     let literal = fixture.search(&["search"], Fixture::request("alpha", 1));
-    assert_eq!(literal["results"][0]["file"], fixture.records[2].file);
+    assert_eq!(
+        literal["results"][0]["skill_file_location"],
+        fixture.records[2].file
+    );
     let all = fixture.search(&["search", "--all"], Fixture::request("gamma", 1));
-    assert_eq!(all["results"][0]["file"], fixture.records[3].file);
+    assert_eq!(
+        all["results"][0]["skill_file_location"],
+        fixture.records[3].file
+    );
     let explicit = fixture.search(&["search", "--root-only"], Fixture::request("alpha", 1));
     assert_eq!(literal, explicit);
 }
@@ -256,14 +262,14 @@ fn search_scope_applies_to_batches_and_debug() {
             fixture.records[0].file.as_str(),
             fixture.records[2].file.as_str(),
         ]
-        .contains(&r["file"].as_str().unwrap())
+        .contains(&r["skill_file_location"].as_str().unwrap())
     }));
     assert!(
         all["results"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|r| r["file"] == fixture.records[3].file)
+            .any(|r| r["skill_file_location"] == fixture.records[3].file)
     );
     assert!(root.get("queries").is_some());
 }

@@ -1,6 +1,7 @@
 //! Cross-check: an index published by the writer (index build) is read correctly by the
 //! search-side reader through the real binary. The two sides share no code on purpose.
 
+use rusqlite::Connection;
 use skill_finder::indexing as skill_indexer;
 use skill_indexer::config::{Config, SkillsConfig};
 use skill_indexer::embed::Embedder;
@@ -18,6 +19,7 @@ impl Embedder for Fake {
 
 struct Library {
     _root: TempDir,
+    index: PathBuf,
     binary: PathBuf,
 }
 
@@ -68,19 +70,34 @@ fn library() -> Library {
     .unwrap();
     Library {
         _root: root,
+        index,
         binary,
     }
 }
 
 fn run(library: &Library, args: &[&str]) -> String {
-    let output = Command::new(&library.binary)
-        .env("SKILL_FINDER_LANG", "en")
-        .args(args)
-        .output()
-        .unwrap();
+    let output = Command::new(&library.binary).args(args).output().unwrap();
     assert!(output.status.success(), "{args:?}: {output:?}");
     assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
     String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn written_index_uses_schema_one_without_fts_objects() {
+    let library = library();
+    let connection = Connection::open(&library.index).unwrap();
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 1);
+    let fts_objects: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE lower(name) LIKE '%fts%' OR lower(coalesce(sql, '')) LIKE '%fts5%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(fts_objects, 0);
 }
 
 #[test]

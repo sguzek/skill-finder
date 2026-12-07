@@ -20,20 +20,6 @@ const MANDATORY: [&str; 6] = [
     "retrieval_profile",
 ];
 
-fn register_extension() {
-    use rusqlite::ffi::sqlite3_auto_extension;
-    unsafe {
-        sqlite3_auto_extension(Some(std::mem::transmute::<
-            *const (),
-            unsafe extern "C" fn(
-                *mut rusqlite::ffi::sqlite3,
-                *mut *mut i8,
-                *const rusqlite::ffi::sqlite3_api_routines,
-            ) -> i32,
-        >(sqlite_vec::sqlite3_vec_init as *const ())))
-    };
-}
-
 fn fail(path: &Path, message: &str) -> String {
     t!(
         msg::INDEXING_DATABASE_FAILURE,
@@ -55,7 +41,7 @@ pub(crate) fn build_remedy(path: &Path, error: &str) -> String {
 }
 
 fn profile(dimensions: usize, preprocessing: u64) -> Value {
-    json!({"version":1,"representation":"dense_f32","dimensions":dimensions,"metric":"cosine","aggregation":"single_vector","lexical_tokenizer":"unicode61","preprocessing_version":preprocessing})
+    json!({"version":1,"representation":"dense_f32","dimensions":dimensions,"metric":"cosine","aggregation":"single_vector","preprocessing_version":preprocessing})
 }
 
 fn vector_bytes(vector: &[f32]) -> Vec<u8> {
@@ -78,13 +64,10 @@ const MANDATORY_DESCRIPTIONS: [(&str, &str); 6] = [
         "extension_version",
         "Pinned SQLite vector extension version",
     ),
-    (
-        "retrieval_profile",
-        "Resolved dense retrieval and lexical profile",
-    ),
+    ("retrieval_profile", "Resolved dense retrieval profile"),
 ];
 
-/// Create a complete schema-5 SQLite snapshot at the caller's working path.
+/// Create a complete schema-1 SQLite snapshot at the caller's working path.
 pub fn write(
     path: &Path,
     manifest: &Manifest,
@@ -102,7 +85,7 @@ pub(crate) fn write_reusing(
     prior_ids: &BTreeMap<String, i64>,
     reused: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(), String> {
-    register_extension();
+    crate::database::register_vec(path)?;
     let dimensions = check_input(path, manifest, records, reused)?;
     let connection = open_writer(path)?;
     create_schema(&connection, path, dimensions)?;
@@ -213,8 +196,7 @@ fn create_schema(connection: &Connection, path: &Path, dimensions: usize) -> Res
     connection.execute_batch("PRAGMA foreign_keys=ON;
         CREATE TABLE metadata(key TEXT PRIMARY KEY REFERENCES metadata_keys(key),value TEXT NOT NULL);
         CREATE TABLE metadata_keys(key TEXT PRIMARY KEY,mandatory INTEGER NOT NULL CHECK(mandatory IN (0,1)),description TEXT NOT NULL);
-        CREATE TABLE skills(skill_id INTEGER PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,file TEXT NOT NULL UNIQUE,embedding_text TEXT NOT NULL,nested INTEGER NOT NULL CHECK(nested IN (0,1)),duplicate INTEGER NOT NULL CHECK(duplicate IN (0,1)),agent TEXT);
-        CREATE VIRTUAL TABLE skill_fts USING fts5(description,tokenize='unicode61');")
+        CREATE TABLE skills(skill_id INTEGER PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,file TEXT NOT NULL UNIQUE,embedding_text TEXT NOT NULL,nested INTEGER NOT NULL CHECK(nested IN (0,1)),duplicate INTEGER NOT NULL CHECK(duplicate IN (0,1)),agent TEXT);")
         .and_then(|_| connection.execute_batch(&format!("CREATE VIRTUAL TABLE skill_vectors USING vec0(skill_id INTEGER PRIMARY KEY,embedding float[{dimensions}] distance_metric=cosine);")))
         .map_err(|error| fail(path, &t!(msg::INDEXING_DATABASE_REASON_SCHEMA_FAILED, error = error.to_string())))
 }
@@ -235,7 +217,7 @@ fn begin_transaction<'a>(
     })
 }
 
-/// Insert every record with its stable ID, vector and full-text row.
+/// Insert every record with its stable ID and vector.
 fn insert_skills(
     tx: &Connection,
     path: &Path,
@@ -254,7 +236,6 @@ fn insert_skills(
             None => std::borrow::Cow::Owned(vector_bytes(&record.embedding)),
         };
         insert_vector(tx, path, id, &blob)?;
-        insert_lexical(tx, path, id, &record.description)?;
     }
     Ok(())
 }
@@ -320,24 +301,6 @@ fn insert_vector(tx: &Connection, path: &Path, id: i64, embedding: &[u8]) -> Res
             path,
             &t!(
                 msg::INDEXING_DATABASE_REASON_VECTOR_INSERT_FAILED,
-                error = error.to_string()
-            ),
-        )
-    })?;
-    Ok(())
-}
-
-/// Insert the full-text row of one skill.
-fn insert_lexical(tx: &Connection, path: &Path, id: i64, description: &str) -> Result<(), String> {
-    tx.execute(
-        "INSERT INTO skill_fts(rowid,description) VALUES(?1,?2)",
-        params![id, description],
-    )
-    .map_err(|error| {
-        fail(
-            path,
-            &t!(
-                msg::INDEXING_DATABASE_REASON_LEXICAL_INSERT_FAILED,
                 error = error.to_string()
             ),
         )
@@ -464,7 +427,7 @@ fn close_writer(connection: Connection, path: &Path) -> Result<(), String> {
     })
 }
 
-/// Read and validate a self-contained schema-5 SQLite snapshot.
+/// Read and validate a self-contained schema-1 SQLite snapshot.
 pub fn read(path: &Path) -> Result<(Manifest, Vec<SkillRecord>), String> {
     let (_, manifest, records) = read_snapshot(path, true)?;
     Ok((manifest, records))
@@ -481,7 +444,7 @@ fn read_snapshot(
     path: &Path,
     with_vectors: bool,
 ) -> Result<(Connection, Manifest, Vec<SkillRecord>), String> {
-    register_extension();
+    crate::database::register_vec(path)?;
     check_snapshot_file(path)?;
     let connection = open_snapshot(path)?;
     check_schema_version(&connection, path)?;
@@ -733,7 +696,6 @@ struct RawSkill {
     record: SkillRecord,
     nested: i64,
     duplicate: i64,
-    lexical: String,
 }
 
 /// Read every validated skill row, optionally decoding its vector.
@@ -747,8 +709,8 @@ fn read_records(
     let mut statement = connection
         .prepare(
             "SELECT s.skill_id,s.name,s.description,s.file,s.embedding_text,s.nested,s.duplicate,
-         CASE WHEN ?1 THEN v.embedding END,f.description,s.agent
-         FROM skills s JOIN skill_vectors v USING(skill_id) JOIN skill_fts f ON f.rowid=s.skill_id
+         CASE WHEN ?1 THEN v.embedding END,s.agent
+         FROM skills s JOIN skill_vectors v USING(skill_id)
          ORDER BY s.file",
         )
         .map_err(|error| fail(path, &error.to_string()))?;
@@ -787,7 +749,7 @@ fn raw_skill(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawSkill> {
         embedding_text: row.get(4)?,
         nested: false,
         duplicate: false,
-        agent: row.get(9)?,
+        agent: row.get(8)?,
         embedding: row
             .get::<_, Option<Vec<u8>>>(7)?
             .map(|bytes| decode_embedding(&bytes))
@@ -799,7 +761,6 @@ fn raw_skill(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawSkill> {
         record,
         nested: row.get(5)?,
         duplicate: row.get(6)?,
-        lexical: row.get(8)?,
     })
 }
 
@@ -821,7 +782,7 @@ fn check_raw_skill(raw: &RawSkill, dimensions: Option<usize>, path: &Path) -> Re
     check_skill_id(raw.skill_id, path)?;
     check_flags(raw.nested, raw.duplicate, path)?;
     check_agent(&raw.record, path)?;
-    check_vector_and_lexical(&raw.record, &raw.lexical, dimensions, path)?;
+    check_vector(&raw.record, dimensions, path)?;
     check_text_and_path(&raw.record, path)
 }
 
@@ -846,27 +807,21 @@ fn check_agent(record: &SkillRecord, path: &Path) -> Result<(), String> {
     if record
         .agent
         .as_deref()
-        .is_some_and(|agent| !valid_agent(agent))
+        .is_some_and(|agent| !crate::agent::is_valid_name(agent))
     {
         return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_AGENT_NAME)));
     }
     Ok(())
 }
 
-/// Reject lexical text that differs from the description, or vector data of the wrong size or not finite.
-fn check_vector_and_lexical(
+/// Reject vector data of the wrong size or not finite.
+fn check_vector(
     record: &SkillRecord,
-    lexical: &str,
     dimensions: Option<usize>,
     path: &Path,
 ) -> Result<(), String> {
-    if lexical != record.description
-        || dimensions.is_some_and(|size| !vector_is_valid(record, size))
-    {
-        return Err(fail(
-            path,
-            &t!(msg::INDEXING_DATABASE_REASON_LEXICAL_VECTOR),
-        ));
+    if dimensions.is_some_and(|size| !vector_is_valid(record, size)) {
+        return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_VECTOR_DATA)));
     }
     Ok(())
 }
@@ -912,13 +867,9 @@ fn check_skill_counts(
     Ok(())
 }
 
-/// Reject lexical or vector rows that have no matching skill.
+/// Reject vector rows that have no matching skill.
 fn check_orphan_counts(connection: &Connection, path: &Path, count: usize) -> Result<(), String> {
-    let counts = [
-        count_rows(connection, "skill_fts", path)?,
-        count_rows(connection, "skill_vectors", path)?,
-    ];
-    if counts != [count, count] {
+    if count_rows(connection, "skill_vectors", path)? != count {
         return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_ORPHAN_ROWS)));
     }
     Ok(())
@@ -951,24 +902,10 @@ fn check_db_metadata(manifest: &Manifest, dimensions: usize, path: &Path) -> Res
 
 const SKILLS_DDL: &str = "createtableskills(skill_idintegerprimarykey,nametextnotnull,descriptiontextnotnull,filetextnotnullunique,embedding_texttextnotnull,nestedintegernotnullcheck(nestedin(0,1)),duplicateintegernotnullcheck(duplicatein(0,1)),agenttext)";
 
-fn valid_agent(agent: &str) -> bool {
-    let mut chars = agent.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
 fn validate_tables(connection: &Connection, path: &Path, dimensions: usize) -> Result<(), String> {
     let skills = table_sql(connection, "skills", path)?;
     if normalize_sql(&skills) != SKILLS_DDL {
         return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_SKILLS_TABLE)));
-    }
-    let fts = table_sql(connection, "skill_fts", path)?;
-    if normalize_sql(&fts)
-        != "createvirtualtableskill_ftsusingfts5(description,tokenize='unicode61')"
-    {
-        return Err(fail(path, &t!(msg::INDEXING_DATABASE_REASON_FTS_TABLE)));
     }
     let vectors = table_sql(connection, "skill_vectors", path)?;
     let normalized = normalize_sql(&vectors);
@@ -1233,10 +1170,18 @@ mod refactor_tests {
         assert!(check_skill_counts(2, 2, 2, at()).is_ok());
         assert_eq!(
             check_skill_counts(2, 3, 2, at()),
-            Err(fail(
-                at(),
-                "has inconsistent skill, vector, or lexical row counts"
-            ))
+            Err(fail(at(), "has inconsistent skill or vector row counts"))
+        );
+    }
+
+    #[test]
+    fn check_orphan_counts_rejects_mismatched_vector_row_count() {
+        let connection = schema_in_memory();
+        assert!(insert_skill(&connection, at(), 1, &skill("a", vec![1.0, 2.0])).is_ok());
+        assert!(check_orphan_counts(&connection, at(), 1).is_err());
+        assert_eq!(
+            check_orphan_counts(&connection, at(), 1),
+            Err(fail(at(), "contains orphan vector rows"))
         );
     }
 
@@ -1277,7 +1222,7 @@ mod refactor_tests {
     }
 
     fn schema_in_memory() -> Connection {
-        register_extension();
+        crate::database::register_vec(at()).unwrap();
         let connection = Connection::open_in_memory().unwrap();
         create_schema(&connection, at(), 2).unwrap();
         connection
@@ -1339,11 +1284,12 @@ mod refactor_tests {
     }
 
     #[test]
-    fn check_manifest_counts_requires_schema_five_and_matching_counts() {
+    fn check_manifest_counts_requires_schema_one_and_matching_counts() {
+        assert_eq!(SCHEMA_VERSION, 1);
         let one = [skill("a", vec![1.0])];
         assert!(check_manifest_counts(at(), &manifest_with(&["a"]), &one).is_ok());
         let mut wrong_schema = manifest_with(&["a"]);
-        wrong_schema.schema_version = 4;
+        wrong_schema.schema_version = 5;
         assert!(check_manifest_counts(at(), &wrong_schema, &one).is_err());
         let mut wrong_count = manifest_with(&["a"]);
         wrong_count.skill_count = 2;
@@ -1382,6 +1328,17 @@ mod refactor_tests {
         );
         assert_eq!(entries[2].1, json!(1));
         assert_eq!(entries[5].1, profile(2, 2));
+        assert_eq!(
+            entries[5].1,
+            json!({
+                "version": 1,
+                "representation": "dense_f32",
+                "dimensions": 2,
+                "metric": "cosine",
+                "aggregation": "single_vector",
+                "preprocessing_version": 2
+            })
+        );
     }
 
     #[test]
@@ -1396,12 +1353,20 @@ mod refactor_tests {
         let connection = schema_in_memory();
         let tables: i64 = connection
             .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE name IN ('metadata','metadata_keys','skills','skill_fts','skill_vectors')",
+                "SELECT count(*) FROM sqlite_master WHERE name IN ('metadata','metadata_keys','skills','skill_vectors')",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(tables, 5);
+        assert_eq!(tables, 4);
+        let fts: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE lower(name) LIKE '%fts%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(fts, 0);
     }
 
     #[test]
@@ -1418,11 +1383,14 @@ mod refactor_tests {
         let connection = schema_in_memory();
         assert!(insert_skill(&connection, at(), 1, &skill("a", vec![1.0, 2.0])).is_ok());
         assert!(insert_vector(&connection, at(), 1, &vector_bytes(&[1.0, 2.0])).is_ok());
-        assert!(insert_lexical(&connection, at(), 1, "A demo skill").is_ok());
-        let rows: i64 = connection
-            .query_row("SELECT count(*) FROM skill_fts", [], |row| row.get(0))
+        let skill_rows: i64 = connection
+            .query_row("SELECT count(*) FROM skills", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(rows, 1);
+        assert_eq!(skill_rows, 1);
+        let vector_rows: i64 = connection
+            .query_row("SELECT count(*) FROM skill_vectors", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(vector_rows, 1);
     }
 
     #[test]

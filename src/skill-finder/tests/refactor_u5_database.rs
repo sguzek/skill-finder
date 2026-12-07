@@ -51,16 +51,18 @@ fn vector_blob(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
-/// Add a lexical row with no matching skill to fail the integrity check.
-fn orphan_lexical(path: &Path) {
-    run_sql(
-        path,
-        "INSERT INTO skill_fts(rowid,description) VALUES(99,'orphan')",
-    );
+/// Add a vector row with no matching skill to fail the integrity check.
+fn orphan_vector(path: &Path) {
+    connection(path)
+        .execute(
+            "INSERT INTO skill_vectors(skill_id,embedding) VALUES(99,?1)",
+            [vector_blob(&[0.0, 1.0])],
+        )
+        .unwrap();
 }
 
 fn base_profile() -> Value {
-    json!({"version":1,"representation":"dense_f32","dimensions":2,"metric":"cosine","aggregation":"single_vector","lexical_tokenizer":"unicode61","preprocessing_version":2})
+    json!({"version":1,"representation":"dense_f32","dimensions":2,"metric":"cosine","aggregation":"single_vector","preprocessing_version":2})
 }
 
 fn base_parameters() -> Value {
@@ -143,24 +145,24 @@ fn journal_sidecar_is_reported_as_recovery() {
 // ---- schema version ----
 
 #[test]
-fn schema_four_is_reported_with_the_exact_version_message() {
+fn schema_five_is_reported_with_the_exact_version_message() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("index.sqlite");
-    write_with_version(&path, &[Row::global("review", vec![1.0, 0.0])], 4);
+    write_with_version(&path, &[Row::global("review", vec![1.0, 0.0])], 5);
     assert_eq!(
         open_error(&path),
-        errors::selected_database_schema(&path, 4)
+        errors::selected_database_schema(&path, 5)
     );
 }
 
 #[test]
-fn schema_six_is_reported_with_the_exact_version_message() {
+fn schema_two_is_reported_with_the_exact_version_message() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("index.sqlite");
-    write_with_version(&path, &[Row::global("review", vec![1.0, 0.0])], 6);
+    write_with_version(&path, &[Row::global("review", vec![1.0, 0.0])], 2);
     assert_eq!(
         open_error(&path),
-        errors::selected_database_schema(&path, 6)
+        errors::selected_database_schema(&path, 2)
     );
 }
 
@@ -168,13 +170,7 @@ fn schema_six_is_reported_with_the_exact_version_message() {
 
 #[test]
 fn each_required_table_missing_is_reported_as_index_file() {
-    for table in [
-        "metadata",
-        "metadata_keys",
-        "skills",
-        "skill_vectors",
-        "skill_fts",
-    ] {
+    for table in ["metadata", "metadata_keys", "skills", "skill_vectors"] {
         let (_dir, path) = fixture();
         run_sql(&path, &format!("DROP TABLE {table}"));
         assert_eq!(
@@ -225,42 +221,12 @@ fn skill_vectors_without_float_storage_is_reported_as_index_file() {
     assert_eq!(open_error(&path), errors::index_file(&path));
 }
 
-#[test]
-fn skill_fts_that_is_a_plain_table_is_reported_as_index_file() {
-    let (_dir, path) = fixture();
-    run_sql(
-        &path,
-        "DROP TABLE skill_fts; CREATE TABLE skill_fts(rowid INTEGER PRIMARY KEY, description TEXT);",
-    );
-    assert_eq!(open_error(&path), errors::index_file(&path));
-}
-
-#[test]
-fn skill_fts_without_unicode61_tokenizer_is_reported_as_index_file() {
-    let (_dir, path) = fixture();
-    run_sql(
-        &path,
-        "DROP TABLE skill_fts; CREATE VIRTUAL TABLE skill_fts USING fts5(description, tokenize='porter');",
-    );
-    assert_eq!(open_error(&path), errors::index_file(&path));
-}
-
-#[test]
-fn skill_fts_with_an_extra_option_is_reported_as_index_file() {
-    let (_dir, path) = fixture();
-    run_sql(
-        &path,
-        "DROP TABLE skill_fts; CREATE VIRTUAL TABLE skill_fts USING fts5(description, tokenize='unicode61', prefix='2'); INSERT INTO skill_fts(rowid,description) VALUES(1,'Fixture description');",
-    );
-    assert_eq!(open_error(&path), errors::index_file(&path));
-}
-
 // ---- dictionary ----
 
 #[test]
 fn required_key_marked_as_optional_is_reported_as_index_file() {
     let (_dir, path) = fixture();
-    orphan_lexical(&path);
+    orphan_vector(&path);
     run_sql(
         &path,
         "UPDATE metadata_keys SET mandatory=0 WHERE key='built_at'",
@@ -271,7 +237,7 @@ fn required_key_marked_as_optional_is_reported_as_index_file() {
 #[test]
 fn mandatory_flag_other_than_zero_or_one_is_reported_as_index_file() {
     let (_dir, path) = fixture();
-    orphan_lexical(&path);
+    orphan_vector(&path);
     run_sql(
         &path,
         "UPDATE metadata_keys SET mandatory=2 WHERE key='built_at'",
@@ -292,7 +258,7 @@ fn unknown_key_marked_as_mandatory_is_reported_as_index_file() {
 #[test]
 fn mandatory_key_without_a_stored_value_is_reported_as_index_file() {
     let (_dir, path) = fixture();
-    orphan_lexical(&path);
+    orphan_vector(&path);
     run_sql(&path, "DELETE FROM metadata WHERE key='built_at'");
     assert_eq!(open_error(&path), errors::index_file(&path));
 }
@@ -300,7 +266,7 @@ fn mandatory_key_without_a_stored_value_is_reported_as_index_file() {
 #[test]
 fn required_key_missing_from_the_dictionary_is_reported_as_index_file() {
     let (_dir, path) = fixture();
-    orphan_lexical(&path);
+    orphan_vector(&path);
     run_sql(
         &path,
         "DELETE FROM metadata_keys WHERE key='built_at'; DELETE FROM metadata WHERE key='built_at';",
@@ -311,7 +277,7 @@ fn required_key_missing_from_the_dictionary_is_reported_as_index_file() {
 #[test]
 fn blank_dictionary_description_is_reported_as_index_file() {
     let (_dir, path) = fixture();
-    orphan_lexical(&path);
+    orphan_vector(&path);
     run_sql(
         &path,
         "UPDATE metadata_keys SET description='   ' WHERE key='built_at'",
@@ -378,23 +344,6 @@ fn vector_without_a_skill_is_reported_as_selected_records() {
             [vector_blob(&[0.0, 1.0])],
         )
         .unwrap();
-    assert_eq!(open_error(&path), errors::selected_records(&path));
-}
-
-#[test]
-fn skill_without_a_lexical_row_is_reported_as_selected_records() {
-    let (_dir, path) = fixture();
-    run_sql(&path, "DELETE FROM skill_fts WHERE rowid=1");
-    assert_eq!(open_error(&path), errors::selected_records(&path));
-}
-
-#[test]
-fn lexical_row_without_a_skill_is_reported_as_selected_records() {
-    let (_dir, path) = fixture();
-    run_sql(
-        &path,
-        "INSERT INTO skill_fts(rowid,description) VALUES(99,'Other')",
-    );
     assert_eq!(open_error(&path), errors::selected_records(&path));
 }
 
@@ -505,9 +454,9 @@ fn retrieval_profile_fields_are_checked_one_by_one() {
     let mut aggregation = base_profile();
     aggregation["aggregation"] = json!("max");
     cases.push(("aggregation", aggregation));
-    let mut tokenizer = base_profile();
-    tokenizer["lexical_tokenizer"] = json!("porter");
-    cases.push(("tokenizer", tokenizer));
+    let mut legacy_tokenizer = base_profile();
+    legacy_tokenizer["lexical_tokenizer"] = json!("unicode61");
+    cases.push(("legacy lexical_tokenizer", legacy_tokenizer));
     let mut profile_preprocessing = base_profile();
     profile_preprocessing["preprocessing_version"] = json!(1);
     cases.push(("profile preprocessing", profile_preprocessing));
@@ -578,10 +527,7 @@ fn blank_skill_name_is_reported_as_selected_records() {
 #[test]
 fn blank_skill_description_is_reported_as_selected_records() {
     let (_dir, path) = fixture();
-    run_sql(
-        &path,
-        "UPDATE skills SET description='   '; UPDATE skill_fts SET description='   ' WHERE rowid=1;",
-    );
+    run_sql(&path, "UPDATE skills SET description='   '");
     assert_eq!(open_error(&path), errors::selected_records(&path));
 }
 
@@ -645,7 +591,7 @@ fn zero_skill_id_is_reported_as_selected_records() {
     let (_dir, path) = fixture();
     run_sql(
         &path,
-        "DELETE FROM skill_fts; DELETE FROM skill_vectors; UPDATE skills SET skill_id=0; INSERT INTO skill_fts(rowid,description) VALUES(0,'Fixture description');",
+        "DELETE FROM skill_vectors; UPDATE skills SET skill_id=0;",
     );
     connection(&path)
         .execute(
@@ -663,22 +609,12 @@ fn text_in_a_flag_column_is_reported_as_index_file() {
     assert_eq!(open_error(&path), errors::index_file(&path));
 }
 
-#[test]
-fn lexical_row_that_differs_from_the_description_is_reported_as_selected_records() {
-    let (_dir, path) = fixture();
-    run_sql(
-        &path,
-        "UPDATE skill_fts SET description='other' WHERE rowid=1",
-    );
-    assert_eq!(open_error(&path), errors::selected_records(&path));
-}
-
 // ---- earlier check wins when two checks fail ----
 
 #[test]
 fn sidecar_file_is_reported_before_a_wrong_schema_version() {
     let (_dir, path) = fixture();
-    run_sql(&path, "PRAGMA user_version=4");
+    run_sql(&path, "PRAGMA user_version=5");
     fs::write(with_suffix(&path, "-wal"), b"").unwrap();
     assert_eq!(open_error(&path), errors::recovery(&path));
 }
@@ -686,17 +622,17 @@ fn sidecar_file_is_reported_before_a_wrong_schema_version() {
 #[test]
 fn wrong_schema_version_is_reported_before_a_missing_table() {
     let (_dir, path) = fixture();
-    run_sql(&path, "PRAGMA user_version=4; DROP TABLE skills;");
+    run_sql(&path, "PRAGMA user_version=5; DROP TABLE skills;");
     assert_eq!(
         open_error(&path),
-        errors::selected_database_schema(&path, 4)
+        errors::selected_database_schema(&path, 5)
     );
 }
 
 #[test]
 fn dictionary_problem_is_reported_before_an_integrity_problem() {
     let (_dir, path) = fixture();
-    orphan_lexical(&path);
+    orphan_vector(&path);
     run_sql(
         &path,
         "UPDATE metadata_keys SET mandatory=2 WHERE key='built_at'",
@@ -707,7 +643,7 @@ fn dictionary_problem_is_reported_before_an_integrity_problem() {
 #[test]
 fn missing_required_key_is_reported_before_an_integrity_problem() {
     let (_dir, path) = fixture();
-    orphan_lexical(&path);
+    orphan_vector(&path);
     run_sql(
         &path,
         "DELETE FROM metadata_keys WHERE key='built_at'; DELETE FROM metadata WHERE key='built_at';",
@@ -775,17 +711,6 @@ fn vector_table_problem_is_reported_before_a_record_problem() {
             [vector_blob(&[1.0, 0.0, 0.0])],
         )
         .unwrap();
-    run_sql(&path, "UPDATE skills SET name='   '");
-    assert_eq!(open_error(&path), errors::index_file(&path));
-}
-
-#[test]
-fn lexical_table_problem_is_reported_before_a_record_problem() {
-    let (_dir, path) = fixture();
-    run_sql(
-        &path,
-        "DROP TABLE skill_fts; CREATE VIRTUAL TABLE skill_fts USING fts5(description, tokenize='unicode61', prefix='2'); INSERT INTO skill_fts(rowid,description) VALUES(1,'Fixture description');",
-    );
     run_sql(&path, "UPDATE skills SET name='   '");
     assert_eq!(open_error(&path), errors::index_file(&path));
 }

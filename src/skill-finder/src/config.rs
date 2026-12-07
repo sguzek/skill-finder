@@ -17,6 +17,8 @@ pub struct Config {
     pub root_only: bool,
     /// Agent scope selected by `--agent` for search; `None` selects global skills only.
     pub agent: Option<String>,
+    /// Agent names configured in `[agents.home]`, or the default seed when it is absent.
+    pub known_agents: Vec<String>,
     /// Default maximum number of results returned by a search.
     pub max_results_default: usize,
 }
@@ -53,18 +55,29 @@ impl Config {
             max_results_default,
             root_only: true,
             agent: None,
+            known_agents: configured_agents(&resolved.values),
         })
     }
 
     /// Return the default index directly inside the selected skills root.
     pub fn default_index_path(&self) -> PathBuf {
-        self.root.join("skill-finder.index.sqlite")
+        crate::settings::default_index_in(&self.root)
     }
 
     /// Return the application-owned encoder identity.
     pub fn identity(&self) -> Value {
         crate::granite::identity()
     }
+}
+
+/// The agent names of `[agents.home]`, or of the default seed when the table is absent.
+///
+/// A malformed registry gives no names: a search must not fail on a table that only
+/// `migrate` reads, and an indexed agent is still accepted by the record check.
+pub fn configured_agents(values: &toml::Value) -> Vec<String> {
+    crate::migrate::registry::configured(values)
+        .map(|specs| specs.into_iter().map(|spec| spec.name).collect())
+        .unwrap_or_default()
 }
 
 /// The optional `[output] language` setting; `None` when it is not set.

@@ -2,7 +2,7 @@
 
 ## Published artifact
 
-An index is one SQLite database containing metadata, skill records, binary vectors and an FTS5 lexical index. An index uses application schema version **5**, recorded in `PRAGMA user_version`. The [SQLite storage contract](sqlite-storage-contract.md) defines the pinned sqlite-vec version, logical contents, read-only access and single-file publication. The [data contract](data-contract.md) defines record and identity semantics. No JSON index or companion manifest is written.
+An index is one SQLite database containing metadata, skill records, and binary vectors. An index uses application schema version **1**, recorded in `PRAGMA user_version`. The [SQLite storage contract](sqlite-storage-contract.md) defines the pinned `sqlite-vec 0.1.9` version, logical contents, 1-to-1 `skills`/`skill_vectors` relationship, read-only access, and single-file publication. The [data contract](data-contract.md) defines record and identity semantics. No JSON index or companion manifest is written.
 
 The file records the embedding identity of its vectors under the [data contract](data-contract.md#metadata-and-embedding-identity). Encoder weights remain in the shared models cache and are not embedded in the index. The index's encoder identity is independent of the consuming language model.
 

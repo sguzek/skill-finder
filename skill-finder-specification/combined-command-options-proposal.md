@@ -34,7 +34,6 @@ Options apply only to the commands listed below. Help is independent of configur
 | `--config PATH` | All commands; select one required explicit configuration source. Also accepts `--config=PATH`. |
 | `--index-path PATH` | `build`, `rebuild`, `search`, `list`, `stats`, `migrate`; select the exact database file. Also accepts `--index-path=PATH`. The model cache follows the selected index directory. |
 | `--skills-root PATH` | Source-discovery override for `build`; it does not change the selected index or model cache. For `migrate` it selects the destination root and, only when it is the sole source of a root, the default index, under the [migrate contract](migrate-contract.md#skills-root-requirement). |
-| `--lang CODE` | All commands; select the language of interface text. Also accepts `--lang=CODE`. The [localization contract](localization-contract.md) defines the choice and its fallback. |
 | `--help`, `-h` | Show global or command-specific usage without configuration or model initialization. |
 
 Options follow the selected command, as in `skill-finder search --config team.toml "code review"`. Missing values and conflicting file selections are argument errors.
@@ -83,7 +82,7 @@ An index can hold **global** skills and **agent-specific** skills, which come fr
 
 ## Index description
 
-`build` and `rebuild` accept `--description TEXT` and `--description=TEXT`. The value is free-form UTF-8 text describing the skill collection covered by the selected index. Retain its supplied text; it is application metadata, not an embedding input, role parameter or lexical document.
+`build` and `rebuild` accept `--description TEXT` and `--description=TEXT`. The value is free-form UTF-8 text describing the skill collection covered by the selected index. Retain its supplied text; it is application metadata, not an embedding input or role parameter.
 
 For a new index with no explicit description, store `Global repository of all skills installed at {source root}`, substituting the absolute root actually indexed, including an invocation-only `--skills-root` override. An existing index keeps its saved description when the option is omitted. An explicitly supplied value replaces the saved text; an explicit empty string clears it. `rebuild` keeps the saved description unless `--description` is given; it never creates a new index.
 
@@ -105,7 +104,7 @@ Long options accept unique prefixes within the selected command's supported voca
 
 Every global or command-specific help line fits within 70 ASCII character columns. Wrap prose at word boundaries, put option names on their own lines with indented descriptions, and align continuation lines for command/location definitions. Preserve readable section spacing. PowerShell examples exceeding the width use valid continuation syntax between complete arguments or after a pipeline operator; never split an argument or quoted string merely to fit the screen. Full and abbreviated command help show the same canonical topic.
 
-Global help lists all six commands, describes `build` versus `rebuild` and index-description preservation/defaults, and explains every supported option, command scope, defaults, ranges, repeatability and path resolution. It includes typical PowerShell examples for bare search, explicit search with debug/result limits, incremental build, rebuild, a separate source with explicit index output, statistics, explicit configuration, JSON batches, agent-selected search and a `migrate --dry-run` preview. Command-specific help includes its accepted options and examples plus applicable common settings. Keep help focused on user actions: omit model names, vector dimensions, export formats, encoder identities, cache locks, schema/preprocessing versions and ranking implementation details. Preserve useful usage, scope, defaults, configuration, path selection and examples.
+Global help and every command's help state that the built-in model supports semantic search in English only, and how to add a message language. Global help lists all six commands, describes `build` versus `rebuild` and index-description preservation/defaults, and explains every supported option, command scope, defaults, ranges, repeatability and path resolution. It includes typical PowerShell examples for bare search, explicit search with debug/result limits, incremental build, rebuild, a separate source with explicit index output, statistics, explicit configuration, JSON batches, agent-selected search and a `migrate --dry-run` preview. Command-specific help includes its accepted options and examples plus applicable common settings. Keep help focused on user actions: omit model names, vector dimensions, export formats, encoder identities, cache locks, schema/preprocessing versions and ranking implementation details. Preserve useful usage, scope, defaults, configuration, path selection and examples.
 
 ## Acceptance
 

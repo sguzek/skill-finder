@@ -267,9 +267,12 @@ fn adjacent_index(selection: &IndexSelection<'_>) -> Option<PathBuf> {
     Some(resolve_from(path, origin))
 }
 
+/// The default index file name, directly inside a skills root.
+const DEFAULT_INDEX_FILE: &str = "skill-finder.index.sqlite";
+
 /// Return the default index file directly inside a skills root.
-fn default_index_in(root: &Path) -> PathBuf {
-    root.join("skill-finder.index.sqlite")
+pub fn default_index_in(root: &Path) -> PathBuf {
+    root.join(DEFAULT_INDEX_FILE)
 }
 
 fn location_root(values: &toml::Value) -> Result<Option<String>, String> {

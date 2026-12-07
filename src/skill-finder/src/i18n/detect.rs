@@ -1,5 +1,4 @@
-//! Choosing the output language from the command line, the environment, the
-//! configuration and the operating system.
+//! Choosing the output language from the configuration and the operating system.
 
 use super::catalog::base_code;
 
@@ -13,32 +12,20 @@ pub struct Detected {
     pub unsupported: Option<String>,
 }
 
-/// Picks the language: the first usable value of `flag`, `env` and `config`
-/// (in that order) wins, then `os`, then English. An unavailable explicit
-/// choice falls back to English and is reported; an unavailable operating
-/// system locale falls back silently.
-pub fn detect(
-    flag: Option<&str>,
-    env: Option<&str>,
-    config: Option<&str>,
-    os: Option<&str>,
-) -> Detected {
-    detect_with(flag, env, config, os, super::is_available)
+/// Picks the language: a usable `config` value wins, then `os`, then English. An
+/// unavailable configured language falls back to English and is reported; an
+/// unavailable operating system locale falls back silently.
+pub fn detect(config: Option<&str>, os: Option<&str>) -> Detected {
+    detect_with(config, os, super::is_available)
 }
 
 /// Like [`detect`], with the availability check supplied by the caller.
 pub fn detect_with(
-    flag: Option<&str>,
-    env: Option<&str>,
     config: Option<&str>,
     os: Option<&str>,
     available: impl Fn(&str) -> bool,
 ) -> Detected {
-    if let Some(explicit) = [flag, env, config]
-        .into_iter()
-        .flatten()
-        .find(|v| usable(v))
-    {
+    if let Some(explicit) = config.filter(|value| usable(value)) {
         return explicit_choice(explicit, &available);
     }
     let code = os

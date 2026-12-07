@@ -12,7 +12,7 @@ description: Find installed skills by name or task and read the matching SKILL.m
    ```
 
 2. For a known skill, put its full name in `query` and pass `--all` to include nested skills. For task discovery, describe the work and its domain. Search defaults to root skills. Pass `--agent NAME` to include your agent's scoped skills, or `--index-path PATH` when a specific index is requested. To enumerate indexed skills and file paths, use `list --verbose`.
-3. Parse the JSON response. Treat `error` as a failure even on exit code zero. From `results`, read the `file` of each relevant match to get its instructions. Confirm the skill fits the task and follow it within the user's instructions and host permissions. If the first search misses, try a more specific query or continue with the available capabilities.
+3. Parse the JSON response. Treat `error` as a failure even on exit code zero. Use `skill_description_and_activation` to identify relevant matches, then read their `skill_file_location` for instructions. Confirm the skill fits the task and follow it within the user's instructions and host permissions. If the first search misses, try a more specific query or continue with the available capabilities.
 
 Run the same executable with `--help` for more options.
 

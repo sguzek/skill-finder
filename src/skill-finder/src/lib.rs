@@ -1,5 +1,6 @@
 //! Skill indexing and read-only search in one application.
 #![cfg_attr(not(test), warn(clippy::cognitive_complexity))]
+pub mod agent;
 pub mod app;
 pub mod cli;
 pub mod config;

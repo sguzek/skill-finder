@@ -58,7 +58,8 @@ pub fn selected_database_schema(path: &Path, version: i64) -> String {
     t!(
         msg::ERR_SELECTED_DATABASE_SCHEMA,
         path = path.display(),
-        version = version
+        version = version,
+        expected = i64::from(crate::indexing::index::SCHEMA_VERSION)
     )
 }
 pub fn capability(path: &Path, capability: &str) -> String {

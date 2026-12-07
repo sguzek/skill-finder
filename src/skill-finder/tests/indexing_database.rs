@@ -10,7 +10,7 @@ fn sample() -> (Manifest, Vec<SkillRecord>) {
     let file = "D:/skills/demo/SKILL.md".to_owned();
     (
         Manifest {
-            schema_version: 5,
+            schema_version: 1,
             embedding_parameters: json!({"model":"embed-v1","dimensions":2,"preprocessing_version":2}),
             built_at: "2026-11-13T12:00:00Z".into(),
             skill_count: 1,
@@ -249,11 +249,80 @@ fn read_rejects_wrong_vector_table_dimensions() {
 }
 
 #[test]
-fn read_rejects_non_fts_lexical_table() {
-    // A regular table cannot substitute for the configured FTS5 tokenizer.
-    assert!(mutate_snapshot(|connection| {
-        connection.execute_batch("DROP TABLE skill_fts; CREATE TABLE skill_fts(rowid INTEGER PRIMARY KEY, description TEXT);").unwrap();
-    }).is_err());
+fn read_rejects_missing_vector_row_for_skill() {
+    // Every skill row must have a matching dense vector row.
+    let error = mutate_snapshot(|connection| {
+        connection.execute("DELETE FROM skill_vectors", []).unwrap();
+    })
+    .unwrap_err();
+    assert!(
+        error.contains("has inconsistent skill or vector row counts"),
+        "{error}"
+    );
+}
+
+#[test]
+fn read_rejects_orphan_vector_row() {
+    // Orphan vector rows without a corresponding skill row are rejected.
+    let bytes: Vec<u8> = [0.6_f32, 0.8_f32]
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let error = mutate_snapshot(|connection| {
+        connection
+            .execute(
+                "INSERT INTO skill_vectors(skill_id,embedding) VALUES(99,?1)",
+                [bytes],
+            )
+            .unwrap();
+    })
+    .unwrap_err();
+    assert!(error.contains("contains orphan vector rows"), "{error}");
+}
+
+#[test]
+fn write_stores_schema_version_one_with_dense_only_profile() {
+    // Published schema-1 snapshots set user_version=1, omit FTS, and store a 6-key dense profile.
+    assert_eq!(skill_indexer::index::SCHEMA_VERSION, 1);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("index.db");
+    let (manifest, records) = sample();
+    database::write(&path, &manifest, &records, &BTreeMap::new()).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    let user_version: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(user_version, 1);
+    let fts_objects: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE lower(name) LIKE '%fts%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(fts_objects, 0);
+    let raw_profile: String = connection
+        .query_row(
+            "SELECT value FROM metadata WHERE key='retrieval_profile'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let profile: serde_json::Value = serde_json::from_str(&raw_profile).unwrap();
+    let object = profile.as_object().unwrap();
+    assert_eq!(object.len(), 6);
+    assert!(!object.contains_key("lexical_tokenizer"));
+    assert_eq!(
+        profile,
+        json!({
+            "version": 1,
+            "representation": "dense_f32",
+            "dimensions": 2,
+            "metric": "cosine",
+            "aggregation": "single_vector",
+            "preprocessing_version": 2
+        })
+    );
 }
 
 #[test]

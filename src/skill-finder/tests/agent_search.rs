@@ -105,9 +105,13 @@ fn a_selected_agent_without_records_selects_the_global_records() {
     assert_eq!(rank("x", 10, Some("gemini")).len(), 2);
 }
 
+fn configured() -> Vec<String> {
+    vec!["claude".to_owned(), "gemini".to_owned()]
+}
+
 #[test]
 fn an_agent_name_that_breaks_the_name_pattern_is_unknown_and_lists_indexed_agents() {
-    let error = search::check_agent("Bad Name", &mixed()).unwrap_err();
+    let error = search::check_agent("Bad Name", &mixed(), &configured()).unwrap_err();
     assert_eq!(
         error,
         "The agent \"Bad Name\" is not supported. Use one of: claude, codex, or leave the \"agent\" field out to search global skills only."
@@ -119,9 +123,18 @@ fn an_agent_name_that_breaks_the_name_pattern_is_unknown_and_lists_indexed_agent
 }
 
 #[test]
-fn a_well_formed_agent_name_is_accepted() {
-    assert!(search::check_agent("claude", &mixed()).is_ok());
-    assert!(search::check_agent("gemini", &mixed()).is_ok());
+fn an_agent_with_records_or_a_configured_name_is_accepted() {
+    assert!(search::check_agent("codex", &mixed(), &[]).is_ok());
+    assert!(search::check_agent("gemini", &mixed(), &configured()).is_ok());
+}
+
+#[test]
+fn a_well_formed_name_that_is_neither_configured_nor_indexed_is_unknown() {
+    let error = search::check_agent("foo", &mixed(), &configured()).unwrap_err();
+    assert_eq!(
+        error,
+        errors::unknown_agent("foo", &["claude".to_owned(), "codex".to_owned()])
+    );
 }
 
 #[test]

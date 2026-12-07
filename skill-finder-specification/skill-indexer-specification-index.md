@@ -14,7 +14,7 @@ The skills repository contains folders with `SKILL.md` files. Indexing and query
 - [Combined commands and option plan](combined-command-options-proposal.md) defines build, rebuild, search, list, stats, with source and index selection.
 
 - [Installation and storage](installation-and-storage.md) defines first-time setup, read-only libraries, installation layout, and agent/manual installation.
-- [SQLite storage contract](sqlite-storage-contract.md) defines one database per index, ordinary tables, FTS5, pinned sqlite-vec, read-only finder access, and database publication.
+- [SQLite storage contract](sqlite-storage-contract.md) defines one database per index, ordinary tables, pinned `sqlite-vec 0.1.9`, read-only finder access, and database publication.
 - [Index selection and encoder contract](index-selection-contract.md) defines the self-contained index, destination selection, and finder encoder selection.
 - [Shared configuration contract](config-contract.md) defines settings, request parameters, defaults, ranges, and precedence.
 - [Shared index data contract](data-contract.md) defines the published records used by indexing and search operations and publication guarantees.
@@ -22,7 +22,7 @@ The skills repository contains folders with `SKILL.md` files. Indexing and query
 - [Finder specification](skill-finder-specification.md) routes to search and command behavior.
 - [Agent registry contract](agent-registry-contract.md) defines the `[agents.home]` and `[agents.redirect]` configuration sections, the default seed of known agents and its initialisation, home-folder redirect variables, and automatic discovery of other agents in the user profile.
 - [Migrate command contract](migrate-contract.md) defines moving agent skills into the skills root, duplicate detection across agents, agent-specific skills, the bootstrap installation and the dry-run text and JSON reports.
-- [Localization contract](localization-contract.md) defines the language of interface text, its selection with `--lang`, `SKILL_FINDER_LANG` and `[output] language`, the Fluent catalogues, fallback and how to add a language.
+- [Localization contract](localization-contract.md) defines the language of interface text, its selection with `[output] language`, the single shipped English Fluent catalogue, fallback and how to add a language.
 - [Option coverage matrix](option-coverage-matrix.md) lists every command, option and input mode with the tests each requires.
 - [Common coding standards](common-coding-standards.md) applies to the combined utility.
 

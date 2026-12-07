@@ -42,11 +42,9 @@ fn ranks_cosine_similarity_including_nested_and_duplicate_records() {
     );
     assert_eq!(ranked[0].score, 1.0);
     assert_eq!(ranked[0].file, "/skills/m/SKILL.md");
-    assert!(
-        serde_json::to_value(&ranked[0])
-            .unwrap()
-            .get("embedding_text")
-            .is_none()
+    assert_eq!(
+        serde_json::to_string(&ranked[0]).unwrap(),
+        r#"{"skill_name":"match","skill_description_and_activation":"Description","skill_file_location":"/skills/m/SKILL.md","query_skill_similarity_score":1.0}"#
     );
 }
 

@@ -20,7 +20,7 @@ use crate::indexing::logging::{Logger, debug};
 use crate::indexing::{database, preprocess, publication};
 
 /// Published skill-index format version.
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 1;
 
 /// One valid discovered skill and its semantic vector.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -74,6 +74,8 @@ pub struct BuildResult {
     pub duplicate: usize,
     /// Number of embeddings generated during this run.
     pub embedded: usize,
+    /// The `Scopes:` summary, present when any agent-scope skill was indexed.
+    pub scopes: Option<String>,
 }
 
 /// Discover skills and atomically publish a complete index.
@@ -116,15 +118,11 @@ fn finish_reembedding(
     stats: &mut RebuildStats,
 ) -> Result<(), String> {
     logger.write("INFO", None, "BUILD START")?;
-    let (build, scopes) = match reembed_locked(config, data, embedder, logger, stats) {
-        Ok(completed) => completed,
-        Err(error) => return finish_build(logger, Err(error)).map(|_| ()),
-    };
-    finish_build(logger, Ok(build))?;
-    if let Some(scopes) = scopes {
-        println!("{}", t!(msg::INDEXING_INDEX_SCOPES, scopes = scopes));
-    }
-    Ok(())
+    finish_build(
+        logger,
+        reembed_locked(config, data, embedder, logger, stats),
+    )
+    .map(|_| ())
 }
 
 fn reembed_locked(
@@ -133,7 +131,7 @@ fn reembed_locked(
     embedder: &mut dyn Embedder,
     logger: &Logger,
     stats: &mut RebuildStats,
-) -> Result<(BuildResult, Option<String>), String> {
+) -> Result<BuildResult, String> {
     let (connection, prior, records) =
         database::read_for_rebuild(path).map_err(|error| database::build_remedy(path, &error))?;
     let prior_ids = database::read_skill_ids(&connection, path)
@@ -165,7 +163,7 @@ fn reembed_locked(
             total = refresh.records.len()
         )
     );
-    let scopes = rebuild_scopes(&refresh.records);
+    let scopes = scope_summary(&refresh.records);
     let nested = refresh
         .records
         .iter()
@@ -191,8 +189,9 @@ fn reembed_locked(
         nested,
         duplicate,
         embedded: refresh.pending.len(),
+        scopes,
     };
-    Ok((build, scopes))
+    Ok(build)
 }
 
 #[derive(Default)]
@@ -249,12 +248,8 @@ fn refresh_one(
     logger: &Logger,
 ) -> Result<Option<(SkillRecord, bool)>, String> {
     let message = match read_recorded_skill(Path::new(&record.file))? {
-        Some(SkillCheck::Valid {
-            name,
-            description,
-            raw,
-        }) => {
-            let embedding_text = preprocess::skill_text(&name, &description, &raw);
+        Some(SkillCheck::Valid { name, description }) => {
+            let embedding_text = preprocess::normalize(&description);
             let same_key = preprocess::change_key(&embedding_text)
                 == preprocess::change_key(&record.embedding_text);
             record.name = name;
@@ -274,7 +269,8 @@ fn refresh_one(
     Ok(None)
 }
 
-fn rebuild_scopes(records: &[SkillRecord]) -> Option<String> {
+/// The `Scopes:` summary of the records, or `None` when all of them are global.
+fn scope_summary(records: &[SkillRecord]) -> Option<String> {
     let mut counts = BTreeMap::from([(None, 0)]);
     for record in records {
         *counts.entry(record.agent.as_deref()).or_default() += 1;
@@ -344,6 +340,12 @@ fn finish_build(
                     duplicate = build.duplicate
                 )
             );
+            if let Some(scopes) = &build.scopes {
+                println!(
+                    "{}",
+                    t!(msg::INDEXING_INDEX_SCOPES, scopes = scopes.as_str())
+                );
+            }
             if let Some(warning) =
                 completion_warning(logger.write("INFO", None, "BUILD COMPLETE"), &logger.path())
             {
@@ -405,8 +407,9 @@ fn build_locked(
         )
     );
     let description = choose_description(config, old.as_ref().map(|(manifest, _)| manifest));
+    let scopes = scope_summary(&records);
     let manifest = publish_snapshot(data, records, identity, description, &prior_ids, &reused)?;
-    Ok(build_result(&discovery, manifest, pending.len()))
+    Ok(build_result(&discovery, manifest, pending.len(), scopes))
 }
 
 /// The description to publish: the invocation's, else the previous one, else the default for a first build.
@@ -426,7 +429,12 @@ fn choose_description(config: &Config, previous: Option<&Manifest>) -> Option<St
 }
 
 /// Summarize a published build with the counts from discovery.
-fn build_result(discovery: &Discovery, manifest: Manifest, embedded: usize) -> BuildResult {
+fn build_result(
+    discovery: &Discovery,
+    manifest: Manifest,
+    embedded: usize,
+    scopes: Option<String>,
+) -> BuildResult {
     BuildResult {
         manifest,
         broken: discovery.broken.len(),
@@ -437,6 +445,7 @@ fn build_result(discovery: &Discovery, manifest: Manifest, embedded: usize) -> B
             .filter(|skill| skill.duplicate)
             .count(),
         embedded,
+        scopes,
     }
 }
 
@@ -502,7 +511,7 @@ fn collect_records(
         .map(|skill| SkillRecord {
             name: skill.name.clone(),
             description: skill.description.clone(),
-            embedding_text: preprocess::skill_text(&skill.name, &skill.description, &skill.raw),
+            embedding_text: preprocess::normalize(&skill.description),
             file: absolute_slashes(root, &skill.file),
             embedding: Vec::new(),
             nested: skill.nested,
@@ -910,7 +919,7 @@ fn wanted_skills(
                 name: skill.name.clone(),
                 agent: skill.agent.clone(),
                 file,
-                embedding_text: preprocess::skill_text(&skill.name, &skill.description, &skill.raw),
+                embedding_text: preprocess::normalize(&skill.description),
             },
         );
     }
@@ -994,15 +1003,10 @@ fn sort_entries(list: &mut [crate::migrate::plan::IndexEntry]) {
 
 /// Prepare an explicit move source's description using current discovery rules.
 pub(crate) fn planned_embedding_text(path: &Path) -> Option<String> {
-    let Some(SkillCheck::Valid {
-        name,
-        description,
-        raw,
-    }) = read_recorded_skill(path).ok()?
-    else {
+    let Some(SkillCheck::Valid { description, .. }) = read_recorded_skill(path).ok()? else {
         return None;
     };
-    Some(preprocess::skill_text(&name, &description, &raw))
+    Some(preprocess::normalize(&description))
 }
 
 #[cfg(test)]
@@ -1348,7 +1352,7 @@ mod tests {
             broken: Vec::new(),
             warnings: Vec::new(),
         };
-        let built = finish_build(&logger, Ok(build_result(&discovery, manifest, 2))).unwrap();
+        let built = finish_build(&logger, Ok(build_result(&discovery, manifest, 2, None))).unwrap();
         assert_eq!(built.embedded, 2);
         let log = fs::read_to_string(logger.path()).unwrap();
         assert!(log.contains("[INFO] BUILD COMPLETE"), "{log}");

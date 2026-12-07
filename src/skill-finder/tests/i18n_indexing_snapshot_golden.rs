@@ -66,9 +66,9 @@ fn cases() -> Vec<Case> {
             "vector insertion failed: E",
         ),
         (
-            "indexing-database-reason-lexical-insert-failed",
-            error(),
-            "lexical insertion failed: E",
+            "indexing-database-reason-vector-data",
+            vec![],
+            "contains invalid vector data",
         ),
         (
             "indexing-database-reason-commit-failed",
@@ -103,10 +103,10 @@ fn cases() -> Vec<Case> {
         (
             "indexing-database-reason-schema-version",
             vec![
-                ("version", Arg::from(4_i64)),
-                ("schema_version", Arg::from(5_i64)),
+                ("version", Arg::from(5_i64)),
+                ("schema_version", Arg::from(1_i64)),
             ],
-            "uses schema version 4, but this writer needs version 5 (agent scopes)",
+            "uses schema version 5, but this writer needs version 1",
         ),
         (
             "indexing-database-reason-missing-table",

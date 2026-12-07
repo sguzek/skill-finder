@@ -6,6 +6,13 @@ use tempfile::TempDir;
 
 const ENGLISH_TEXT: &str = "No skill index was found at";
 
+/// The Polish catalogue is not shipped. It lives in `translations/` and is installed here the way a
+/// user installs any language: a file in a `locales` folder beside the executable.
+const POLISH_CATALOGUE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/translations/skill-finder.pl.ftl"
+);
+
 struct Fixture {
     directory: TempDir,
     binary: PathBuf,
@@ -27,31 +34,34 @@ impl Fixture {
         }
     }
 
-    fn write_config(&self, name: &str, text: &str) -> PathBuf {
-        let path = self.directory.path().join(name);
-        fs::write(&path, text).expect("write the config");
+    fn locales(&self) -> PathBuf {
+        let locales = self.directory.path().join("locales");
+        fs::create_dir_all(&locales).expect("create locales");
+        locales
+    }
+
+    fn install_polish(&self) {
+        fs::copy(POLISH_CATALOGUE, self.locales().join("skill-finder.pl.ftl"))
+            .expect("copy the Polish catalogue");
+    }
+
+    fn config_for(&self, language: &str) -> PathBuf {
+        let path = self.directory.path().join(format!("{language}.toml"));
+        fs::write(&path, format!("[output]\nlanguage = \"{language}\"\n"))
+            .expect("write the config");
         path
     }
 
-    /// Runs `list` with no index in the skills root with the given language sources.
-    fn list(&self, env: Option<&str>, config: &Path, extra: &[&str]) -> Output {
-        let mut command = Command::new(&self.binary);
-        command
+    /// Runs `list` with no index in the skills root, using the given configuration file.
+    fn list(&self, config: &Path) -> Output {
+        Command::new(&self.binary)
             .arg("list")
             .arg("--config")
             .arg(config)
-            .args(extra)
-            .env_remove("SKILL_FINDER_LANG")
             .env_remove("SKILL_ROOT")
-            .stdin(Stdio::null());
-        if let Some(value) = env {
-            command.env("SKILL_FINDER_LANG", value);
-        }
-        command.output().expect("the binary should start")
-    }
-
-    fn plain_config(&self) -> PathBuf {
-        self.write_config("plain.toml", "")
+            .stdin(Stdio::null())
+            .output()
+            .expect("the binary should start")
     }
 }
 
@@ -63,9 +73,13 @@ fn everything(output: &Output) -> String {
     )
 }
 
-fn assert_polish(fixture: &Fixture, english: &Output, polish: &Output) {
-    let (english_text, polish_text) = (everything(english), everything(polish));
-    assert_ne!(english_text, polish_text);
+#[test]
+fn polish_is_selected_by_the_configuration_once_its_file_is_installed() {
+    let fixture = Fixture::new();
+    fixture.install_polish();
+    let english = fixture.list(&fixture.config_for("en"));
+    let polish = fixture.list(&fixture.config_for("pl"));
+    let (english_text, polish_text) = (everything(&english), everything(&polish));
     assert!(english_text.contains(ENGLISH_TEXT), "{english_text}");
     assert!(!polish_text.contains(ENGLISH_TEXT), "{polish_text}");
     let path = fixture.missing_index.to_string_lossy();
@@ -74,49 +88,9 @@ fn assert_polish(fixture: &Fixture, english: &Output, polish: &Output) {
 }
 
 #[test]
-fn polish_selects_the_catalogue_by_flag() {
+fn without_the_polish_file_the_utility_falls_back_to_english_with_one_warning() {
     let fixture = Fixture::new();
-    let config = fixture.plain_config();
-    let english = fixture.list(None, &config, &["--lang", "en"]);
-    let polish = fixture.list(None, &config, &["--lang", "pl"]);
-    assert_polish(&fixture, &english, &polish);
-}
-
-#[test]
-fn environment_and_config_select_polish() {
-    let fixture = Fixture::new();
-    let plain = fixture.plain_config();
-    let english = fixture.list(None, &plain, &["--lang", "en"]);
-    let by_env = fixture.list(Some("pl"), &plain, &[]);
-    assert_polish(&fixture, &english, &by_env);
-    let polish_config = fixture.write_config("polish.toml", "[output]\nlanguage = \"pl\"\n");
-    let by_config = fixture.list(None, &polish_config, &[]);
-    assert_polish(&fixture, &english, &by_config);
-}
-
-#[test]
-fn the_flag_beats_the_environment_for_polish() {
-    let fixture = Fixture::new();
-    let config = fixture.plain_config();
-    let output = fixture.list(Some("pl"), &config, &["--lang", "en"]);
-    let text = everything(&output);
-    assert!(text.contains(ENGLISH_TEXT), "{text}");
-}
-
-#[test]
-fn the_environment_beats_the_config_for_polish() {
-    let fixture = Fixture::new();
-    let config = fixture.write_config("polish.toml", "[output]\nlanguage = \"pl\"\n");
-    let output = fixture.list(Some("en"), &config, &[]);
-    let text = everything(&output);
-    assert!(text.contains(ENGLISH_TEXT), "{text}");
-}
-
-#[test]
-fn unknown_language_falls_back_to_english_with_one_warning() {
-    let fixture = Fixture::new();
-    let config = fixture.plain_config();
-    let text = everything(&fixture.list(None, &config, &["--lang", "xx"]));
+    let text = everything(&fixture.list(&fixture.config_for("pl")));
     assert_eq!(text.matches("Warning").count(), 1, "{text}");
     assert!(text.contains(ENGLISH_TEXT), "{text}");
 }
@@ -124,23 +98,24 @@ fn unknown_language_falls_back_to_english_with_one_warning() {
 #[test]
 fn a_new_language_needs_no_rebuild() {
     let fixture = Fixture::new();
-    let locales = fixture.directory.path().join("locales");
-    fs::create_dir(&locales).expect("create locales");
     fs::write(
-        locales.join("errors.xx.ftl"),
+        fixture.locales().join("skill-finder.xx.ftl"),
         "err-no-index = XX-NO-INDEX { $path }\n",
     )
     .expect("write the catalogue");
-    let config = fixture.plain_config();
-    let text = everything(&fixture.list(None, &config, &["--lang", "xx"]));
+    let text = everything(&fixture.list(&fixture.config_for("xx")));
     let path = fixture.missing_index.to_string_lossy();
     assert!(text.contains(&format!("XX-NO-INDEX {path}")), "{text}");
     assert!(!text.contains("Warning"), "{text}");
     assert!(text.contains("Failed: "), "{text}");
 }
 
+fn translations() -> &'static Path {
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/translations"))
+}
+
 fn polish(id: &str, count: i64, name: &str) -> String {
-    Localizer::new("pl", None).render(id, &[(name, Arg::int(count))])
+    Localizer::new("pl", Some(translations())).render(id, &[(name, Arg::int(count))])
 }
 
 fn assert_forms(id: &str, name: &str, cases: &[(i64, &str)]) {
@@ -222,7 +197,7 @@ fn day_ages_use_polish_plural_forms() {
 
 #[test]
 fn answer_words_include_polish_yes() {
-    let text = Localizer::new("pl", None).render("main-answer-yes", &[]);
+    let text = Localizer::new("pl", Some(translations())).render("main-answer-yes", &[]);
     let words: Vec<&str> = text.split_whitespace().collect();
     for word in ["tak", "t", "y", "yes"] {
         assert!(words.contains(&word), "{word} missing in {text}");

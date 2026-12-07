@@ -1,8 +1,22 @@
 use std::iter::Peekable;
 use std::str::Chars;
+use std::sync::LazyLock;
+
+use regex::Regex;
+use unicode_normalization::UnicodeNormalization;
 
 /// Version of the stable text normalization rules used for skill embeddings.
 pub const PREPROCESSING_VERSION: u32 = 2;
+
+/// Compare prepared descriptions without punctuation, decoration, spaces or case.
+pub fn change_key(text: &str) -> String {
+    static NON_LETTER_OR_DIGIT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[^\p{L}\p{Nd}]").expect("valid Unicode categories"));
+    let normalized = text.nfc().collect::<String>().to_lowercase();
+    NON_LETTER_OR_DIGIT
+        .replace_all(&normalized, "")
+        .into_owned()
+}
 
 /// Normalizes Markdown and plain text into stable lowercase prose.
 pub fn normalize(input: &str) -> String {
@@ -21,15 +35,6 @@ pub fn normalize(input: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
-}
-
-/// Builds the embedding text from the normalized skill name, description, and body.
-pub fn skill_text(name: &str, description: &str, raw: &str) -> String {
-    [normalize(name), normalize(description), normalize(raw)]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(". ")
 }
 
 fn remove_frontmatter(input: &str) -> &str {

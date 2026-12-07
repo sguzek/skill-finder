@@ -97,10 +97,10 @@ fn built(root: &TempDir) -> Config {
     config
 }
 
-fn downgrade(config: &Config) {
+fn set_unsupported_schema_version(config: &Config) {
     Connection::open(config.index_path())
         .unwrap()
-        .pragma_update(None, "user_version", 4)
+        .pragma_update(None, "user_version", 5)
         .unwrap();
 }
 
@@ -215,7 +215,7 @@ fn preview_reports_a_missing_index_and_adds_everything() {
 fn preview_replaces_unsupported_schema_without_marking_the_index_missing() {
     let root = TempDir::new().unwrap();
     let config = built(&root);
-    downgrade(&config);
+    set_unsupported_schema_version(&config);
 
     let plan = preview(&config, &[]).unwrap();
 
@@ -226,7 +226,7 @@ fn preview_replaces_unsupported_schema_without_marking_the_index_missing() {
             .map(ToString::to_string)
             .as_deref()
             .unwrap()
-            .contains("schema version 4")
+            .contains("schema version 5")
     );
     assert_eq!(plan.add.len(), 2);
     assert_eq!(plan.action, IndexAction::IncrementalBuild);
@@ -258,10 +258,10 @@ fn preview_changes_no_byte_when_the_index_is_missing() {
 }
 
 #[test]
-fn preview_changes_no_byte_when_the_index_is_schema_four() {
+fn preview_changes_no_byte_when_the_index_has_unsupported_schema() {
     let root = TempDir::new().unwrap();
     let config = built(&root);
-    downgrade(&config);
+    set_unsupported_schema_version(&config);
     let before = snapshot_of(root.path());
 
     preview(&config, &[]).unwrap();

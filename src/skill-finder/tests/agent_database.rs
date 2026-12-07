@@ -1,10 +1,10 @@
 mod agent_support;
-use agent_support::{Row, write, write_with_version};
+use agent_support::{Row, write, write_with_version, write_without_agent_column};
 use skill_finder::database;
 use tempfile::tempdir;
 
 #[test]
-fn schema_five_database_opens_and_exposes_the_agent_column() {
+fn schema_one_database_opens_and_exposes_the_agent_column() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("index.sqlite");
     write(
@@ -21,38 +21,35 @@ fn schema_five_database_opens_and_exposes_the_agent_column() {
 }
 
 #[test]
-fn schema_four_database_is_rejected_with_the_version_five_message() {
+fn schema_five_database_is_rejected_with_the_version_one_message() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("index.sqlite");
-    write_with_version(&path, &[Row::global("review", vec![1.0, 0.0])], 4);
+    write_with_version(&path, &[Row::global("review", vec![1.0, 0.0])], 5);
     let error = database::open(&path).err().unwrap();
     assert_eq!(
         error,
         format!(
-            "The selected database at {0} uses application schema version 4, but this finder requires version 5. Rebuild it by running: skill-finder build --index-path \"{0}\". If the database schema is newer, update skill-finder instead.",
+            "The selected database at {0} uses application schema version 5, but this finder requires version 1. Rebuild it by running: skill-finder build --index-path \"{0}\"",
             path.display()
         )
     );
 }
 
 #[test]
-fn schema_six_database_is_rejected_as_unsupported() {
+fn schema_two_database_is_rejected_as_unsupported() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("index.sqlite");
-    write_with_version(&path, &[Row::global("review", vec![1.0, 0.0])], 6);
+    write_with_version(&path, &[Row::global("review", vec![1.0, 0.0])], 2);
     let error = database::open(&path).err().unwrap();
-    assert!(error.contains("schema version 6"), "{error}");
-    assert!(error.contains("requires version 5"), "{error}");
+    assert!(error.contains("schema version 2"), "{error}");
+    assert!(error.contains("requires version 1"), "{error}");
 }
 
 #[test]
-fn schema_five_database_without_the_agent_column_is_invalid() {
+fn schema_one_database_without_the_agent_column_is_invalid() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("index.sqlite");
-    write_with_version(&path, &[Row::global("review", vec![1.0, 0.0])], 4);
-    let c = rusqlite::Connection::open(&path).unwrap();
-    c.execute_batch("PRAGMA user_version=5").unwrap();
-    drop(c);
+    write_without_agent_column(&path, &[Row::global("review", vec![1.0, 0.0])]);
     let error = database::open(&path).err().unwrap();
     assert!(error.contains("invalid metadata"), "{error}");
 }
@@ -70,7 +67,7 @@ fn agent_value_that_is_not_a_valid_agent_name_is_an_invalid_record() {
 }
 
 #[test]
-fn opening_a_schema_five_database_leaves_no_companion_files() {
+fn opening_a_schema_one_database_leaves_no_companion_files() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("index.sqlite");
     write(&path, &[Row::global("review", vec![1.0, 0.0])]);

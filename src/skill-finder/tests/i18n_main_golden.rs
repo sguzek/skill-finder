@@ -50,10 +50,6 @@ fn messages_without_arguments() {
             "List accepts one wildcard pattern. Quote a multiword pattern and remove extra arguments.",
         ),
         (
-            msg::CLI_PERSIST_PLAN_CONFLICT,
-            "The `--persist-plan` option was given twice with different locations. Keep one location and run the command again.",
-        ),
-        (
             msg::CLI_AGENT_TWICE,
             "The --agent option was given twice. Give it once; for migrate, separate names with commas, for example --agent claude,codex.",
         ),
@@ -62,16 +58,8 @@ fn messages_without_arguments() {
             "The --agent option needs agent names without spaces or empty entries, such as claude or claude,codex.",
         ),
         (
-            msg::CLI_REGEX_CONFLICT,
-            "Only one --regex expression is accepted. Remove the conflicting filter and retry.",
-        ),
-        (
             msg::CLI_SCOPE_CONFLICT,
             "The --root-only and --all options conflict. Keep one visibility option and retry.",
-        ),
-        (
-            msg::CLI_DESCRIPTION_CONFLICT,
-            "The `--description` value conflicts with the earlier value. Keep one description and run the command again.",
         ),
         (
             msg::CLI_DIRECTORY_UNRESOLVED,
@@ -141,10 +129,6 @@ fn messages_without_arguments() {
     for &(id, expected) in cases {
         assert_eq!(render(id, &[]), expected, "{id}");
     }
-    assert_eq!(
-        render(msg::EMBED_TOKENIZER_FAILED, &[]),
-        "The local tokenizer could not process the query. Check the cached model files in the models directory beside the selected index."
-    );
     assert_eq!(
         render(msg::GRANITE_RUNTIME_PATH_MISSING, &[]),
         "The ONNX Runtime DLL path is unavailable. Set ORT_DYLIB_PATH or place onnxruntime.dll beside the executable."
@@ -255,24 +239,14 @@ fn messages_with_arguments() {
             "The agent `claude` is repeated in --agent. Name each agent once.",
         ),
         (
-            msg::CLI_PATH_CONFLICT,
-            vec![("option", s("--config")), ("previous", s("/x/a.toml"))],
-            "The `--config` selection conflicts with `/x/a.toml`. Keep one absolute file selection and run the command again.",
-        ),
-        (
-            msg::CLI_LANG_CONFLICT,
-            vec![("previous", s("pl"))],
-            "The `--lang` selection conflicts with `pl`. Keep one language and run the command again.",
-        ),
-        (
             msg::CLI_DEPTH_INVALID,
             vec![("raw", s("x"))],
             "The discovery depth `x` is invalid. Pass a nonnegative integer with `--discovery-depth`; 0 means unlimited.",
         ),
         (
-            msg::CLI_TOP_N_INVALID,
-            vec![("value", s("0"))],
-            "The result count `0` is invalid. Pass a number from 1 through 100 with `--top-n`.",
+            msg::CLI_OPTION_REPEATED,
+            vec![("option", s("--config"))],
+            "The `--config` option was given more than once. Give it once and run the command again.",
         ),
         (
             msg::CLI_VALUE_MISSING,

@@ -59,7 +59,7 @@ fn agents(path: &Path) -> BTreeMap<String, Option<String>> {
 }
 
 #[test]
-fn the_published_index_is_schema_five_with_a_nullable_agent_column() {
+fn the_published_index_is_schema_one_with_a_nullable_agent_column() {
     let root = TempDir::new().unwrap();
     write_skill(&root, "review", "review", "global review");
     write_skill(&root, ".claude/review", "review", "claude review");
@@ -67,12 +67,12 @@ fn the_published_index_is_schema_five_with_a_nullable_agent_column() {
 
     build(&config, &mut Fake::default()).unwrap();
 
-    assert_eq!(SCHEMA_VERSION, 5);
+    assert_eq!(SCHEMA_VERSION, 1);
     let connection = Connection::open(config.index_path()).unwrap();
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 1);
     let mut statement = connection
         .prepare("SELECT agent FROM skills ORDER BY file")
         .unwrap();
@@ -107,24 +107,49 @@ fn the_same_name_is_stored_once_per_scope_and_read_back_with_its_agent() {
 }
 
 #[test]
-fn an_index_older_than_schema_five_is_rejected_with_a_build_instruction() {
+fn a_build_reports_the_scope_counts_when_an_agent_scope_was_indexed() {
+    let root = TempDir::new().unwrap();
+    write_skill(&root, "review", "review", "global review");
+    write_skill(&root, ".claude/review", "review", "claude review");
+    write_skill(&root, ".codex/review", "review", "codex review");
+
+    let result = build(&config(&root), &mut Fake::default()).unwrap();
+
+    assert_eq!(
+        result.scopes.as_deref(),
+        Some("global 1, claude 1, codex 1")
+    );
+}
+
+#[test]
+fn a_build_of_global_skills_only_has_no_scope_summary() {
+    let root = TempDir::new().unwrap();
+    write_skill(&root, "review", "review", "global review");
+
+    let result = build(&config(&root), &mut Fake::default()).unwrap();
+
+    assert_eq!(result.scopes, None);
+}
+
+#[test]
+fn an_index_with_unsupported_schema_is_rejected_with_a_build_instruction() {
     let root = TempDir::new().unwrap();
     write_skill(&root, "review", "review", "global review");
     let config = config(&root);
     build(&config, &mut Fake::default()).unwrap();
     Connection::open(config.index_path())
         .unwrap()
-        .pragma_update(None, "user_version", 4)
+        .pragma_update(None, "user_version", 5)
         .unwrap();
 
     let error = read_snapshot(&config.index_path()).unwrap_err();
 
-    assert!(error.contains("schema version 4"), "{error}");
+    assert!(error.contains("schema version 5"), "{error}");
     assert!(error.contains("skill-finder build"), "{error}");
 }
 
 #[test]
-fn a_schema_four_index_is_replaced_by_a_full_schema_five_build() {
+fn an_unsupported_schema_index_is_replaced_by_a_full_schema_one_build() {
     let root = TempDir::new().unwrap();
     write_skill(&root, "review", "review", "global review");
     let config = config(&root);
@@ -132,7 +157,7 @@ fn a_schema_four_index_is_replaced_by_a_full_schema_five_build() {
     build(&config, &mut fake).unwrap();
     Connection::open(config.index_path())
         .unwrap()
-        .pragma_update(None, "user_version", 4)
+        .pragma_update(None, "user_version", 5)
         .unwrap();
 
     let result = build(&config, &mut fake).unwrap();
@@ -189,7 +214,7 @@ fn a_skill_moved_from_global_to_a_scope_is_one_removal_and_one_addition() {
 }
 
 #[test]
-fn a_failed_build_keeps_the_schema_five_index_with_scopes_usable() {
+fn a_failed_build_keeps_the_schema_one_index_with_scopes_usable() {
     let root = TempDir::new().unwrap();
     write_skill(&root, "alpha", "alpha", "alpha text");
     write_skill(&root, ".claude/beta", "beta", "beta text");

@@ -75,7 +75,7 @@ fn plan_texts_keep_their_english_wording() {
                 agent = "a",
                 folder = "/f"
             ),
-            "Agent a: the skill folder /f does not exist. Skipped.",
+            "Agent a: the skill folder /f does not exist.",
         ),
         (
             t!(

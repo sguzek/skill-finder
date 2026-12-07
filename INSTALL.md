@@ -86,7 +86,7 @@ To select a library for one session, resolve its path at runtime as in the Power
 
 ## Interface language
 
-The message catalogues are embedded in the executable, so no installation step is needed. To add or change a language without a rebuild, create a `locales` folder in the executable directory and put files named `*.<code>.ftl` in it, for example `search.pl.ftl`. Files there replace the embedded messages with the same identifiers. Select the language with `--lang CODE`, `SKILL_FINDER_LANG` or `language` in the `[output]` section of `skill-finder.toml`. The [localization contract](skill-finder-specification/localization-contract.md) describes the file format and the fallback rules.
+Only the English message catalogue ships, and it is embedded in the executable, so no installation step is needed. To add or change a language without a rebuild, create a `locales` folder in the executable directory and put a file named `skill-finder.<code>.ftl` in it, for example `skill-finder.pl.ftl`. Messages there replace the embedded ones with the same identifiers. Select the language with `language` in the `[output]` section of `skill-finder.toml`. The [localization contract](skill-finder-specification/localization-contract.md) describes the file format and the fallback rules.
 
 ## Build the first index and verify search
 
@@ -103,10 +103,10 @@ $response = & $finder search 'code review' --top-n 3
 if ($LASTEXITCODE -ne 0) { throw 'Search could not start; check its configuration and runtime dependencies.' }
 $result = $response | ConvertFrom-Json
 if ($result.error) { throw $result.error }
-$result.results | Format-Table name, file, score
+$result.results | Format-Table skill_name, skill_file_location, query_skill_similarity_score
 ```
 
-Read the returned `file` paths to load the best-fitting skills. Search uses the saved paths and the cached model. `stats` reports the selected database, count, build time and age, description, model, warnings, and diagnostics location.
+Read the returned `skill_file_location` paths to load the best-fitting skills. Search uses the saved paths and the cached model. `stats` reports the selected database, count, build time and age, description, model, warnings, and diagnostics location.
 
 Use `build` to discover skills after they move or when you add new ones. Use `rebuild --summary` to reread the source files of the skills already in the index. Rebuild warns when it removes a missing or invalid skill and keeps the previous index if no valid skills remain.
 

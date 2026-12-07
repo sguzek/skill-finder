@@ -307,7 +307,7 @@ fn cosmetic_description_edits_keep_the_vector_and_save_the_new_text() {
 
 #[test]
 fn published_schema_omits_digests() {
-    // Fresh schema 5 has no storage for source digests.
+    // Fresh schema 1 has no storage for source digests.
     let root = TempDir::new().unwrap();
     write_skill(&root, "alpha", "alpha", "body");
     let config = config(&root);
@@ -430,7 +430,7 @@ fn build_repairs_corrupt_data_and_unsupported_schema() {
 
     Connection::open(&manifest_path)
         .unwrap()
-        .execute("UPDATE skills SET description = 'tampered'", [])
+        .execute("UPDATE skills SET description = ''", [])
         .unwrap();
     assert!(read_snapshot(&data(&root)).is_err());
     assert_eq!(build(&config, &mut embedder).unwrap().embedded, 1);
@@ -522,7 +522,7 @@ fn snapshot_rejects_vector_profile_dimension_mismatch() {
     set_metadata(
         &path,
         "retrieval_profile",
-        json!({"version":1,"representation":"dense_f32","dimensions":3,"metric":"cosine","aggregation":"single_vector","lexical_tokenizer":"unicode61","preprocessing_version":2}),
+        json!({"version":1,"representation":"dense_f32","dimensions":3,"metric":"cosine","aggregation":"single_vector","preprocessing_version":2}),
     );
 
     assert!(read_snapshot(&path).is_err());

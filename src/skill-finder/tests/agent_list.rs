@@ -75,8 +75,9 @@ fn name_filters_apply_within_the_agent_selection() {
 }
 
 #[test]
-fn an_agent_without_records_lists_the_global_records() {
-    assert_eq!(list(false, false, Some("gemini")), "plain\nreview\n");
+fn an_agent_that_is_neither_indexed_nor_configured_is_an_error_listing_indexed_agents() {
+    let error = render_list(&pool(), false, false, None, None, Some("gemini")).unwrap_err();
+    assert!(error.contains("Use one of: claude, codex"), "{error}");
 }
 
 #[test]

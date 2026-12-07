@@ -451,7 +451,7 @@ impl Config {
     pub fn index_path(&self) -> PathBuf {
         self.output
             .clone()
-            .unwrap_or_else(|| self.skills.root.join("skill-finder.index.sqlite"))
+            .unwrap_or_else(|| crate::settings::default_index_in(&self.skills.root))
     }
 }
 

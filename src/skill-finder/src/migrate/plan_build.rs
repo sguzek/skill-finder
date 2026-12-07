@@ -101,7 +101,7 @@ fn choose_index(request: &MigrateRequest, resolved: &Resolved, root: &Path) -> P
         return paths::native(index);
     }
     if index_in_root(request, resolved) {
-        return root.join("skill-finder.index.sqlite");
+        return crate::settings::default_index_in(root);
     }
     paths::native(&resolved.index_path)
 }
@@ -149,6 +149,7 @@ pub fn prepare(
         return prepare_explicit(request, root, index, selector, env);
     }
     let agents = registry::resolve(&request.agents, &resolved.values, env)?;
+    reject_missing_folders(&agents)?;
     check_overlap(&agents, &root)?;
     let scans = agents
         .iter()
@@ -165,6 +166,21 @@ pub fn prepare(
         scans,
         selector,
     })
+}
+
+/// A named agent whose skill folder does not exist is an argument error that names the folder
+/// and points to `--skill-source`.
+fn reject_missing_folders(agents: &[AgentFolder]) -> Result<(), MigrateError> {
+    let mut lines: Vec<String> = agents
+        .iter()
+        .filter(|agent| agent.state == AgentState::Missing)
+        .map(missing_message)
+        .collect();
+    if lines.is_empty() {
+        return Ok(());
+    }
+    lines.push(t!(msg::MIGRATE_PLAN_BUILD_AGENT_MISSING_HINT));
+    Err(MigrateError::new(2, lines.join(" ")))
 }
 
 fn prepare_explicit(
@@ -875,7 +891,8 @@ fn source_plans(prepared: &Prepared, plans: &[SkillPlan]) -> Vec<SourcePlan> {
 fn agent_message(agent: &AgentFolder, env: &dyn MigrateEnv) -> Option<(&'static str, String)> {
     match &agent.state {
         AgentState::Found => found_message(agent, env),
-        AgentState::Missing => Some(("agent_folder_missing", missing_message(agent))),
+        // Rejected by `reject_missing_folders` before a plan is built.
+        AgentState::Missing => None,
         AgentState::RedirectMissing => Some(("agent_folder_missing", redirect_message(agent))),
         AgentState::Unreadable(why) => Some(("agent_unreadable", unreadable_message(agent, why))),
         AgentState::SameFolder(first) => {

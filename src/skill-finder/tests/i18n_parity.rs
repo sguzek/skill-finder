@@ -126,8 +126,10 @@ fn problems(lang: &str, english: &Catalogue, other: &Catalogue, partial: bool) -
     all
 }
 
-fn locales_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("locales")
+/// The shipped catalogue folder and the folder of translations that are not shipped.
+fn catalogue_dirs() -> [PathBuf; 2] {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    [root.join("locales"), root.join("translations")]
 }
 
 /// Returns the language of a `<source>.<lang>.ftl` file name.
@@ -140,8 +142,10 @@ fn language_of(name: &str) -> Option<&str> {
 /// Reads every `<source>.<lang>.ftl` file, merged per language.
 fn load_languages() -> BTreeMap<String, Catalogue> {
     let mut languages: BTreeMap<String, Catalogue> = BTreeMap::new();
-    for entry in fs::read_dir(locales_dir())
-        .expect("locales folder")
+    for entry in catalogue_dirs()
+        .iter()
+        .filter_map(|dir| fs::read_dir(dir).ok())
+        .flatten()
         .flatten()
     {
         let name = entry.file_name().to_string_lossy().into_owned();

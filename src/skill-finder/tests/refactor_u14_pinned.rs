@@ -1,10 +1,9 @@
-//! Pinned outputs of the text preparation in both preprocessing copies.
+//! Pinned outputs of the text preparation.
 //! Every expected value was computed by running the original code.
 
-use skill_finder::indexing::preprocess as indexing;
-use skill_finder::preprocess as search;
+use skill_finder::preprocess;
 
-/// (input, normalized output). Both copies share `normalize`, so both must match this table.
+/// (input, normalized output).
 const NORMALIZE_TABLE: &[(&str, &str)] = &[
     ("", ""),
     (" \t\n\r\n  ", ""),
@@ -104,42 +103,6 @@ const NORMALIZE_TABLE: &[(&str, &str)] = &[
     ("a\tb\u{85}c\u{7}d", "a b cd"),
 ];
 
-/// (name, description, raw body, search skill_text, indexing skill_text).
-const SKILL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
-    ("", "", "", "", ""),
-    (
-        "My Skill",
-        "A **description**",
-        "---\nmeta: value\n---",
-        "my skill. a description",
-        "a description",
-    ),
-    ("", "  A tool  ", "# Body", "a tool. body", "a tool"),
-    ("A useful name", "", "# Body", "a useful name. body", ""),
-    (
-        "Name",
-        "Caf\u{e9} **x**",
-        "body text",
-        "name. caf\u{e9} x. body text",
-        "caf\u{e9} x",
-    ),
-    ("名前", "説明 ─ box", "", "名前. 説明 box", "説明 box"),
-    (
-        "n",
-        "d",
-        "raw with https://x.test end",
-        "n. d. raw with end",
-        "d",
-    ),
-    (
-        "Changed Name",
-        "A **description**",
-        "Completely changed body",
-        "changed name. a description. completely changed body",
-        "a description",
-    ),
-];
-
 /// Long or frontmatter-boundary inputs: (input, output length, output FNV-1a hash).
 fn dynamic_cases() -> Vec<(String, usize, u64)> {
     let closes_50 = format!(
@@ -171,53 +134,22 @@ fn fnv1a(text: &str) -> u64 {
 }
 
 #[test]
-fn search_normalize_matches_pinned_outputs_for_every_table_input() {
+fn normalize_matches_pinned_outputs_for_every_table_input() {
     for (input, expected) in NORMALIZE_TABLE {
-        assert_eq!(search::normalize(input), *expected, "input {input:?}");
+        assert_eq!(preprocess::normalize(input), *expected, "input {input:?}");
     }
 }
 
 #[test]
-fn indexing_normalize_matches_pinned_outputs_for_every_table_input() {
-    for (input, expected) in NORMALIZE_TABLE {
-        assert_eq!(indexing::normalize(input), *expected, "input {input:?}");
-    }
-}
-
-#[test]
-fn search_normalize_matches_pinned_length_and_hash_for_long_and_boundary_inputs() {
+fn normalize_matches_pinned_length_and_hash_for_long_and_boundary_inputs() {
     for (input, length, hash) in dynamic_cases() {
-        let output = search::normalize(&input);
+        let output = preprocess::normalize(&input);
         assert_eq!(output.len(), length);
         assert_eq!(fnv1a(&output), hash);
     }
 }
 
 #[test]
-fn indexing_normalize_matches_pinned_length_and_hash_for_long_and_boundary_inputs() {
-    for (input, length, hash) in dynamic_cases() {
-        let output = indexing::normalize(&input);
-        assert_eq!(output.len(), length);
-        assert_eq!(fnv1a(&output), hash);
-    }
-}
-
-#[test]
-fn search_skill_text_uses_name_description_and_body_as_pinned() {
-    for (name, description, raw, expected, _) in SKILL_TABLE {
-        assert_eq!(search::skill_text(name, description, raw), *expected);
-    }
-}
-
-#[test]
-fn indexing_skill_text_uses_only_the_description_as_pinned() {
-    for (name, description, raw, _, expected) in SKILL_TABLE {
-        assert_eq!(indexing::skill_text(name, description, raw), *expected);
-    }
-}
-
-#[test]
-fn both_copies_report_preprocessing_version_two() {
-    assert_eq!(search::PREPROCESSING_VERSION, 2);
-    assert_eq!(indexing::PREPROCESSING_VERSION, 2);
+fn preprocessing_version_is_two() {
+    assert_eq!(preprocess::PREPROCESSING_VERSION, 2);
 }

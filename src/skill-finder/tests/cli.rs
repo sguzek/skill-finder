@@ -114,39 +114,23 @@ fn options_are_scoped_and_unique_prefixes_expand() {
 }
 
 #[test]
-fn repeated_path_options_share_normalized_absolute_selection() {
-    // Equivalent relative selections coalesce to one absolute path and differing paths fail early.
-    let index = parse(
-        &[
-            "build",
-            "--index-path",
-            "target/../index.sqlite",
-            "--index-path",
-            "index.sqlite",
-            "--index-path",
-            "index.sqlite",
-            "--index-path",
-            "index.sqlite",
-            "--index-path",
-            "index.sqlite",
-        ],
-        false,
-    )
-    .unwrap();
-    let expected = std::env::current_dir().unwrap().join("index.sqlite");
-    assert_eq!(index.index, Some(expected));
-    let conflict = parse(
-        &[
-            "stats",
-            "--index-path",
-            "one.sqlite",
-            "--index-path",
-            "two.sqlite",
-        ],
-        false,
-    )
-    .unwrap_err();
-    assert!(conflict.contains("conflict"), "{conflict}");
+fn a_repeated_path_option_is_an_error_even_when_both_values_name_the_same_file() {
+    // Every single-value option may appear once; equal and different values both fail.
+    for (first, second) in [
+        ("index.sqlite", "index.sqlite"),
+        ("target/../index.sqlite", "index.sqlite"),
+        ("one.sqlite", "two.sqlite"),
+    ] {
+        let error = parse(
+            &["stats", "--index-path", first, "--index-path", second],
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("`--index-path` option was given more than once"),
+            "{error}"
+        );
+    }
 
     let selectors = parse(
         &["search", "--con", "team.toml", "--index-p=library.sqlite"],
@@ -215,7 +199,7 @@ fn zero_discovery_depth_means_unlimited() {
 }
 
 #[test]
-fn descriptions_are_scoped_and_duplicate_values_must_agree() {
+fn descriptions_are_scoped_and_a_repeated_description_is_rejected() {
     // Only indexing accepts descriptions; duplicate identical values coalesce and conflicts fail.
     assert!(parse(&["search", "--description", "text"], false).is_err());
     assert!(parse(&["stats", "--description", "text"], false).is_err());
@@ -228,8 +212,8 @@ fn descriptions_are_scoped_and_duplicate_values_must_agree() {
         &["build", "--description", "exact", "--description=exact"],
         false,
     )
-    .unwrap();
-    assert_eq!(same.description.as_deref(), Some("exact"));
+    .unwrap_err();
+    assert!(same.contains("given more than once"), "{same}");
     let conflict = parse(
         &[
             "rebuild",
@@ -241,7 +225,7 @@ fn descriptions_are_scoped_and_duplicate_values_must_agree() {
         false,
     )
     .unwrap_err();
-    assert!(conflict.contains("conflict"), "{conflict}");
+    assert!(conflict.contains("given more than once"), "{conflict}");
 }
 
 #[test]

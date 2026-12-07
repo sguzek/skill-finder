@@ -57,7 +57,6 @@ impl Fixture {
 
     fn search(&self, request: Value) -> Value {
         let mut process = Command::new(&self.binary)
-            .env("SKILL_FINDER_LANG", "en")
             .arg("search")
             .env_remove("SKILL_ROOT")
             .stdin(Stdio::piped())
@@ -92,7 +91,7 @@ fn files(response: &Value) -> Vec<String> {
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| r["file"].as_str().unwrap().to_owned())
+        .map(|r| r["skill_file_location"].as_str().unwrap().to_owned())
         .collect()
 }
 

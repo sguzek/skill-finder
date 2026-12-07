@@ -52,7 +52,7 @@ if ($LASTEXITCODE -ne 0) { throw 'ONNX Runtime static link probe failed.' }
 
 [xml]$project = Get-Content -LiteralPath (Join-Path $release 'skill_finder_link_probe.vcxproj') -Raw
 $releaseGroup = $project.Project.ItemDefinitionGroup | Where-Object { $_.Condition -like "*=='Release|x64'" }
-# The final executable already links SQLite with FTS5 and sqlite-vec support.
+# The final executable already links SQLite with sqlite-vec support.
 $relativeLibraries = $releaseGroup.Link.AdditionalDependencies -split ';' |
     Where-Object { $_ -match '[\\/]' -and (Split-Path -Leaf $_) -ne 'sqlite3_bundled.lib' } |
     Select-Object -Unique

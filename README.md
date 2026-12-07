@@ -157,7 +157,7 @@ Search accepts JSON input for agents:
 printf '%s\n' '{"query":"review Rust code","top_n":3}' | skill-finder search
 ```
 
-Successful responses contain `results`, whose entries include `name`, `description`, `file`, and `score`. Handled request failures contain `error`; callers should check that field even when the process exits successfully. Read the returned `file` to obtain the actual skill instructions.
+Successful responses contain `results`. Each entry starts with `skill_name` and includes `skill_description_and_activation`, `skill_file_location`, and `query_skill_similarity_score`. Use the description to decide when the skill fits, then read the file at `skill_file_location` for its instructions. Handled request failures contain `error`, so callers should check that field even when the process exits successfully.
 
 `--top-n` accepts 1–100 results per query; the default is 5 unless configured otherwise. `--debug` adds query and match diagnostics. Each quoted positional query is searched separately; a JSON array can supply per-query settings. Batch results are merged by file, so the combined result count can exceed one query's limit.
 
@@ -205,7 +205,6 @@ An index stores skill names, paths to their `SKILL.md` files, and embeddings mad
 Use configured exclusions or the build-time `--exclude-path GLOB` option to narrow an index's source selection.
 
 - `--index-path PATH` selects the exact index for any command. Reads fail if that explicit selection is missing or invalid.
-- `--lang CODE` selects the language of messages, errors and help for any command. See [Language](#language).
 - `--skills-root PATH` changes source discovery for `build` and selects the destination root for `migrate`; it does not move the selected index for `build`.
 - `SKILL_ROOT` selects a library and its default `<skills root>/skill-finder.index.sqlite`. More precise configuration and CLI selections follow the [configuration contract](skill-finder-specification/config-contract.md).
 - Relative command-line paths use the current working directory; relative `index.path` settings use the configuration file's directory.
@@ -215,16 +214,14 @@ A read-only library can use a separate writable index. Search returns the absolu
 
 ## Language
 
-Skill Finder shows its messages, errors, warnings, prompts and help in English or in another installed language. It chooses the language in this order: `--lang CODE`, the environment variable `SKILL_FINDER_LANG`, `language` in the `[output]` section of the configuration, the language of the operating system, then English. The value `auto` in the configuration means the operating system language. An unavailable language chosen with the first three sources gives one warning and English text.
+Two languages matter, and they are independent.
 
-```sh
-skill-finder --lang pl stats
-SKILL_FINDER_LANG=pl skill-finder stats
-```
+- **Utility language** is the language of messages, errors, warnings, prompts and help. English is built in and is the only language that ships. The program chooses the language from `language` in the `[output]` section of the configuration, then from the language of the operating system, then English. An unavailable configured language gives one warning and English text. There is no command-line option or environment variable for it.
+- **Description language** is the language of skill descriptions and search queries. The built-in model, `ibm-granite/granite-embedding-small-english-r2`, understands English only, so semantic search is supported for English text only. Write skill descriptions and queries in English.
 
-To add a language, copy each `src/skill-finder/locales/*.en.ftl` file to `*.<code>.ftl` and translate the values. Keep the message identifiers and the `$variables`. Put the new files in that folder and rebuild, or put them in a `locales` folder beside the executable, which needs no rebuild. Run `cargo test --test i18n_parity` in `src/skill-finder` to check the files against the English ones. The [localization contract](skill-finder-specification/localization-contract.md) has the details.
+To add a utility language, copy `src/skill-finder/locales/skill-finder.en.ftl` to `skill-finder.<code>.ftl`, translate the values and keep the identifiers and `$variables`. Put the file in a `locales` folder beside the executable (no rebuild) and set `language = "<code>"` under `[output]`. The repository keeps a Polish example in `src/skill-finder/translations`. Run `cargo test --test i18n_parity` in `src/skill-finder` to check a translation against English. The [localization contract](skill-finder-specification/localization-contract.md) has the details.
 
-Not translated: command and option names, configuration keys, JSON fields and values, log markers, and skill names and descriptions. The encoder is English-focused, so the interface language does not change search results.
+Not translated: command and option names, configuration keys, JSON fields and values, log markers, and skill names and descriptions.
 
 ## Maintain an index
 

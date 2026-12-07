@@ -79,7 +79,7 @@ if ($ModelCacheDirectory) {
         throw 'Local build created a model cache beside the executable.'
     }
     $json = '{"query":"check Rust for threads and data races"}' | & $finder search | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or $json.error -or $json.results.Count -ne 2 -or $json.results[0].name -ne 'concurrency-review') {
+    if ($LASTEXITCODE -ne 0 -or $json.error -or $json.results.Count -ne 2 -or $json.results[0].skill_name -ne 'concurrency-review') {
         throw 'Local semantic search failed with the standalone executable.'
     }
 }

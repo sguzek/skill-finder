@@ -3,6 +3,7 @@
 # Entries match by file and literal text, not by line number.
 # == LEGITIMATE ==
 app.rs | --config | command-line option syntax
+cli.rs | --top-n | command-line option syntax
 database.rs | SELECT value FROM metadata WHERE key='description' | SQL
 database.rs | PRAGMA query_only=ON; BEGIN DEFERRED; | SQL
 database.rs | SELECT value FROM metadata WHERE key=?1 | SQL
@@ -10,16 +11,13 @@ database.rs | SELECT vec_version() | SQL
 database.rs | sqlite-vec 0.1.9 | pinned extension version string compared with the loaded extension
 database.rs | SELECT sql FROM sqlite_master WHERE name='skill_vectors' | SQL
 database.rs | float[{dims}] | SQL
-database.rs | SELECT sql FROM sqlite_master WHERE name='skill_fts' | SQL
 database.rs | SQLite format 3\0 | SQLite file header magic bytes
 database.rs | SELECT key,value FROM metadata LIMIT 0 | SQL
 database.rs | SELECT key,mandatory,description FROM metadata_keys LIMIT 0 | SQL
 database.rs | SELECT skill_id,name,description,file,embedding_text,nested,… | SQL
 database.rs | SELECT skill_id,embedding FROM skill_vectors LIMIT 0 | SQL
-database.rs | SELECT rowid,description FROM skill_fts LIMIT 0 | SQL
 database.rs | SELECT sql FROM sqlite_master WHERE name=?1 | SQL
 database.rs | using vec0 | SQL fragment compared in code against the stored schema text
-database.rs | using fts5 | SQL fragment compared in code against the stored schema text
 database.rs | create table | SQL fragment compared in code against the stored schema text
 database.rs | SELECT k.key,k.mandatory,m.key IS NOT NULL,k.description FRO… | SQL
 database.rs | SELECT count(*) FROM metadata m LEFT JOIN metadata_keys k US… | SQL
@@ -27,14 +25,10 @@ database.rs | SELECT value FROM metadata | SQL
 database.rs | PRAGMA quick_check | SQL
 database.rs | SELECT count(*) FROM skills s LEFT JOIN skill_vectors v USIN… | SQL
 database.rs | SELECT count(*) FROM skill_vectors v LEFT JOIN skills s USIN… | SQL
-database.rs | SELECT count(*) FROM skills s LEFT JOIN skill_fts f ON f.row… | SQL
-database.rs | SELECT count(*) FROM skill_fts f LEFT JOIN skills s ON s.ski… | SQL
 database.rs | SELECT s.skill_id,s.name,s.description,s.file,s.embedding_te… | SQL
 database.rs | SELECT embedding FROM skill_vectors WHERE skill_id=?1 | SQL
-database.rs | SELECT description FROM skill_fts WHERE rowid=?1 | SQL
 granite.rs | \\?\UNC\{unc} | Windows UNC path prefix
 help.rs | --config PATH | command-line option syntax
-help.rs | --lang CODE | command-line option syntax
 help.rs | --index-path PATH | command-line option syntax
 help.rs | --skills-root PATH | command-line option syntax
 help.rs | --description TEXT | command-line option syntax
@@ -51,13 +45,12 @@ indexing/database.rs | Snapshot build time in RFC3339 UTC | metadata description
 indexing/database.rs | Number of skill records | metadata description stored in the index file
 indexing/database.rs | Required SQLite vector extension | metadata description stored in the index file
 indexing/database.rs | Pinned SQLite vector extension version | metadata description stored in the index file
-indexing/database.rs | Resolved dense retrieval and lexical profile | metadata description stored in the index file
+indexing/database.rs | Resolved dense retrieval profile | metadata description stored in the index file
 indexing/database.rs | PRAGMA journal_mode=DELETE | SQL
 indexing/database.rs | PRAGMA foreign_keys=ON;\n        CREATE TABLE metadata(key T… | SQL
 indexing/database.rs | CREATE VIRTUAL TABLE skill_vectors USING vec0(skill_id INTEG… | SQL
 indexing/database.rs | INSERT INTO skills(skill_id,name,description,file,embedding_… | SQL
 indexing/database.rs | INSERT INTO skill_vectors(skill_id,embedding) VALUES(?1,?2) | SQL
-indexing/database.rs | INSERT INTO skill_fts(rowid,description) VALUES(?1,?2) | SQL
 indexing/database.rs | INSERT INTO metadata_keys VALUES(?1,1,?2) | SQL
 indexing/database.rs | INSERT INTO metadata_keys VALUES('description',0,'Human desc… | SQL
 indexing/database.rs | INSERT INTO metadata VALUES(?1,?2) | SQL

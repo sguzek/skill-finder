@@ -6,7 +6,7 @@ use tempfile::TempDir;
 const WARNING: &str = "Warning: Language \"xx\" is not available, so English is used.";
 
 struct Fixture {
-    _directory: TempDir,
+    directory: TempDir,
     binary: PathBuf,
     missing_index: PathBuf,
 }
@@ -20,31 +20,23 @@ impl Fixture {
         fs::copy(env!("CARGO_BIN_EXE_skill-finder"), &binary).unwrap();
         let missing_index = directory.path().join("missing.sqlite");
         Self {
-            _directory: directory,
+            directory,
             binary,
             missing_index,
         }
     }
 
-    /// Runs `list` against an index that does not exist; `language` is the
-    /// value of `SKILL_FINDER_LANG`.
-    fn list(&self, language: &str, extra: &[&str]) -> Output {
+    /// Runs `list` against an index that does not exist, with `output.language` set to `language`.
+    fn list(&self, language: &str) -> Output {
+        let config = self.directory.path().join("language.toml");
+        fs::write(&config, format!("[output]\nlanguage = \"{language}\"\n")).unwrap();
         Command::new(&self.binary)
             .arg("list")
+            .arg("--config")
+            .arg(&config)
             .arg("--index-path")
             .arg(&self.missing_index)
-            .args(extra)
-            .env("SKILL_FINDER_LANG", language)
-            .stdin(Stdio::null())
-            .output()
-            .expect("the skill-finder binary should start")
-    }
-
-    fn help(&self, language: &str, extra: &[&str]) -> Output {
-        Command::new(&self.binary)
-            .arg("--help")
-            .args(extra)
-            .env("SKILL_FINDER_LANG", language)
+            .env_remove("SKILL_ROOT")
             .stdin(Stdio::null())
             .output()
             .expect("the skill-finder binary should start")
@@ -60,41 +52,27 @@ fn everything(output: &Output) -> String {
 }
 
 #[test]
-fn an_unsupported_flag_language_warns_once_and_output_stays_english() {
-    let fixture = Fixture::new();
-    let output = fixture.list("en", &["--lang", "xx"]);
-    let text = everything(&output);
+fn an_unavailable_configured_language_warns_once_and_output_stays_english() {
+    let text = everything(&Fixture::new().list("xx"));
     assert_eq!(text.matches(WARNING).count(), 1, "{text}");
     assert!(text.contains("Failed: "), "{text}");
 }
 
 #[test]
-fn an_unsupported_environment_language_warns_once_and_output_stays_english() {
-    let fixture = Fixture::new();
-    let output = fixture.list("xx", &[]);
-    let text = everything(&output);
-    assert_eq!(text.matches(WARNING).count(), 1, "{text}");
-    assert!(text.contains("Failed: "), "{text}");
-}
-
-#[test]
-fn the_flag_beats_the_environment() {
-    let fixture = Fixture::new();
-    let text = everything(&fixture.list("xx", &["--lang", "en"]));
+fn the_shipped_english_language_gives_no_warning() {
+    let text = everything(&Fixture::new().list("en"));
     assert!(!text.contains("Warning"), "{text}");
 }
 
 #[test]
-fn a_supported_language_gives_no_warning() {
+fn the_language_option_and_environment_variable_are_not_supported() {
     let fixture = Fixture::new();
-    let text = everything(&fixture.list("en", &["--lang", "en"]));
-    assert!(!text.contains("Warning"), "{text}");
-}
-
-#[test]
-fn help_warns_once_for_an_unsupported_flag_language() {
-    let fixture = Fixture::new();
-    let text = everything(&fixture.help("en", &["--lang=xx"]));
-    assert_eq!(text.matches(WARNING).count(), 1, "{text}");
-    assert!(text.contains("--lang"), "{text}");
+    let output = Command::new(&fixture.binary)
+        .args(["list", "--lang", "pl"])
+        .env("SKILL_FINDER_LANG", "pl")
+        .stdin(Stdio::null())
+        .output()
+        .expect("the skill-finder binary should start");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(everything(&output).contains("`--lang`"));
 }

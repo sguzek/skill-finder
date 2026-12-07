@@ -13,15 +13,15 @@ const MISSING_KEY: &str = "is missing required metadata or has an incompatible e
 const DICTIONARY: &str = "contains an invalid metadata dictionary definition";
 const UNDOCUMENTED: &str = "has undocumented values or invalid required metadata";
 const PROFILE: &str = "uses an incompatible storage profile";
-const COUNTS: &str = "has inconsistent skill, vector, or lexical row counts";
-const ORPHANS: &str = "contains orphan lexical or vector rows";
+const COUNTS: &str = "has inconsistent skill or vector row counts";
+const ORPHANS: &str = "contains orphan vector rows";
 const ROW: &str = "contains an invalid skill name, description, or source path";
-const LEXICAL: &str = "contains inconsistent lexical content or invalid vector data";
+const VECTOR_DATA: &str = "contains invalid vector data";
 const IDENTITY: &str = "contains invalid build time or embedding identity";
 
 fn manifest(description: Option<&str>) -> Manifest {
     Manifest {
-        schema_version: 5,
+        schema_version: 1,
         embedding_parameters: json!({"model":"embed-v1","dimensions":2,"preprocessing_version":2}),
         built_at: "2026-11-13T12:00:00Z".into(),
         skill_count: 1,
@@ -42,7 +42,7 @@ fn records() -> Vec<SkillRecord> {
     }]
 }
 
-/// Write a valid schema-5 snapshot named index.db in a fresh folder.
+/// Write a valid schema-1 snapshot named index.db in a fresh folder.
 fn write_snapshot(description: Option<&str>) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("index.db");
@@ -220,7 +220,7 @@ fn read_rejects_a_snapshot_whose_skill_index_page_is_damaged() {
 fn read_reports_schema_version_before_a_damaged_page() {
     let (_dir, path) = write_snapshot(None);
     let connection = Connection::open(&path).unwrap();
-    connection.execute_batch("PRAGMA user_version=4").unwrap();
+    connection.execute_batch("PRAGMA user_version=5").unwrap();
     let page: i64 = connection
         .query_row(
             "SELECT rootpage FROM sqlite_master WHERE name='sqlite_autoindex_skills_1'",
@@ -237,7 +237,7 @@ fn read_reports_schema_version_before_a_damaged_page() {
         read_error(&path),
         expected(
             &path,
-            "uses schema version 4, but this writer needs version 5 (agent scopes)"
+            "uses schema version 5, but this writer needs version 1"
         )
     );
 }
@@ -259,7 +259,7 @@ fn read_rejects_a_skill_with_a_non_positive_id() {
         None,
         "contains a non-positive skill ID",
         sql(
-            "PRAGMA foreign_keys=OFF; UPDATE skills SET skill_id=0; UPDATE skill_fts SET rowid=0; DELETE FROM skill_vectors WHERE skill_id=1; INSERT INTO skill_vectors(skill_id,embedding) VALUES(0,X'0000000000000000');",
+            "PRAGMA foreign_keys=OFF; UPDATE skills SET skill_id=0; DELETE FROM skill_vectors WHERE skill_id=1; INSERT INTO skill_vectors(skill_id,embedding) VALUES(0,X'0000000000000000');",
         ),
     );
 }
@@ -269,7 +269,7 @@ fn read_rejects_a_non_finite_vector_value() {
     let mut blob = Vec::new();
     blob.extend_from_slice(&f32::NAN.to_le_bytes());
     blob.extend_from_slice(&f32::NAN.to_le_bytes());
-    rejected(None, LEXICAL, |connection| {
+    rejected(None, VECTOR_DATA, |connection| {
         connection
             .execute(
                 "UPDATE skill_vectors SET embedding=?1 WHERE skill_id=1",
@@ -283,8 +283,8 @@ fn read_rejects_a_non_finite_vector_value() {
 fn read_rejects_an_older_schema_and_names_the_build_command() {
     rejected(
         None,
-        "uses schema version 4, but this writer needs version 5 (agent scopes)",
-        sql("PRAGMA user_version=4"),
+        "uses schema version 0, but this writer needs version 1",
+        sql("PRAGMA user_version=0"),
     );
 }
 
@@ -292,8 +292,17 @@ fn read_rejects_an_older_schema_and_names_the_build_command() {
 fn read_rejects_a_newer_schema_version() {
     rejected(
         None,
-        "uses schema version 6, but this writer needs version 5 (agent scopes)",
-        sql("PRAGMA user_version=6"),
+        "uses schema version 5, but this writer needs version 1",
+        sql("PRAGMA user_version=5"),
+    );
+}
+
+#[test]
+fn read_rejects_schema_two_version() {
+    rejected(
+        None,
+        "uses schema version 2, but this writer needs version 1",
+        sql("PRAGMA user_version=2"),
     );
 }
 
@@ -301,10 +310,10 @@ fn read_rejects_a_newer_schema_version() {
 fn read_reports_schema_version_before_metadata_problems() {
     rejected(
         None,
-        "uses schema version 4, but this writer needs version 5 (agent scopes)",
+        "uses schema version 5, but this writer needs version 1",
         |connection| {
             connection
-                .execute_batch("PRAGMA user_version=4; DELETE FROM metadata WHERE key='built_at';")
+                .execute_batch("PRAGMA user_version=5; DELETE FROM metadata WHERE key='built_at';")
                 .unwrap();
         },
     );
@@ -527,15 +536,6 @@ fn read_rejects_a_skills_table_with_an_extra_column() {
 }
 
 #[test]
-fn read_rejects_a_lexical_table_that_is_not_fts5_unicode61() {
-    rejected(
-        None,
-        "does not contain the required FTS5 unicode61 table",
-        sql("DROP TABLE skill_fts; CREATE TABLE skill_fts(description TEXT);"),
-    );
-}
-
-#[test]
 fn read_rejects_a_vector_table_that_is_not_vec0_cosine() {
     rejected(
         None,
@@ -567,24 +567,11 @@ fn read_rejects_a_missing_vector_table_with_the_table_name() {
 }
 
 #[test]
-fn read_reports_the_skills_table_before_the_lexical_table() {
+fn read_reports_the_skills_table_before_the_vector_table() {
     rejected(
         None,
         "does not contain the required skills table with its nullable agent column",
-        sql(
-            "ALTER TABLE skills ADD COLUMN extra TEXT; DROP TABLE skill_fts; CREATE TABLE skill_fts(description TEXT);",
-        ),
-    );
-}
-
-#[test]
-fn read_reports_the_lexical_table_before_the_vector_table() {
-    rejected(
-        None,
-        "does not contain the required FTS5 unicode61 table",
-        sql(
-            "DROP TABLE skill_fts; CREATE TABLE skill_fts(description TEXT); DROP TABLE skill_vectors;",
-        ),
+        sql("ALTER TABLE skills ADD COLUMN extra TEXT; DROP TABLE skill_vectors;"),
     );
 }
 
@@ -614,15 +601,6 @@ fn read_reports_an_extra_skill_row_without_a_digest_as_a_count_mismatch() {
         sql(
             "INSERT INTO skills(skill_id,name,description,file,embedding_text,nested,duplicate,agent) VALUES(2,'other','Other skill','D:/skills/other/SKILL.md','',0,0,NULL)",
         ),
-    );
-}
-
-#[test]
-fn read_reports_an_orphan_lexical_row() {
-    rejected(
-        None,
-        ORPHANS,
-        sql("INSERT INTO skill_fts(rowid,description) VALUES(99,'x')"),
     );
 }
 
@@ -676,31 +654,31 @@ fn read_accepts_each_valid_agent_name() {
 }
 
 #[test]
-fn read_rejects_lexical_text_that_differs_from_the_skill_description() {
-    rejected(
-        None,
-        LEXICAL,
-        sql("UPDATE skill_fts SET description='other' WHERE rowid=1"),
-    );
-}
-
-#[test]
 fn read_rejects_a_blank_skill_name() {
     rejected(None, ROW, sql("UPDATE skills SET name='  '"));
 }
 
 #[test]
-fn read_rejects_a_blank_description_in_both_tables() {
-    rejected(
-        None,
-        ROW,
-        sql("UPDATE skills SET description='  '; UPDATE skill_fts SET description='  '"),
-    );
+fn read_rejects_a_blank_description() {
+    rejected(None, ROW, sql("UPDATE skills SET description='  '"));
 }
 
 #[test]
-fn read_reports_a_skill_description_that_differs_from_lexical_text_before_blank_text() {
-    rejected(None, LEXICAL, sql("UPDATE skills SET description='  '"));
+fn read_reports_invalid_vector_data_before_blank_text() {
+    let mut blob = Vec::new();
+    blob.extend_from_slice(&f32::NAN.to_le_bytes());
+    blob.extend_from_slice(&f32::NAN.to_le_bytes());
+    rejected(None, VECTOR_DATA, |connection| {
+        connection
+            .execute(
+                "UPDATE skill_vectors SET embedding=?1 WHERE skill_id=1",
+                [blob],
+            )
+            .unwrap();
+        connection
+            .execute_batch("UPDATE skills SET description='  '")
+            .unwrap();
+    });
 }
 
 #[test]
@@ -743,7 +721,7 @@ fn read_rejects_a_string_skill_count_even_without_any_skills() {
         None,
         COUNTS,
         sql(
-            "PRAGMA foreign_keys=OFF; DELETE FROM skill_fts; DELETE FROM skill_vectors; DELETE FROM skills; UPDATE metadata SET value='\"0\"' WHERE key='skill_count';",
+            "PRAGMA foreign_keys=OFF; DELETE FROM skill_vectors; DELETE FROM skills; UPDATE metadata SET value='\"0\"' WHERE key='skill_count';",
         ),
     );
 }
@@ -758,11 +736,13 @@ fn read_reports_an_invalid_skill_row_before_a_count_mismatch() {
 }
 
 #[test]
-fn read_reports_an_invalid_skill_row_before_an_orphan_lexical_row() {
+fn read_reports_an_invalid_skill_row_before_an_orphan_vector_row() {
     rejected(
         None,
         ROW,
-        sql("UPDATE skills SET name='  '; INSERT INTO skill_fts(rowid,description) VALUES(99,'x')"),
+        sql(
+            "UPDATE skills SET name='  '; INSERT INTO skill_vectors(skill_id,embedding) VALUES(99,X'0000000000000000')",
+        ),
     );
 }
 
@@ -772,7 +752,7 @@ fn read_reports_a_bad_skill_count_string_as_counts_before_orphans() {
         None,
         COUNTS,
         sql(
-            "UPDATE metadata SET value='\"1\"' WHERE key='skill_count'; INSERT INTO skill_fts(rowid,description) VALUES(99,'x')",
+            "UPDATE metadata SET value='\"1\"' WHERE key='skill_count'; INSERT INTO skill_vectors(skill_id,embedding) VALUES(99,X'0000000000000000')",
         ),
     );
 }

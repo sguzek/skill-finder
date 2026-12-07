@@ -1,4 +1,4 @@
-//! Schema 5 database fixtures written directly with rusqlite and sqlite-vec.
+//! Schema 1 database fixtures written directly with rusqlite and sqlite-vec.
 #![allow(dead_code)]
 
 use rusqlite::Connection;
@@ -72,45 +72,49 @@ fn register_vec() {
     }
 }
 
-/// Write a schema 5 index with the given application version.
-pub fn write_with_version(path: &Path, rows: &[Row], version: i64) {
+fn write_schema(path: &Path, rows: &[Row], version: i64, with_agent: bool) {
     register_vec();
     let dims = rows.first().map_or(DIMENSIONS, |row| row.embedding.len());
     let c = Connection::open(path).unwrap();
-    let agent_column = if version >= 5 { ",agent TEXT" } else { "" };
+    let agent_column = if with_agent { ",agent TEXT" } else { "" };
     c.execute_batch(&format!(
-        "PRAGMA user_version={version}; CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE metadata_keys(key TEXT PRIMARY KEY,mandatory INTEGER NOT NULL,description TEXT NOT NULL); CREATE TABLE skills(skill_id INTEGER PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,file TEXT UNIQUE NOT NULL,embedding_text TEXT NOT NULL,nested INTEGER NOT NULL,duplicate INTEGER NOT NULL{agent_column}); CREATE VIRTUAL TABLE skill_vectors USING vec0(skill_id INTEGER PRIMARY KEY,embedding float[{dims}] distance_metric=cosine); CREATE VIRTUAL TABLE skill_fts USING fts5(description,tokenize='unicode61');"
+        "PRAGMA user_version={version}; CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE metadata_keys(key TEXT PRIMARY KEY,mandatory INTEGER NOT NULL,description TEXT NOT NULL); CREATE TABLE skills(skill_id INTEGER PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,file TEXT UNIQUE NOT NULL,embedding_text TEXT NOT NULL,nested INTEGER NOT NULL,duplicate INTEGER NOT NULL{agent_column}); CREATE VIRTUAL TABLE skill_vectors USING vec0(skill_id INTEGER PRIMARY KEY,embedding float[{dims}] distance_metric=cosine);"
     ))
     .unwrap();
     let values = [
-        ("embedding_parameters", identity(dims)),
-        ("built_at", json!("2026-11-12T12:00:00Z")),
-        ("skill_count", json!(rows.len())),
-        ("extension_name", json!("sqlite-vec")),
-        ("extension_version", json!("0.1.9")),
+        ("embedding_parameters", identity(dims), "fixture"),
+        ("built_at", json!("2026-11-12T12:00:00Z"), "fixture"),
+        ("skill_count", json!(rows.len()), "fixture"),
+        ("extension_name", json!("sqlite-vec"), "fixture"),
+        ("extension_version", json!("0.1.9"), "fixture"),
         (
             "retrieval_profile",
-            json!({"version":1,"representation":"dense_f32","dimensions":dims,"metric":"cosine","aggregation":"single_vector","lexical_tokenizer":"unicode61","preprocessing_version":2}),
+            json!({"version":1,"representation":"dense_f32","dimensions":dims,"metric":"cosine","aggregation":"single_vector","preprocessing_version":2}),
+            "Resolved dense retrieval profile",
         ),
     ];
-    for (k, v) in values {
+    for (k, v, description) in values {
         let text = v.to_string();
         c.execute("INSERT INTO metadata VALUES(?1,?2)", [k, text.as_str()])
             .unwrap();
-        c.execute("INSERT INTO metadata_keys VALUES(?1,1,'fixture')", [k])
-            .unwrap();
+        c.execute(
+            "INSERT INTO metadata_keys VALUES(?1,1,?2)",
+            [k, description],
+        )
+        .unwrap();
     }
     for (i, row) in rows.iter().enumerate() {
         let id = i as i64 + 1;
-        c.execute(
-            "INSERT INTO skills(skill_id,name,description,file,embedding_text,nested,duplicate) VALUES(?1,?2,?3,?4,?3,?5,0)",
-            rusqlite::params![id, row.name, row.description, row.file, row.nested as i64],
-        )
-        .unwrap();
-        if version >= 5 {
+        if with_agent {
             c.execute(
-                "UPDATE skills SET agent=?2 WHERE skill_id=?1",
-                rusqlite::params![id, row.agent],
+                "INSERT INTO skills(skill_id,name,description,file,embedding_text,nested,duplicate,agent) VALUES(?1,?2,?3,?4,?3,?5,0,?6)",
+                rusqlite::params![id, row.name, row.description, row.file, row.nested as i64, row.agent],
+            )
+            .unwrap();
+        } else {
+            c.execute(
+                "INSERT INTO skills(skill_id,name,description,file,embedding_text,nested,duplicate) VALUES(?1,?2,?3,?4,?3,?5,0)",
+                rusqlite::params![id, row.name, row.description, row.file, row.nested as i64],
             )
             .unwrap();
         }
@@ -120,17 +124,22 @@ pub fn write_with_version(path: &Path, rows: &[Row], version: i64) {
             rusqlite::params![id, blob],
         )
         .unwrap();
-        c.execute(
-            "INSERT INTO skill_fts(rowid,description) VALUES(?1,?2)",
-            rusqlite::params![id, row.description],
-        )
-        .unwrap();
     }
 }
 
-/// Write a current (schema 5) index.
+/// Write a schema 1 index with the given application version.
+pub fn write_with_version(path: &Path, rows: &[Row], version: i64) {
+    write_schema(path, rows, version, true);
+}
+
+/// Write a malformed schema 1 index whose `skills` table omits the `agent` column.
+pub fn write_without_agent_column(path: &Path, rows: &[Row]) {
+    write_schema(path, rows, 1, false);
+}
+
+/// Write a current (schema 1) index.
 pub fn write(path: &Path, rows: &[Row]) {
-    write_with_version(path, rows, 5);
+    write_with_version(path, rows, 1);
 }
 
 /// Extend a short test vector to the application's embedding dimension.

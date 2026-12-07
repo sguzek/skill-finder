@@ -28,7 +28,6 @@ fn run(world: &World, args: &[&str]) -> Output {
     let bin = world.install.join(name);
     fs::copy(env!("CARGO_BIN_EXE_skill-finder"), &bin).unwrap();
     Command::new(bin)
-        .env("SKILL_FINDER_LANG", "en")
         .args(["migrate", "--config"])
         .arg(config)
         .arg("--skills-root")
@@ -242,7 +241,7 @@ fn prime_projected_index(world: &World, skills: &[&str]) {
         .map(|name| SkillRecord {
             name: (*name).into(),
             description: format!("Use for {name} work"),
-            embedding_text: preprocess::skill_text(name, &format!("Use for {name} work"), ""),
+            embedding_text: preprocess::normalize(&format!("Use for {name} work")),
             file: world
                 .root
                 .join(name)

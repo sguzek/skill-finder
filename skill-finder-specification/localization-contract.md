@@ -2,7 +2,9 @@
 
 ## Purpose
 
-This contract defines the language of the text that `skill-finder` shows to a person: results of commands, errors, warnings, help, prompts and log messages. It covers interface text only. It does not translate skill names or skill descriptions, and it does not change search results. Translation of skill text is a separate feature that the [configuration contract](config-contract.md#supported-agents) reserves for a later version.
+This contract defines the **utility language**: the language of the text that `skill-finder` shows to a person (results of commands, errors, warnings, help, prompts and log messages). It covers interface text only. It is not the language of skills. The **description language** is the language in which skill descriptions and search queries are written. The utility language never changes search results, and the contract does not translate skill names or skill descriptions. Translation of skill text is a separate feature that the [configuration contract](config-contract.md#supported-agents) reserves for a later version.
+
+The built-in model (`ibm-granite/granite-embedding-small-english-r2`) understands English only. Semantic search is therefore supported for English descriptions and English queries only, whatever the utility language is. The global help and the help of every command state this.
 
 ## Language choice
 
@@ -10,15 +12,15 @@ The utility chooses one language for each invocation. Apply the following source
 
 | Priority | Source | Notes |
 | --- | --- | --- |
-| 1 | `--lang CODE` or `--lang=CODE` | All commands. Repeating it with a different value is an argument error. |
-| 2 | Environment variable `SKILL_FINDER_LANG` | A language code. |
-| 3 | `language` in the `[output]` section of the configuration | A language code or `auto`. |
-| 4 | Operating-system locale | `LC_ALL`, `LC_MESSAGES`, then `LANG`; on Windows, the default locale of the user. |
-| 5 | `en` | English. |
+| 1 | `language` in the `[output]` section of the configuration | A language code or `auto`. |
+| 2 | Operating-system locale | `LC_ALL`, `LC_MESSAGES`, then `LANG`; on Windows, the default locale of the user. |
+| 3 | `en` | English. |
+
+There is no command-line option and no dedicated environment variable for the language.
 
 The values `auto`, `C`, `POSIX` and an empty value mean no preference, so the utility uses the next source. A code such as `pl_PL.UTF-8` or `pl-PL` selects the language `pl`.
 
-An explicit choice (priorities 1 to 3) that has no catalogue falls back to English and prints one warning for the invocation. A locale from the operating system (priority 4) that has no catalogue falls back to English without a warning. The warning goes to standard error for commands that write JSON, so standard output stays valid JSON.
+A configured language (priority 1) that has no catalogue falls back to English and prints one warning for the invocation. A locale from the operating system (priority 2) that has no catalogue falls back to English without a warning. The warning goes to standard error for commands that write JSON, so standard output stays valid JSON.
 
 ## What is translated
 
@@ -39,15 +41,17 @@ These items are stable contracts. Their text is the same in every language.
 - SQL.
 - Dates and times, which stay in RFC 3339 form.
 
-Skill search quality does not depend on the interface language. The encoder is English-focused and skill text is not translated.
+Skill search quality does not depend on the utility language. The model is English-only and skill text is not translated.
 
 ## Catalogue layout
 
-All interface text is in Fluent files in the source folder `src/skill-finder/locales`. There is one file for each Rust source file and each language, named `<source>.<code>.ftl`, for example `search.en.ftl` and `search.pl.ftl`. The English files `*.en.ftl` are the source of truth. The build embeds every file in the executable, and `build.rs` generates the identifier constants from the English files. The program reads text through identifiers and never from literal strings.
+All interface text of one language is in one Fluent file, `skill-finder.<code>.ftl`, for example `skill-finder.en.ftl`. The folder is `src/skill-finder/locales`. Only the English file ships: the build embeds `skill-finder.en.ftl` in the executable. English is the source of truth, and `build.rs` generates the identifier constants from it. The program reads text through identifiers and never from literal strings.
+
+Other languages are not shipped. A translation sits in `src/skill-finder/translations/skill-finder.<code>.ftl`, which the build ignores. The repository keeps Polish there as a worked example and for the plural-form tests.
 
 Rules for identifiers:
 
-- An identifier has the form `<source-file-stem>-<meaning>` in kebab-case, for example `main-answer-yes`.
+- An identifier has the form `<module>-<meaning>` in kebab-case, where `<module>` names the Rust source file that uses the message, for example `main-answer-yes`. The prefix only groups messages inside the single file; the file has one `## <module>` heading above each group.
 - The meaning names the purpose of the message. Never derive it from the English words.
 - A translation keeps the identifiers and the `$variables` of the English message and changes only the text.
 
@@ -62,15 +66,15 @@ A message that is missing in the selected language falls back to the English mes
 
 ## Override folder
 
-A folder `locales` in the directory of the executable adds or replaces messages at run time. A file `*.<code>.ftl` in that folder replaces the embedded messages with the same identifiers for that language and may add messages. A language that has files only in this folder counts as available. A new language therefore needs no rebuild.
+A folder `locales` in the directory of the executable adds or replaces messages at run time. A file `skill-finder.<code>.ftl` (any `*.<code>.ftl` is read) in that folder replaces the embedded messages with the same identifiers for that language and may add messages. A language that has files only in this folder counts as available. A new language therefore needs no rebuild.
 
 ## Adding a language
 
-1. Copy each `locales/*.en.ftl` file to `*.<code>.ftl`, where `<code>` is the language code, for example `pl`.
+1. Copy `locales/skill-finder.en.ftl` to `skill-finder.<code>.ftl`, where `<code>` is the language code, for example `pl`.
 2. Translate the values only. Keep the identifiers and the `$variables`.
-3. Put the files in `src/skill-finder/locales` and rebuild, or put them in a `locales` folder beside the executable.
-4. Run the command with `--lang <code>` to check the text.
-5. Run the parity test: `cargo test --test i18n_parity`. It checks that each language has the same identifiers and `$variables` as English. A partial language is allowed to omit messages; those messages use English.
+3. Put the file in a `locales` folder beside the executable. No rebuild is needed. To keep it in the repository, put it in `src/skill-finder/translations`.
+4. Set `language = "<code>"` in the `[output]` section of `skill-finder.toml` and run a command to check the text.
+5. Run the parity test: `cargo test --test i18n_parity`. It checks each catalogue in `locales` and `translations` against English: the same identifiers and `$variables`. A partial language is allowed to omit messages; those messages use English.
 
 ## Answer words
 
@@ -83,9 +87,11 @@ The message text of a log record is localized. The record layout, the level name
 ## Acceptance conditions
 
 - With English selected, the output is identical to the output before localization.
-- A language switch needs no code change: a new set of catalogue files is enough.
+- A language switch needs no code change: one new catalogue file is enough.
+- Only the English catalogue ships in the executable and in the release package.
 - A message missing in the selected language appears in English, and a message missing everywhere appears as its identifier.
-- An explicit choice of an unavailable language gives one warning and English output. An unavailable operating-system locale gives English output without a warning.
-- `--lang` is accepted by every command and takes priority over `SKILL_FINDER_LANG`, `output.language` and the operating-system locale, in that order.
+- A configured unavailable language gives one warning and English output. An unavailable operating-system locale gives English output without a warning.
+- `--lang` and `SKILL_FINDER_LANG` are not supported. `output.language` takes priority over the operating-system locale.
+- Global help and every command's help state that semantic search supports English only.
 - A test fails when a language lacks an identifier or a `$variable` that English has.
 - A test fails when new user-facing text is hard-coded in the source.

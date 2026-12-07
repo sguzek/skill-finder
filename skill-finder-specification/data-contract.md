@@ -8,25 +8,24 @@ The published object is a SQLite database under the [storage contract](sqlite-st
 
 | Component | Required content |
 | --- | --- |
-| Application schema version | Integer **5** in `PRAGMA user_version`, authoritative for the database format. Version 5 adds the per-skill `agent` field. |
+| Application schema version | Integer **1** in `PRAGMA user_version`, authoritative for the database format. Schema 1 includes the per-skill `agent` column in `skills`. |
 | `embedding_parameters` | Embedding identity object defined below. |
 | `built_at` | Build time in RFC3339 UTC. |
 | `skill_count` | Nonnegative integer equal to the number of skill records. |
 | `description` | Optional string describing the indexed collection; preserved as application metadata under the [command contract](combined-command-options-proposal.md#index-description). |
-| Skills | Ordinary table records with the fields below and stable integer IDs. `file` uniquely identifies a record; `name` need not be unique. Broken skills never appear here. |
-| Vectors | sqlite-vec binary vector records associated with skill IDs. |
-| Lexical index | FTS5 description records associated with the same skill IDs. |
-| Resolved profile and storage settings | Encoding/retrieval recipe, pinned extension identity and representation settings under the [storage contract](sqlite-storage-contract.md#indexing-time-discovery-and-resolved-profile). |
+| Skills | Ordinary `skills` table records with the fields below and stable integer `skill_id` keys. `file` uniquely identifies a record; `name` need not be unique. Broken skills never appear here. |
+| Vectors | `sqlite-vec` binary vector records in `skill_vectors`, joined 1-to-1 with `skills` by `skill_id`. |
+| Resolved profile and storage settings | Encoding/retrieval recipe, pinned `sqlite-vec 0.1.9` extension identity, and representation settings under the [storage contract](sqlite-storage-contract.md#indexing-time-discovery-and-resolved-profile). |
 
-Required tables, metadata values, types, record relationships and supported versions must validate before use. sqlite-vec and FTS5 internal tables belong to their pinned runtime; they are not unknown extra fields in a JSON envelope. No `graph.json` is produced or consumed. The existing dense search profile retains its [cosine ranking contract](skill-finder-search.md), independent of the storage backend.
+Required tables, metadata values, types, 1-to-1 `skills`/`skill_vectors` row relationships, and supported versions must validate before use. `sqlite-vec` internal tables belong to the pinned `sqlite-vec 0.1.9` runtime; they are not unknown extra fields in a JSON envelope. No `graph.json` is produced or consumed. The existing dense search profile retains its [cosine ranking contract](skill-finder-search.md), independent of the storage backend.
 
-A change to published structure or field interpretation requires an application schema-version increment. The finder rejects unsupported versions before using any skill records and directs the caller to run `build` or update the finder. The indexer publishes only schema 5, as described in the [lifecycle module](skill-indexer-index.md).
+A change to published structure or field interpretation requires an application schema-version increment. The finder rejects any `PRAGMA user_version` other than **1** before using any skill records and directs the caller to run `skill-finder build`. The indexer publishes only schema 1, as described in the [lifecycle module](skill-indexer-index.md).
 
 The following diagnostic export illustrates logical values for one skill; it is not the database file format:
 
 ```json
 {
-  "schema_version": 5,
+  "schema_version": 1,
   "embedding_parameters": {
     "model": "example-embedding-model",
     "dimensions": 2,
@@ -47,7 +46,7 @@ The following diagnostic export illustrates logical values for one skill; it is 
 }
 ```
 
-The model and source path in this example are placeholders. The export omits storage/profile metadata and FTS5 internals; vectors are exported as arrays for inspection but stored in binary form. Database `user_version`, rather than an exported JSON field, determines the actual schema version.
+The model and source path in this example are placeholders. The export omits storage and profile metadata; vectors are exported as arrays for inspection but stored in binary form. Database `user_version`, rather than an exported JSON field, determines the actual schema version.
 
 The optional index-level `description` is distinct from every skill record's frontmatter `description`. An index may omit it. A present value must be a string, including an explicitly empty string. It is not part of embedding identity or the retrieval profile.
 
@@ -55,28 +54,28 @@ The optional index-level `description` is distinct from every skill record's fro
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `skill_id` | integer | Stable database-local identifier joining ordinary skill metadata, vector records and FTS5 records; not included in normal finder responses. |
+| `skill_id` | integer | Stable database-local identifier joining `skills` and `skill_vectors` 1-to-1; not included in normal finder responses. |
 | `name` | string | Skill name; matches the containing folder name. Need not be unique across all records. |
 | `description` | string | Short description from SKILL.md frontmatter. |
 | `file` | string | Full absolute path to SKILL.md using forward slashes; unique across all records. |
-| `embedding_text` | string | Exact document input passed to the encoder: the normalized frontmatter description under the [preprocessing contract](skill-indexer-preprocess.md). Used for diagnostic tokenization without rereading changed source files. |
-| `embedding` | binary vector | Logical semantic vector produced by the built-in encoder, stored in the associated sqlite-vec table under the [storage contract](sqlite-storage-contract.md#logical-storage). JSON array form is used only for exports. |
+| `embedding_text` | string | Exact document input passed to the encoder: the normalized frontmatter description under the [preprocessing contract](skill-indexer-preprocess.md). Retained for `build` and `rebuild` change detection. |
+| `embedding` | binary vector | Logical semantic vector produced by the built-in encoder, stored in `skill_vectors` under the [storage contract](sqlite-storage-contract.md#logical-storage). JSON array form is used only for exports. |
 | `nested` | boolean | True when the skill folder is more than one level below its scope folder (the skills root for global skills, the agent scope folder for agent skills). |
 | `duplicate` | boolean | True when another record with the same name **in the same scope** was selected as canonical by the discovery rules. |
-| `agent` | string or null | Agent name when the skill lies in an [agent scope](skill-indexer-discovery.md#agent-scopes) such as `.claude` (value `claude`); null for a global skill. Stored in the `skills` table as the last column, `agent TEXT` (nullable, no default). The table has no uniqueness rule on `(name, agent)`; `file` stays unique. Not part of embedding identity or text. |
+| `agent` | string or null | Agent name when the skill lies in an [agent scope](skill-indexer-discovery.md#agent-scopes) such as `.claude` (value `claude`); null for a global skill. Part of application schema 1; stored in the `skills` table as the last column, `agent TEXT` (nullable, no default). The table has no uniqueness rule on `(name, agent)`; `file` stays unique. Not part of embedding identity or text. |
 
 ## Finder response record
 
-The finder constructs response records from the selected index's skill and vector records at query time. Each response record has:
+The finder constructs response records from the selected index's skill and vector records at query time. The serialized JSON starts each result object with `skill_name`, including in batch and debug responses. Each response record has the following fields.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `name` | string | Skill name. |
-| `description` | string | Short description. |
-| `file` | string | Full absolute path to SKILL.md, returned unchanged from the index. |
-| `score` | float | Cosine similarity between the query and this skill's embedding, between 0 and 1. For combined batch results, the highest score among returned occurrences under the [merge rules](skill-finder-search.md#combined-batch-results). |
+| `skill_name` | string | Registered skill name, returned unchanged from the index. |
+| `skill_description_and_activation` | string | The stored `SKILL.md` frontmatter description, including any guidance it provides on when to use the skill. |
+| `skill_file_location` | string | Full absolute path to `SKILL.md`, returned unchanged from the index. Read this file for the skill's instructions. |
+| `query_skill_similarity_score` | float | Cosine similarity between the query and skill embeddings, clamped to `[0, 1]`. A combined batch result carries the highest similarity among its returned occurrences under the [merge rules](skill-finder-search.md#combined-batch-results). |
 
-A record from an agent scope additionally has `agent`, the agent name. The field is omitted for global records, so responses that contain only global skills keep their existing shape.
+A record from an agent scope additionally has `agent`, the agent name. Global records omit `agent`.
 
 The `embedding` and `embedding_text` fields are never included in normal finder responses. Debug additions are defined in the [finder protocol module](skill-finder-protocol.md).
 
@@ -90,13 +89,13 @@ The index stores no digest of source files. Change detection compares the [chang
 | --- | --- | --- |
 | `model` | string | The identifier of the encoder that produced the vectors. |
 | `dimensions` | positive integer | The number of elements in every stored vector; must agree with the stored vectors. |
-| `preprocessing_version` | integer | Version of input-selection and normalization rules; the current value is `2`. It is defined in the [preprocessing module](skill-indexer-preprocess.md). |
+| `preprocessing_version` | integer | Version of input-selection and normalization rules; the current value is `2` (separate from application schema version `1`). It is defined in the [preprocessing module](skill-indexer-preprocess.md). |
 
 The identity does not record vector normalization; the model identifier owns it. The built-in encoder has no query prefix and no document prefix, so none is recorded.
 
 The finder commands compare the recorded identity with the executable's built-in identity under the [index selection contract](index-selection-contract.md#finder-encoder-settings). `build` recomputes every discovered skill when the recorded identity differs from the built-in identity.
 
-The finder validates metadata types, supported preprocessing, `skill_count`, record structure, unique absolute source paths, and consistent nonempty finite vector dimensions before embedding or ranking. The identity dimension must match every vector. SQLite access additionally obeys the [storage validation and read-only requirements](sqlite-storage-contract.md#read-only-finder-access).
+The finder validates metadata types, supported preprocessing, `skill_count`, record structure, unique absolute source paths, 1-to-1 `skills`/`skill_vectors` row consistency by `skill_id`, and consistent nonempty finite vector dimensions before embedding or ranking. The identity dimension must match every vector. SQLite access additionally obeys the [storage validation and read-only requirements](sqlite-storage-contract.md#read-only-finder-access).
 
 ## Classification and visibility
 

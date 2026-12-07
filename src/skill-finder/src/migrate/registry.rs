@@ -119,15 +119,6 @@ pub fn has_agents_home(values: &toml::Value) -> bool {
         .is_some_and(toml::Value::is_table)
 }
 
-/// True for names matching `[a-z0-9][a-z0-9-]*`.
-pub fn valid_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    let first = chars
-        .next()
-        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
-    first && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
 fn valid_home(home: &str) -> bool {
     let relative =
         !home.is_empty() && !Path::new(home).is_absolute() && !home.starts_with(['/', '\\']);
@@ -160,7 +151,7 @@ fn home_specs(home: &toml::Value) -> Result<Vec<AgentSpec>, String> {
 fn home_spec(name: &str, value: &toml::Value) -> Result<AgentSpec, String> {
     let text = value.as_str().filter(|text| valid_home(text));
     let text = text.ok_or_else(|| t!(msg::MIGRATE_REGISTRY_HOME_FOLDER, name = name))?;
-    if !valid_name(name) {
+    if !crate::agent::is_valid_name(name) {
         return Err(t!(msg::MIGRATE_REGISTRY_HOME_NAME, name = name));
     }
     Ok(AgentSpec {
@@ -364,7 +355,7 @@ fn discovered_name(dir: &Path, configured: &[String]) -> Option<String> {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let name = folder.trim_start_matches('.').to_owned();
-    if name.is_empty() || configured.contains(&name) || !valid_name(&name) {
+    if name.is_empty() || configured.contains(&name) || !crate::agent::is_valid_name(&name) {
         return None;
     }
     Some(name)

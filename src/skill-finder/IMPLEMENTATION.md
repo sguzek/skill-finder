@@ -6,14 +6,14 @@ The [specification index](../../skill-finder-specification/skill-indexer-specifi
 | --- | --- | --- |
 | Configuration and commands | `src/settings.rs`, `src/cli.rs`, `src/help.rs` | Configuration precedence, explicit index selection, command-specific options and unique prefixes |
 | Model and preparation | `src/granite.rs`, `src/embed.rs`, `src/indexing/embed.rs` | Plain normalized queries and descriptions, read-only inference, cache acquisition and reuse |
-| Index lifecycle | `src/indexing/index.rs`, `src/indexing/database.rs`, `src/indexing/publication.rs` | Schema 5, change-key reuse, recorded-source rebuild, recovery and atomic publication |
+| Index lifecycle | `src/indexing/index.rs`, `src/indexing/database.rs`, `src/indexing/publication.rs` | Schema 1, change-key reuse, recorded-source rebuild, recovery and atomic publication |
 | Search and inspection | `src/app.rs`, `src/protocol.rs`, `src/database.rs`, `src/search.rs` | Exact protocol errors, one read-only snapshot per batch, cosine scoring, literal-name priority and result scopes |
 | Migration | `src/migrate/` | Dry-run reports, scope moves, bootstrap placement and closing build |
 | Packaging | `build.ps1`, `../../scripts/test-installers.ps1`, `../../scripts/test-installers.sh` | Standalone Windows x64 executable and placement on Windows, Linux and macOS |
 
 ## Runtime
 
-Build and rebuild publish one SQLite database with application schema 5. Build discovers skills. Rebuild re-reads the recorded source paths and removes entries for missing or invalid skills. Both reuse vectors when the prepared text has the same change key and the recorded identity matches. Both try to take the destination lock before changing index state.
+Build and rebuild publish one SQLite database with application schema 1. Build discovers skills. Rebuild re-reads the recorded source paths and removes entries for missing or invalid skills. Both reuse vectors when the prepared text has the same change key and the recorded identity matches. Both try to take the destination lock before changing index state.
 
 The application uses the reviewed full-precision Granite ONNX export with its external initializer. The Python benchmark pins FastEmbed 0.9.0. The executable uses the Rust FastEmbed crate pinned in `Cargo.lock` and stores the graph's raw 384-dimensional vectors. Cosine scoring accounts for their lengths. Build and rebuild acquire the pinned export under the shared lock in the selected index directory. Search validates identity and opens a completed cache read-only.
 

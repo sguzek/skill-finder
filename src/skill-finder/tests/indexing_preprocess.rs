@@ -1,6 +1,6 @@
 use skill_finder::indexing as skill_indexer;
 
-use skill_indexer::preprocess::{PREPROCESSING_VERSION, change_key, normalize, skill_text};
+use skill_indexer::preprocess::{PREPROCESSING_VERSION, change_key, normalize};
 
 #[test]
 fn change_keys_keep_letters_digits_and_word_order() {
@@ -137,27 +137,4 @@ fn normalization_is_idempotent_and_version_is_two() {
     let once = normalize("## Hello **WORLD** https://example.test");
     assert_eq!(normalize(&once), once);
     assert_eq!(PREPROCESSING_VERSION, 2);
-}
-
-#[test]
-fn assembles_only_the_normalized_description() {
-    // Skill names and source bodies must not alter semantic input.
-    assert_eq!(
-        skill_text("My Skill", "A **description**", "---\nmeta: value\n---"),
-        "a description"
-    );
-    assert_eq!(
-        skill_text(
-            "Changed Name",
-            "A **description**",
-            "Completely changed body"
-        ),
-        "a description"
-    );
-}
-
-#[test]
-fn empty_description_stays_empty_despite_name_and_body() {
-    // No other source content may be substituted for an empty description.
-    assert_eq!(skill_text("A useful name", "", "# Body"), "");
 }

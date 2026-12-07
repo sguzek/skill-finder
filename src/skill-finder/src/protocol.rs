@@ -363,6 +363,16 @@ mod refactor_tests {
     }
 
     #[test]
+    fn a_flag_looking_top_n_value_does_not_request_indented_errors() {
+        assert!(!command_debug_output(&words(&[
+            "alpha", "--top-n", "--debug"
+        ])));
+        assert!(command_debug_output(&words(&[
+            "alpha", "--top-n", "2", "--debug"
+        ])));
+    }
+
+    #[test]
     fn repeated_top_n_flag_is_rejected_as_unknown_argument() {
         let error =
             parse_command_batch(&words(&["code", "--top-n", "2", "--top-n", "3"]), 10).unwrap_err();

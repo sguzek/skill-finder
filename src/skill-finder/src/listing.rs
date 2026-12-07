@@ -62,7 +62,14 @@ pub fn list(
     if snapshot.embedding_parameters != crate::granite::identity() {
         return Err(crate::errors::identity_mismatch(&snapshot.index_path));
     }
-    let text = render(&snapshot.records, root_only, verbose, &filter, agent)?;
+    let known = crate::config::configured_agents(&resolved.values);
+    let text = render(
+        &snapshot.records,
+        root_only,
+        verbose,
+        &filter,
+        (agent, &known),
+    )?;
     print!("{text}");
     Ok(0)
 }
@@ -79,18 +86,21 @@ pub fn render_list(
     agent: Option<&str>,
 ) -> Result<String, String> {
     let filter = NameFilter::new(pattern, regex)?;
-    render(records, root_only, verbose, &filter, agent)
+    render(records, root_only, verbose, &filter, (agent, &[]))
 }
+
+/// The agent selection and the configured agent names it is checked against.
+type AgentSelection<'a> = (Option<&'a str>, &'a [String]);
 
 fn render(
     records: &[snapshot::SkillRecord],
     root_only: bool,
     verbose: bool,
     filter: &NameFilter,
-    agent: Option<&str>,
+    (agent, known): AgentSelection<'_>,
 ) -> Result<String, String> {
     if let Some(agent) = agent {
-        crate::search::check_agent(agent, records)?;
+        crate::search::check_agent(agent, records, known)?;
     }
     let mut selected = selected_records(records, root_only, agent, filter)?;
     selected.sort_by(|a, b| (&a.name, &a.file).cmp(&(&b.name, &b.file)));

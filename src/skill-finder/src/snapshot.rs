@@ -49,7 +49,7 @@ pub struct Snapshot {
 
 /// Load the skills-root default through the same read-only SQLite path as an explicit selection.
 pub fn load_default(skills_root: &Path) -> Result<Snapshot, String> {
-    let path = skills_root.join("skill-finder.index.sqlite");
+    let path = crate::settings::default_index_in(skills_root);
     match path.try_exists() {
         Ok(true) => load_file(&path),
         Ok(false) => Err(crate::errors::no_index(&path)),

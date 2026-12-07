@@ -11,12 +11,16 @@ use unicode_normalization::UnicodeNormalization;
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct SearchResult {
     /// Skill's display name.
+    #[serde(rename = "skill_name")]
     pub name: String,
     /// Short searchable description.
+    #[serde(rename = "skill_description_and_activation")]
     pub description: String,
     /// Published file path to the source skill file.
+    #[serde(rename = "skill_file_location")]
     pub file: String,
     /// Cosine similarity, clamped to the inclusive range from zero to one.
+    #[serde(rename = "query_skill_similarity_score")]
     pub score: f64,
     /// Agent scope of the record; omitted from JSON for global records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -164,15 +168,6 @@ pub fn select_records<'a>(
         .collect()
 }
 
-/// Returns whether `name` is a well-formed agent name (`[a-z0-9][a-z0-9-]*`).
-pub fn valid_agent_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
 /// Sorted distinct agent names that hold at least one record.
 pub fn agent_names(records: &[crate::snapshot::SkillRecord]) -> Vec<String> {
     let names = records
@@ -182,15 +177,29 @@ pub fn agent_names(records: &[crate::snapshot::SkillRecord]) -> Vec<String> {
     names.into_iter().collect()
 }
 
-/// Validate an agent selection against the name pattern; list the indexed agents on failure.
+/// Validate an agent selection; list the indexed agents on failure.
 ///
-/// The agent registry (`[agents.home]`) is not visible to the read path, so a
-/// well-formed name without records is accepted and selects the global records.
-pub fn check_agent(agent: &str, records: &[crate::snapshot::SkillRecord]) -> Result<(), String> {
-    if valid_agent_name(agent) {
+/// A name is valid when it matches the name pattern and is either a configured agent
+/// (a key of `[agents.home]`) or holds at least one record of the index.
+pub fn check_agent(
+    agent: &str,
+    records: &[crate::snapshot::SkillRecord],
+    configured: &[String],
+) -> Result<(), String> {
+    check_agent_among(agent, &agent_names(records), configured)
+}
+
+/// The same check for a caller that already holds the sorted indexed agent names.
+pub fn check_agent_among(
+    agent: &str,
+    indexed: &[String],
+    configured: &[String],
+) -> Result<(), String> {
+    let known = |names: &[String]| names.iter().any(|name| name == agent);
+    if crate::agent::is_valid_name(agent) && (known(indexed) || known(configured)) {
         return Ok(());
     }
-    Err(crate::errors::unknown_agent(agent, &agent_names(records)))
+    Err(crate::errors::unknown_agent(agent, indexed))
 }
 
 /// Returns whether `name` appears as a complete literal name in `query`.

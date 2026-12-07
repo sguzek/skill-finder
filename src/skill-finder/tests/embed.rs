@@ -59,6 +59,4 @@ fn granite_query_and_document_vectors_agree_and_remain_raw() {
     assert!(norm > 10.0, "unexpected vector norm {norm}");
     assert_eq!(vector, finder.embed(query).unwrap());
     assert_eq!(vector, indexer.embed(query).unwrap());
-    let input = "code ".repeat(9_000);
-    assert_eq!(finder.tokens(&input).unwrap().len(), 8_192);
 }

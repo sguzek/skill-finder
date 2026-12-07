@@ -18,12 +18,6 @@ master index sqlite_autoindex_skill_vectors_vector_chunks00_1 NULL
 master index sqlite_autoindex_skills_1 NULL
 master table metadata CREATE TABLE metadata(key TEXT PRIMARY KEY REFERENCES metadata_keys(key),value TEXT NOT NULL)
 master table metadata_keys CREATE TABLE metadata_keys(key TEXT PRIMARY KEY,mandatory INTEGER NOT NULL CHECK(mandatory IN (0,1)),description TEXT NOT NULL)
-master table skill_fts CREATE VIRTUAL TABLE skill_fts USING fts5(description,tokenize='unicode61')
-master table skill_fts_config CREATE TABLE 'skill_fts_config'(k PRIMARY KEY, v) WITHOUT ROWID
-master table skill_fts_content CREATE TABLE 'skill_fts_content'(id INTEGER PRIMARY KEY, c0)
-master table skill_fts_data CREATE TABLE 'skill_fts_data'(id INTEGER PRIMARY KEY, block BLOB)
-master table skill_fts_docsize CREATE TABLE 'skill_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
-master table skill_fts_idx CREATE TABLE 'skill_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
 master table skill_vectors CREATE VIRTUAL TABLE skill_vectors USING vec0(skill_id INTEGER PRIMARY KEY,embedding float[2] distance_metric=cosine)
 master table skill_vectors_chunks CREATE TABLE "skill_vectors_chunks"(chunk_id INTEGER PRIMARY KEY AUTOINCREMENT,size INTEGER NOT NULL,validity BLOB NOT NULL,rowids BLOB NOT NULL)
 master table skill_vectors_info CREATE TABLE "skill_vectors_info" (key text primary key, value any)
@@ -36,28 +30,15 @@ row metadata: built_at | "2026-11-13T12:00:00Z"
 row metadata: skill_count | 2
 row metadata: extension_name | "sqlite-vec"
 row metadata: extension_version | "0.1.9"
-row metadata: retrieval_profile | {"aggregation":"single_vector","dimensions":2,"lexical_tokenizer":"unicode61","metric":"cosine","preprocessing_version":2,"representation":"dense_f32","version":1}
+row metadata: retrieval_profile | {"aggregation":"single_vector","dimensions":2,"metric":"cosine","preprocessing_version":2,"representation":"dense_f32","version":1}
 row metadata: description | "Demo repository"
 row metadata_keys: embedding_parameters | 1 | Embedding identity used to build this snapshot
 row metadata_keys: built_at | 1 | Snapshot build time in RFC3339 UTC
 row metadata_keys: skill_count | 1 | Number of skill records
 row metadata_keys: extension_name | 1 | Required SQLite vector extension
 row metadata_keys: extension_version | 1 | Pinned SQLite vector extension version
-row metadata_keys: retrieval_profile | 1 | Resolved dense retrieval and lexical profile
+row metadata_keys: retrieval_profile | 1 | Resolved dense retrieval profile
 row metadata_keys: description | 0 | Human description of the indexed skill repository
-row skill_fts: Nested tool
-row skill_fts: A demo skill
-row skill_fts_config: version | 4
-row skill_fts_content: 9 | Nested tool
-row skill_fts_content: 10 | A demo skill
-row skill_fts_data: 1 | 0205
-row skill_fts_data: 10 | 000000000102020002010101020101
-row skill_fts_data: 137438953473 | blob(32)
-row skill_fts_data: 274877906945 | blob(26)
-row skill_fts_docsize: 9 | 02
-row skill_fts_docsize: 10 | 03
-row skill_fts_idx: 1 |  | 2
-row skill_fts_idx: 2 |  | 2
 row skill_vectors: 10 | 9a99193fcdcc4c3f
 row skill_vectors: 9 | cdcccc3dcdcc4c3e
 row skill_vectors_chunks: 1 | 1024 | blob(128) | blob(8192)
@@ -75,7 +56,7 @@ row sqlite_sequence: skill_vectors_chunks | 1"#;
 
 fn manifest() -> Manifest {
     Manifest {
-        schema_version: 5,
+        schema_version: 1,
         embedding_parameters: json!({"model":"embed-v1","dimensions":2,"preprocessing_version":2}),
         built_at: "2026-11-13T12:00:00Z".into(),
         skill_count: 1,
@@ -137,11 +118,12 @@ fn vector_message() -> &'static str {
 }
 
 #[test]
-fn write_rejects_a_manifest_whose_schema_version_is_not_five() {
+fn write_rejects_a_manifest_whose_schema_version_is_not_one() {
     // The first input check compares the schema version before anything is created.
+    assert_eq!(skill_indexer::index::SCHEMA_VERSION, 1);
     let (_dir, path) = temp_path();
     let mut manifest = manifest();
-    manifest.schema_version = 4;
+    manifest.schema_version = 5;
     assert_eq!(
         write_error(&path, &manifest, &records(), &BTreeMap::new()),
         expected(&path, "has inconsistent schema version or skill count")
@@ -435,6 +417,48 @@ fn write_stores_exactly_the_expected_schema_and_rows() {
     let (_dir, path) = temp_path();
     let (manifest, records, prior) = two_skill_snapshot();
     database::write(&path, &manifest, &records, &prior).unwrap();
-    let actual = dump(&Connection::open(&path).unwrap()).join("\n");
+    let connection = Connection::open(&path).unwrap();
+    let user_version: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(user_version, 1);
+    let fts_count: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE lower(name) LIKE '%fts%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(fts_count, 0);
+    let actual = dump(&connection).join("\n");
     assert_eq!(actual, EXPECTED);
+}
+
+#[test]
+fn failed_staged_write_preserves_existing_version_one_index() {
+    // Writing to a temporary working path that fails must leave an existing version-1 index untouched.
+    let dir = tempfile::tempdir().unwrap();
+    let live_path = dir.path().join("index.db");
+    let staged_path = dir.path().join("staged.db");
+    let (manifest, records) = (manifest(), records());
+    database::write(&live_path, &manifest, &records, &BTreeMap::new()).unwrap();
+    let before_bytes = std::fs::read(&live_path).unwrap();
+
+    let mut bad_manifest = manifest.clone();
+    bad_manifest.skill_count = 2;
+    let duplicate_records = vec![record(FILE, vec![0.6, 0.8]), record(FILE, vec![0.1, 0.2])];
+    assert!(
+        database::write(
+            &staged_path,
+            &bad_manifest,
+            &duplicate_records,
+            &BTreeMap::new()
+        )
+        .is_err()
+    );
+
+    assert_eq!(std::fs::read(&live_path).unwrap(), before_bytes);
+    let (read_manifest, read_records) = database::read(&live_path).unwrap();
+    assert_eq!(read_manifest, manifest);
+    assert_eq!(read_records, records);
 }

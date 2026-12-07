@@ -20,20 +20,13 @@ const INDEXING: &[&str] = &["build", "rebuild"];
 const BUILD: &[&str] = &["build"];
 const AGENT_COMMANDS: &[&str] = &["search", "list", "stats", "migrate"];
 
-const OPTIONS: [OptionSpec; 23] = [
+const OPTIONS: [OptionSpec; 22] = [
     OptionSpec {
         name: "--config",
         usage: "--config PATH",
         value: true,
         commands: ALL,
         text_id: msg::HELP_OPT_CONFIG,
-    },
-    OptionSpec {
-        name: "--lang",
-        usage: "--lang CODE",
-        value: true,
-        commands: ALL,
-        text_id: msg::HELP_OPT_LANG,
     },
     OptionSpec {
         name: "--index-path",
@@ -340,7 +333,7 @@ fn format_line(line: &str) -> Vec<String> {
             lines.push(String::new());
             return lines;
         }
-        return wrap_words(body, prefix, &" ".repeat(prefix.len()));
+        return wrap_words(body, prefix, &" ".repeat(prefix.chars().count()));
     }
     let indent = &line[..line.len() - line.trim_start().len()];
     wrap_words(line.trim_start(), indent, indent)
@@ -363,7 +356,7 @@ fn wrap_words(text: &str, first: &str, continuation: &str) -> Vec<String> {
 }
 
 fn append_word(lines: &mut Vec<String>, current: &mut String, word: &str, indent: &str) {
-    let length = current.len() + usize::from(needs_space(current)) + word.len();
+    let length = current.chars().count() + usize::from(needs_space(current)) + word.chars().count();
     if length > HELP_WIDTH && !current.trim().is_empty() {
         lines.push(std::mem::replace(current, indent.to_owned()));
     }
@@ -412,5 +405,24 @@ mod refactor_tests {
     fn shortcut_command_returns_none_for_a_word_that_matches_no_command() {
         assert_eq!(shortcut_command("zz"), Ok(None));
         assert_eq!(shortcut_command("re"), Ok(Some("rebuild")));
+    }
+
+    #[test]
+    fn wrapping_counts_characters_not_bytes() {
+        // 34 two-byte letters per word: two words fit in 70 columns, three do not.
+        let word = "ę".repeat(34);
+        let text = format!("{word} {word} {word}");
+        let lines = wrap_words(&text, "", "");
+        assert_eq!(lines, vec![format!("{word} {word}"), word.clone()]);
+    }
+
+    #[test]
+    fn a_hanging_indent_is_as_wide_as_its_label_in_characters() {
+        let label = "Źródła:  ";
+        let long = format!("{label}{}", vec!["słowo"; 20].join(" "));
+        let wrapped = format_line(&long);
+        let width = label.chars().count();
+        assert!(wrapped[1].starts_with(&" ".repeat(width)));
+        assert!(!wrapped[1].starts_with(&" ".repeat(width + 1)));
     }
 }

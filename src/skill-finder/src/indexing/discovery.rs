@@ -18,8 +18,6 @@ pub struct DiscoveredSkill {
     pub description: String,
     /// Root-relative path to `SKILL.md`, with forward slashes.
     pub file: String,
-    /// Complete UTF-8 file contents.
-    pub raw: String,
     /// Whether the skill directory is deeper than a direct child of root.
     pub nested: bool,
     /// Whether another record with this name is the canonical winner.
@@ -250,16 +248,7 @@ fn scope_name(ctx: &Ctx, dir_depth: usize, path: &Path) -> Option<String> {
         return None;
     }
     let name = path.file_name()?.to_str()?.strip_prefix('.')?;
-    valid_agent_name(name).then(|| name.to_string())
-}
-
-/// Agent names are lowercase and match `[a-z0-9][a-z0-9-]*`.
-fn valid_agent_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    crate::agent::is_valid_name(name).then(|| name.to_string())
 }
 
 /// Whether a candidate scope folder holds a direct child folder with a valid `SKILL.md`.
@@ -294,12 +283,8 @@ fn folder_name(dir: &Path) -> &str {
 
 /// The result of reading and validating one `SKILL.md` file.
 pub(crate) enum SkillCheck {
-    /// The file is a valid skill with these frontmatter values and contents.
-    Valid {
-        name: String,
-        description: String,
-        raw: String,
-    },
+    /// The file is a valid skill with these frontmatter values.
+    Valid { name: String, description: String },
     /// The file fails validation with these codes.
     Broken(Vec<ValidationCode>),
 }
@@ -322,11 +307,9 @@ fn consider_skill(
         SkillCheck::Broken(vec![ValidationCode::NotAFile])
     };
     match check {
-        SkillCheck::Valid {
-            name,
-            description,
-            raw,
-        } => record_valid(out, ctx, dir_depth, file, name, description, raw),
+        SkillCheck::Valid { name, description } => {
+            record_valid(out, ctx, dir_depth, file, name, description);
+        }
         SkillCheck::Broken(codes) => record_broken(out, file, codes),
     }
     Ok(())
@@ -397,11 +380,7 @@ fn check_skill_file(path: &Path, folder: &str) -> Result<SkillCheck, String> {
         return Ok(SkillCheck::Broken(vec![ValidationCode::NotUtf8]));
     };
     match validate(&raw, folder) {
-        Ok((name, description)) => Ok(SkillCheck::Valid {
-            name,
-            description,
-            raw,
-        }),
+        Ok((name, description)) => Ok(SkillCheck::Valid { name, description }),
         Err(codes) => Ok(SkillCheck::Broken(codes)),
     }
 }
@@ -414,7 +393,6 @@ fn record_valid(
     file: String,
     name: String,
     description: String,
-    raw: String,
 ) {
     let nested = dir_depth > 1;
     if nested {
@@ -427,7 +405,6 @@ fn record_valid(
         name,
         description,
         file,
-        raw,
         nested,
         duplicate: false,
         canonical: None,

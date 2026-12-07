@@ -19,7 +19,6 @@ pub(crate) const MODEL: &str = "ibm-granite/granite-embedding-small-english-r2";
 pub(crate) const REPOSITORY: &str = "onnx-community/granite-embedding-small-english-r2-ONNX";
 /// Number of elements in each sentence vector.
 pub(crate) const DIMENSIONS: usize = 384;
-pub(crate) const PREPROCESSING_VERSION: u64 = 2;
 pub(crate) const BATCH_SIZE: usize = 32;
 
 // Pin the benchmarked export so rebuilding with the same identity cannot change embedding spaces.
@@ -37,7 +36,7 @@ pub(crate) fn identity() -> Value {
     json!({
         "model": MODEL,
         "dimensions": DIMENSIONS,
-        "preprocessing_version": PREPROCESSING_VERSION,
+        "preprocessing_version": crate::preprocess::PREPROCESSING_VERSION,
     })
 }
 

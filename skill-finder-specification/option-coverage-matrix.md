@@ -21,7 +21,6 @@ For every cell marked `no`, a **rejection** test shows exit code 2, an actionabl
 | Option | build | rebuild | search | list | stats | migrate | Value |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `--config PATH` | yes | yes | yes | yes | yes | yes | path |
-| `--lang CODE` | yes | yes | yes | yes | yes | yes | language code |
 | `--index-path PATH` | yes | yes | yes | yes | yes | yes | path |
 | `--skills-root PATH` | yes | no | no | no | no | yes | path |
 | `--help`, `-h` | yes | yes | yes | yes | yes | yes | none |
@@ -74,7 +73,7 @@ Each scenario runs once with `--dry-run` (text and JSON) and once for real. The 
 8. No established root (exit 2), `--skills-root` as the only source of the root, `SKILL_ROOT`.
 9. Bootstrap absent, identical, different (backup), and source missing.
 10. Interrupted or failed copy and a safe retry; failed closing build keeps the earlier index usable.
-11. A missing index (the closing build creates it) and an existing schema 5 index (the closing build updates it).
+11. A missing index (the closing build creates it) and an existing schema 1 index (the closing build updates it).
 12. Search after migration: a global skill, `--agent` scoped skill, and a skill that an agent copy hides.
 13. Repeated explicit sources using `--skill-source PATH` and `--skill-source=PATH`, including literal `~/` and `$HOME/` prefixes, Windows separator variants, and paths relative to the invocation directory.
 14. Missing or mixed source selectors, duplicate and nested physical source paths, explicit sources overlapping the destination, and an explicit path directly to the bootstrap all fail before any change.

@@ -56,7 +56,6 @@ pub fn open(
     let dims = profile_dimensions(&profile, path)?;
     check_profile(&profile, &parameters, dims, path)?;
     check_vector_table(&connection, path, dims)?;
-    check_fts_table(&connection, path)?;
     let expected = count
         .as_u64()
         .ok_or_else(|| crate::errors::index_file(path))?;
@@ -105,9 +104,9 @@ fn read_schema_version(connection: &Connection, path: &Path) -> Result<i64, Stri
     Ok(version)
 }
 
-/// Accepts only application schema version 5.
+/// Accepts only the current application schema version.
 fn check_schema_version(version: i64, path: &Path) -> Result<(), String> {
-    if version != 5 {
+    if version != i64::from(crate::indexing::index::SCHEMA_VERSION) {
         return Err(crate::errors::selected_database_schema(path, version));
     }
     Ok(())
@@ -190,7 +189,7 @@ fn check_profile(
     dims: u64,
     path: &Path,
 ) -> Result<(), String> {
-    if !profile_has_seven_fields(profile)
+    if !profile_has_six_fields(profile)
         || !profile_identity_matches(profile)
         || !profile_search_matches(profile)
         || !parameters_match_profile(parameters, profile, dims)
@@ -200,9 +199,9 @@ fn check_profile(
     Ok(())
 }
 
-/// Checks that the retrieval profile has exactly seven fields.
-fn profile_has_seven_fields(profile: &Value) -> bool {
-    profile.as_object().is_some_and(|m| m.len() == 7)
+/// Checks that the retrieval profile has exactly six fields.
+fn profile_has_six_fields(profile: &Value) -> bool {
+    profile.as_object().is_some_and(|m| m.len() == 6)
 }
 
 /// Checks the version, representation and metric of the retrieval profile.
@@ -212,9 +211,9 @@ fn profile_identity_matches(profile: &Value) -> bool {
         && profile["metric"] == "cosine"
 }
 
-/// Checks the aggregation and tokenizer of the profile.
+/// Checks the aggregation of the profile.
 fn profile_search_matches(profile: &Value) -> bool {
-    profile["aggregation"] == "single_vector" && profile["lexical_tokenizer"] == "unicode61"
+    profile["aggregation"] == "single_vector"
 }
 
 /// Checks that the stored parameters agree with the profile dimensions and preprocessing.
@@ -233,22 +232,6 @@ fn check_vector_table(connection: &Connection, path: &Path, dims: u64) -> Result
         )
         .map_err(|_| crate::errors::index_file(path))?;
     if !sql.to_ascii_lowercase().contains(&format!("float[{dims}]")) {
-        return Err(crate::errors::index_file(path));
-    }
-    Ok(())
-}
-
-/// Checks that the lexical table uses the unicode61 tokenizer and no other option.
-fn check_fts_table(connection: &Connection, path: &Path) -> Result<(), String> {
-    let fts_sql: String = connection
-        .query_row(
-            "SELECT sql FROM sqlite_master WHERE name='skill_fts'",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| crate::errors::index_file(path))?;
-    let normalized = fts_sql.to_ascii_lowercase().replace(' ', "");
-    if !normalized.contains("usingfts5(description,tokenize='unicode61')") {
         return Err(crate::errors::index_file(path));
     }
     Ok(())
@@ -293,7 +276,8 @@ fn check_no_sidecars(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn register_vec(path: &Path) -> Result<(), String> {
+/// Registers the bundled sqlite-vec extension once per process; shared by the reader and the indexer.
+pub(crate) fn register_vec(path: &Path) -> Result<(), String> {
     // Register the bundled trusted implementation before opening this connection.
     static REGISTERED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let ok = *REGISTERED.get_or_init(|| unsafe {
@@ -327,10 +311,6 @@ fn validate_structure(c: &Connection, p: &Path) -> Result<(), String> {
         (
             "skill_vectors",
             "SELECT skill_id,embedding FROM skill_vectors LIMIT 0",
-        ),
-        (
-            "skill_fts",
-            "SELECT rowid,description FROM skill_fts LIMIT 0",
         ),
     ] {
         check_table(c, p, name, sql)?;
@@ -369,18 +349,16 @@ fn read_declaration(c: &Connection, p: &Path, name: &str) -> Result<String, Stri
 fn required_keyword(name: &str) -> &'static str {
     match name {
         "skill_vectors" => "using vec0",
-        "skill_fts" => "using fts5",
         _ => "create table",
     }
 }
 
-/// Checks the options that a vector or lexical table declaration must contain.
+/// Checks the options that a vector table declaration must contain.
 fn has_required_options(name: &str, declaration: &str) -> bool {
     match name {
         "skill_vectors" => {
             declaration.contains("float[") && declaration.contains("distance_metric=cosine")
         }
-        "skill_fts" => declaration.contains("unicode61"),
         _ => true,
     }
 }
@@ -479,8 +457,6 @@ fn validate_integrity(c: &Connection, p: &Path) -> Result<(), String> {
     for sql in [
         "SELECT count(*) FROM skills s LEFT JOIN skill_vectors v USING(skill_id) WHERE v.skill_id IS NULL",
         "SELECT count(*) FROM skill_vectors v LEFT JOIN skills s USING(skill_id) WHERE s.skill_id IS NULL",
-        "SELECT count(*) FROM skills s LEFT JOIN skill_fts f ON f.rowid=s.skill_id WHERE f.rowid IS NULL",
-        "SELECT count(*) FROM skill_fts f LEFT JOIN skills s ON s.skill_id=f.rowid WHERE s.skill_id IS NULL",
     ] {
         let n: i64 = c
             .query_row(sql, [], |r| r.get(0))
@@ -525,7 +501,7 @@ fn read_records(
     Ok(out)
 }
 
-/// Checks one skill row, then reads its vector and lexical row into a record.
+/// Checks one skill row, then reads its vector into a record.
 fn build_record(
     c: &Connection,
     p: &Path,
@@ -547,7 +523,6 @@ fn build_record(
         return Err(crate::errors::selected_records(p));
     }
     let embedding = read_embedding(c, p, id, dims)?;
-    check_lexical_row(c, p, id, &description)?;
     Ok(super::snapshot::SkillRecord {
         name,
         description,
@@ -583,21 +558,6 @@ fn read_embedding(c: &Connection, p: &Path, id: i64, dims: usize) -> Result<Vec<
     Ok(embedding)
 }
 
-/// Checks that the lexical row of a skill has the same text as its description.
-fn check_lexical_row(c: &Connection, p: &Path, id: i64, description: &str) -> Result<(), String> {
-    let lexical: String = c
-        .query_row(
-            "SELECT description FROM skill_fts WHERE rowid=?1",
-            [id],
-            |r| r.get(0),
-        )
-        .map_err(|_| crate::errors::selected_records(p))?;
-    if lexical != description {
-        return Err(crate::errors::selected_records(p));
-    }
-    Ok(())
-}
-
 fn valid_path(s: &str) -> bool {
     super::snapshot::valid_absolute_path(s)
 }
@@ -620,5 +580,5 @@ fn valid_row(
         && valid_texts(name, description, file)
         && matches!(nested, 0 | 1)
         && matches!(duplicate, 0 | 1)
-        && agent.is_none_or(crate::search::valid_agent_name)
+        && agent.is_none_or(crate::agent::is_valid_name)
 }

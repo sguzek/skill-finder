@@ -2,7 +2,7 @@
 
 use crate::i18n::{msg, t};
 use crate::{config::Config, embed, errors, preprocess, protocol, search, settings, snapshot};
-use serde_json::{Value, json};
+use serde::Serialize;
 use std::path::Path;
 
 /// The single request selected according to the stdin terminal state.
@@ -19,6 +19,35 @@ pub struct Outcome {
     pub line: String,
     /// Zero for handled requests and help, one for unrecoverable startup failure.
     pub exit_code: i32,
+}
+
+#[derive(Default, Serialize)]
+struct SearchResponse {
+    #[serde(rename = "index-description", skip_serializing_if = "Option::is_none")]
+    index_description: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    queries: Vec<QueryDiagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    query: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    query_embedding_vector: Option<Vec<f32>>,
+    results: Vec<ResultRecord>,
+}
+
+#[derive(Serialize)]
+struct QueryDiagnostic {
+    request_index: usize,
+    query: String,
+    query_embedding_vector: Vec<f32>,
+}
+
+#[derive(Serialize)]
+struct ResultRecord {
+    // Direct serialization preserves the field order of SearchResult.
+    #[serde(flatten)]
+    skill: search::SearchResult,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skill_embedding_vector: Option<Vec<f32>>,
 }
 
 /// Startup paths separated from positional query arguments.
@@ -148,11 +177,12 @@ fn search_request(
     }
     validate_agents(config, &batch, &snapshot)?;
     let response = search_response(config, batch, &snapshot)?;
-    Ok(if pretty {
-        format!("{response:#}")
+    let json = if pretty {
+        serde_json::to_string_pretty(&response)
     } else {
-        response.to_string()
-    })
+        serde_json::to_string(&response)
+    };
+    json.map_err(|_| t!(msg::APP_RESULTS_NOT_SERIALIZABLE))
 }
 
 fn parse_input(config: &Config, input: Input<'_>) -> Result<protocol::RequestBatch, String> {
@@ -186,7 +216,7 @@ fn validate_agents(
 ) -> Result<(), String> {
     for (index, request) in batch.requests.iter().enumerate() {
         if let Some(agent) = effective_agent(config, request) {
-            search::check_agent(agent, &snapshot.records)
+            search::check_agent(agent, &snapshot.records, &config.known_agents)
                 .map_err(|error| request_error(batch.batch, index + 1, error))?;
         }
     }
@@ -197,10 +227,10 @@ fn search_response(
     config: &Config,
     batch: protocol::RequestBatch,
     snapshot: &snapshot::Snapshot,
-) -> Result<Value, String> {
+) -> Result<SearchResponse, String> {
     let debug = debug_requested(&batch);
     if snapshot.records.is_empty() && !debug {
-        return Ok(json!({"results": []}));
+        return Ok(SearchResponse::default());
     }
     let directory = snapshot
         .index_path
@@ -219,7 +249,7 @@ fn search_response(
         execute_search(config, request, snapshot, &mut encoder)?
     };
     if debug {
-        response["index-description"] = json!(snapshot.description);
+        response.index_description = Some(snapshot.description.clone());
     }
     Ok(response)
 }
@@ -229,33 +259,46 @@ fn execute_search(
     request: protocol::Request,
     snapshot: &snapshot::Snapshot,
     encoder: &mut embed::LocalEmbedder,
-) -> Result<Value, String> {
-    let input = preprocess::normalize(&request.query);
-    let results = rank_request(config, &request, snapshot, &input, encoder)?;
-    let mut response =
-        json!({"results": render_results(results, request.debug, snapshot, encoder)?});
+) -> Result<SearchResponse, String> {
+    let vector = embed_request(&request, snapshot, encoder)?;
+    let results = rank_vector(config, &request, snapshot, vector.as_deref())?;
+    let mut response = SearchResponse {
+        results: render_results(results, request.debug, snapshot)?,
+        ..SearchResponse::default()
+    };
     if request.debug {
-        response["query"] = json!(request.query);
-        response["query-tokens"] = json!(encoder.tokens(&input)?);
-        response["tokenization"] = json!("local-model");
+        response.query = Some(request.query);
+        response.query_embedding_vector = vector;
     }
     Ok(response)
 }
 
-/// Embed an individual query and apply its own scope and result limit.
-fn rank_request(
+/// Embed a query once when ranking records or emitting debug diagnostics.
+fn embed_request(
+    request: &protocol::Request,
+    snapshot: &snapshot::Snapshot,
+    encoder: &mut embed::LocalEmbedder,
+) -> Result<Option<Vec<f32>>, String> {
+    if snapshot.records.is_empty() && !request.debug {
+        return Ok(None);
+    }
+    let input = preprocess::normalize(&request.query);
+    encoder.embed(&input).map(Some)
+}
+
+/// Rank visible records using an already-computed query embedding.
+fn rank_vector(
     config: &Config,
     request: &protocol::Request,
     snapshot: &snapshot::Snapshot,
-    input: &str,
-    encoder: &mut embed::LocalEmbedder,
+    vector: Option<&[f32]>,
 ) -> Result<Vec<search::SearchResult>, String> {
-    if snapshot.records.is_empty() {
+    let Some(vector) = vector.filter(|_| !snapshot.records.is_empty()) else {
         return Ok(Vec::new());
-    }
+    };
     search::rank_query_selected(
         &request.query,
-        &encoder.embed(input)?,
+        vector,
         &snapshot.records,
         request.top_n,
         config.root_only,
@@ -268,34 +311,50 @@ fn execute_batch(
     requests: Vec<protocol::Request>,
     snapshot: &snapshot::Snapshot,
     encoder: &mut embed::LocalEmbedder,
-) -> Result<Value, String> {
+) -> Result<SearchResponse, String> {
     let mut groups = Vec::with_capacity(requests.len());
     let mut diagnostics = Vec::new();
     for (index, request) in requests.into_iter().enumerate() {
-        let position = index + 1;
-        let input = preprocess::normalize(&request.query);
-        let results = rank_request(config, &request, snapshot, &input, encoder)
-            .map_err(|error| request_error(true, position, error))?;
-        if request.debug {
-            let tokens = encoder
-                .tokens(&input)
-                .map_err(|error| request_error(true, position, error))?;
-            diagnostics.push(json!({
-                "request_index": position,
-                "query": request.query,
-                "query-tokens": tokens,
-                "tokenization": "local-model",
-            }));
-        }
-        groups.push((request.query, results));
+        let (query, results) = run_batch_entry(
+            config,
+            index + 1,
+            request,
+            snapshot,
+            encoder,
+            &mut diagnostics,
+        )?;
+        groups.push((query, results));
     }
     let debug = !diagnostics.is_empty();
-    let results = render_results(search::merge_results(groups), debug, snapshot, encoder)?;
-    let mut response = json!({"results": results});
-    if debug {
-        response["queries"] = json!(diagnostics);
+    let results = render_results(search::merge_results(groups), debug, snapshot)?;
+    Ok(SearchResponse {
+        queries: diagnostics,
+        results,
+        ..SearchResponse::default()
+    })
+}
+
+/// Execute one batch entry, recording vector diagnostics when debug is enabled.
+fn run_batch_entry(
+    config: &Config,
+    position: usize,
+    request: protocol::Request,
+    snapshot: &snapshot::Snapshot,
+    encoder: &mut embed::LocalEmbedder,
+    diagnostics: &mut Vec<QueryDiagnostic>,
+) -> Result<(String, Vec<search::SearchResult>), String> {
+    let vector = embed_request(&request, snapshot, encoder)
+        .map_err(|error| request_error(true, position, error))?;
+    let results = rank_vector(config, &request, snapshot, vector.as_deref())
+        .map_err(|error| request_error(true, position, error))?;
+    if let Some(query_embedding_vector) = vector.filter(|_| request.debug) {
+        diagnostics.push(QueryDiagnostic {
+            request_index: position,
+            query: request.query.clone(),
+            query_embedding_vector,
+        });
     }
-    Ok(response)
+    Ok((request.query, results))
 }
 
 fn request_error(batch: bool, position: usize, error: String) -> String {
@@ -314,26 +373,31 @@ fn render_results(
     results: Vec<search::SearchResult>,
     debug: bool,
     snapshot: &snapshot::Snapshot,
-    encoder: &embed::LocalEmbedder,
-) -> Result<Value, String> {
-    if !debug {
-        return serde_json::to_value(results).map_err(|_| t!(msg::APP_RESULTS_NOT_SERIALIZABLE));
-    }
+) -> Result<Vec<ResultRecord>, String> {
     results
         .into_iter()
-        .map(|result| {
-            let record = snapshot
-                .records
-                .iter()
-                .find(|record| record.file == result.file)
-                .ok_or_else(|| t!(msg::APP_RANKED_SKILL_UNMATCHED))?;
-            Ok(debug_result(
-                &result,
-                encoder.tokens(&record.embedding_text)?,
-            ))
+        .map(|skill| {
+            let skill_embedding_vector = debug
+                .then(|| result_embedding(&skill, snapshot))
+                .transpose()?;
+            Ok(ResultRecord {
+                skill,
+                skill_embedding_vector,
+            })
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Value::Array)
+        .collect()
+}
+
+fn result_embedding(
+    result: &search::SearchResult,
+    snapshot: &snapshot::Snapshot,
+) -> Result<Vec<f32>, String> {
+    snapshot
+        .records
+        .iter()
+        .find(|record| record.file == result.file)
+        .map(|record| record.embedding.clone())
+        .ok_or_else(|| t!(msg::APP_RANKED_SKILL_UNMATCHED))
 }
 
 /// Extract startup selectors wherever they appear in the argument list.
@@ -431,18 +495,4 @@ fn set_selection(
     }
     *slot = Some(path);
     Ok(())
-}
-
-fn debug_result(result: &search::SearchResult, tokens: Vec<String>) -> serde_json::Value {
-    let mut value = serde_json::json!({
-        "name": result.name,
-        "description": result.description,
-        "file": result.file,
-        "score": result.score,
-        "tokens": tokens,
-    });
-    if let Some(agent) = &result.agent {
-        value["agent"] = serde_json::json!(agent);
-    }
-    value
 }

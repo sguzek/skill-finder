@@ -1,6 +1,6 @@
 use rusqlite::Connection;
 use serde_json::json;
-use skill_finder::database;
+use skill_finder::{database, errors};
 use std::fs;
 use tempfile::tempdir;
 
@@ -16,7 +16,7 @@ fn fixture(path: &std::path::Path) {
         rusqlite::ffi::sqlite3_auto_extension(Some(init));
     }
     let c = Connection::open(path).unwrap();
-    c.execute_batch("PRAGMA user_version=5; CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE metadata_keys(key TEXT PRIMARY KEY,mandatory INTEGER NOT NULL,description TEXT NOT NULL); CREATE TABLE skills(skill_id INTEGER PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,file TEXT UNIQUE NOT NULL,embedding_text TEXT NOT NULL,nested INTEGER NOT NULL,duplicate INTEGER NOT NULL,agent TEXT); CREATE VIRTUAL TABLE skill_vectors USING vec0(skill_id INTEGER PRIMARY KEY,embedding float[2] distance_metric=cosine); CREATE VIRTUAL TABLE skill_fts USING fts5(description,tokenize='unicode61');") .unwrap();
+    c.execute_batch("PRAGMA user_version=1; CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE metadata_keys(key TEXT PRIMARY KEY,mandatory INTEGER NOT NULL,description TEXT NOT NULL); CREATE TABLE skills(skill_id INTEGER PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,file TEXT UNIQUE NOT NULL,embedding_text TEXT NOT NULL,nested INTEGER NOT NULL,duplicate INTEGER NOT NULL,agent TEXT); CREATE VIRTUAL TABLE skill_vectors USING vec0(skill_id INTEGER PRIMARY KEY,embedding float[2] distance_metric=cosine);").unwrap();
     let values = [
         (
             "embedding_parameters",
@@ -28,7 +28,7 @@ fn fixture(path: &std::path::Path) {
         ("extension_version", json!("0.1.9")),
         (
             "retrieval_profile",
-            json!({"version":1,"representation":"dense_f32","dimensions":2,"metric":"cosine","aggregation":"single_vector","lexical_tokenizer":"unicode61","preprocessing_version":2}),
+            json!({"version":1,"representation":"dense_f32","dimensions":2,"metric":"cosine","aggregation":"single_vector","preprocessing_version":2}),
         ),
     ];
     for (k, v) in values {
@@ -42,11 +42,6 @@ fn fixture(path: &std::path::Path) {
     c.execute(
         "INSERT INTO skill_vectors(skill_id,embedding) VALUES(1,?1)",
         [[0.0f32.to_le_bytes(), 1.0f32.to_le_bytes()].concat()],
-    )
-    .unwrap();
-    c.execute(
-        "INSERT INTO skill_fts(rowid,description) VALUES(1,'Code review')",
-        [],
     )
     .unwrap();
 }
@@ -147,25 +142,50 @@ fn unsupported_profile_is_rejected_before_records_are_read() {
     let path = dir.path().join("profile.sqlite");
     fixture(&path);
     let c = Connection::open(&path).unwrap();
-    c.execute("UPDATE metadata SET value=?1 WHERE key='retrieval_profile'",[json!({"version":1,"representation":"dense_f32","dimensions":2,"metric":"cosine","aggregation":"windows","lexical_tokenizer":"unicode61","preprocessing_version":2}).to_string()]).unwrap();
+    c.execute("UPDATE metadata SET value=?1 WHERE key='retrieval_profile'",[json!({"version":1,"representation":"dense_f32","dimensions":2,"metric":"cosine","aggregation":"windows","preprocessing_version":2}).to_string()]).unwrap();
     drop(c);
-    assert!(database::open(&path).is_err());
+    assert_eq!(
+        database::open(&path).unwrap_err(),
+        errors::index_file(&path)
+    );
 }
 
 #[test]
-fn orphan_fts_record_is_rejected() {
-    // Every lexical row must map to exactly one skill row.
+fn orphan_vector_record_is_rejected() {
+    // Every vector row must map to exactly one skill row.
     let dir = tempdir().unwrap();
     let path = dir.path().join("orphan.sqlite");
     fixture(&path);
     let c = Connection::open(&path).unwrap();
     c.execute(
-        "INSERT INTO skill_fts(rowid,description) VALUES(2,'orphan')",
-        [],
+        "INSERT INTO skill_vectors(skill_id,embedding) VALUES(2,?1)",
+        [[0.0f32.to_le_bytes(), 1.0f32.to_le_bytes()].concat()],
     )
     .unwrap();
     drop(c);
-    assert!(database::open(&path).is_err());
+    assert_eq!(
+        database::open(&path).unwrap_err(),
+        errors::selected_records(&path)
+    );
+}
+
+#[test]
+fn missing_vector_record_is_rejected() {
+    // Every skill row must have a matching vector row.
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("missing-vec.sqlite");
+    fixture(&path);
+    let c = Connection::open(&path).unwrap();
+    c.execute_batch(
+        "INSERT INTO skills VALUES(2,'other','Other skill','D:/skills/other/SKILL.md','Other skill',0,0,NULL);
+         UPDATE metadata SET value='2' WHERE key='skill_count';",
+    )
+    .unwrap();
+    drop(c);
+    assert_eq!(
+        database::open(&path).unwrap_err(),
+        errors::selected_records(&path)
+    );
 }
 
 #[test]
@@ -215,7 +235,6 @@ fn duplicate_source_paths_are_rejected() {
         ALTER TABLE replacement RENAME TO skills;
         INSERT INTO skills SELECT 2,name,description,file,embedding_text,nested,duplicate,agent FROM skills WHERE skill_id=1;
         INSERT INTO skill_vectors(skill_id,embedding) SELECT 2,embedding FROM skill_vectors WHERE skill_id=1;
-        INSERT INTO skill_fts(rowid,description) SELECT 2,description FROM skill_fts WHERE rowid=1;
         UPDATE metadata SET value='2' WHERE key='skill_count';").unwrap();
     drop(c);
     assert!(database::open(&path).is_err());
@@ -228,8 +247,136 @@ fn empty_description_is_rejected() {
     let path = dir.path().join("description.sqlite");
     fixture(&path);
     let c = Connection::open(&path).unwrap();
-    c.execute_batch("UPDATE skills SET description=''; UPDATE skill_fts SET description='';")
+    c.execute_batch("UPDATE skills SET description='';")
         .unwrap();
     drop(c);
     assert!(database::open(&path).is_err());
+}
+
+#[test]
+fn unsupported_schema_version_five_is_rejected_before_table_checks() {
+    // Discarded version 5 databases are rejected before any tables or records are inspected.
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("v5.sqlite");
+    let c = Connection::open(&path).unwrap();
+    c.execute_batch("PRAGMA user_version=5; CREATE TABLE dummy(id INTEGER PRIMARY KEY);")
+        .unwrap();
+    drop(c);
+    let error = database::open(&path).unwrap_err();
+    let expected = errors::selected_database_schema(&path, 5);
+    assert_eq!(error, expected);
+    assert!(error.contains("uses application schema version 5, but this finder requires version 1. Rebuild it by running: skill-finder build --index-path"));
+    assert!(!error.contains("If the database schema is newer"));
+}
+
+#[test]
+fn seven_field_retrieval_profile_is_rejected() {
+    // Legacy seven-field retrieval_profile containing lexical_tokenizer fails metadata validation.
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("old-profile.sqlite");
+    fixture(&path);
+    let c = Connection::open(&path).unwrap();
+    c.execute(
+        "UPDATE metadata SET value=?1 WHERE key='retrieval_profile'",
+        [json!({"version":1,"representation":"dense_f32","dimensions":2,"metric":"cosine","aggregation":"single_vector","lexical_tokenizer":"unicode61","preprocessing_version":2}).to_string()],
+    )
+    .unwrap();
+    drop(c);
+    assert_eq!(
+        database::open(&path).unwrap_err(),
+        errors::index_file(&path)
+    );
+}
+
+#[test]
+fn missing_required_metadata_is_rejected() {
+    // Missing a required metadata row fails with the index_file error.
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("missing-meta.sqlite");
+    fixture(&path);
+    let c = Connection::open(&path).unwrap();
+    c.execute("DELETE FROM metadata WHERE key='built_at'", [])
+        .unwrap();
+    drop(c);
+    assert_eq!(
+        database::open(&path).unwrap_err(),
+        errors::index_file(&path)
+    );
+}
+
+#[test]
+fn malformed_metadata_json_is_rejected() {
+    // Non-JSON metadata values fail with the index_file error.
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("bad-meta.sqlite");
+    fixture(&path);
+    let c = Connection::open(&path).unwrap();
+    c.execute(
+        "UPDATE metadata SET value='{not json' WHERE key='built_at'",
+        [],
+    )
+    .unwrap();
+    drop(c);
+    assert_eq!(
+        database::open(&path).unwrap_err(),
+        errors::index_file(&path)
+    );
+}
+
+#[test]
+fn non_finite_vector_bytes_are_rejected() {
+    // Stored NaN/Inf embeddings fail with the selected_records error.
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("nan-vec.sqlite");
+    fixture(&path);
+    let c = Connection::open(&path).unwrap();
+    c.execute(
+        "UPDATE skill_vectors SET embedding=?1 WHERE skill_id=1",
+        [[f32::NAN.to_le_bytes(), f32::INFINITY.to_le_bytes()].concat()],
+    )
+    .unwrap();
+    drop(c);
+    assert_eq!(
+        database::open(&path).unwrap_err(),
+        errors::selected_records(&path)
+    );
+}
+
+#[test]
+fn vector_table_dimension_mismatch_is_rejected() {
+    // A vec0 table whose declared dimensions disagree with retrieval_profile fails metadata validation.
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("bad-vec.sqlite");
+    fixture(&path);
+    let c = Connection::open(&path).unwrap();
+    c.execute_batch(
+        "DROP TABLE skill_vectors;
+         CREATE VIRTUAL TABLE skill_vectors USING vec0(skill_id INTEGER PRIMARY KEY,embedding float[3] distance_metric=cosine);",
+    )
+    .unwrap();
+    let three_floats: Vec<u8> = [0.0f32; 3].into_iter().flat_map(f32::to_le_bytes).collect();
+    c.execute(
+        "INSERT INTO skill_vectors(skill_id,embedding) VALUES(1,?1)",
+        [three_floats],
+    )
+    .unwrap();
+    drop(c);
+    assert_eq!(
+        database::open(&path).unwrap_err(),
+        errors::index_file(&path)
+    );
+}
+
+#[test]
+fn capability_error_formats_without_fts5() {
+    // Capability error references sqlite-vec 0.1.9 without requiring FTS5.
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("cap.sqlite");
+    let message = errors::capability(&path, "sqlite-vec 0.1.9");
+    assert!(!message.contains("FTS5 and "));
+    assert!(message.contains("sqlite-vec 0.1.9"));
+    assert!(
+        message
+            .contains("Install a compatible skill-finder build with sqlite-vec 0.1.9, then retry.")
+    );
 }

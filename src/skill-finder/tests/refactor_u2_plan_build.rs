@@ -144,25 +144,26 @@ fn an_agent_whose_skill_folder_is_a_file_gives_an_unreadable_warning() {
 }
 
 #[test]
-fn a_missing_skill_folder_gives_a_folder_missing_warning_with_the_path() {
+fn a_named_agent_with_a_missing_skill_folder_is_an_argument_error_that_names_the_folder() {
     let world = World::new();
     world.failing_build();
     let claude = world.agent_skills(".claude");
     skill(&claude, "alpha", "a", &[]);
-    let plan = plan_for(&world, &world.request(&["claude", "codex"]));
-    let warning = plan
-        .warnings
-        .iter()
-        .find(|w| w.code == "agent_folder_missing")
-        .expect("an agent_folder_missing warning");
-    assert_eq!(warning.agent.as_deref(), Some("codex"));
+    let error = migrate::plan(
+        &world.request(&["claude", "codex"]),
+        &world.resolved(),
+        &world.env,
+    )
+    .unwrap_err();
+    assert_eq!(error.exit_code, 2);
     assert_eq!(
-        warning.message,
+        error.message,
         format!(
-            "Agent codex: the skill folder {} does not exist. Skipped.",
+            "Agent codex: the skill folder {} does not exist. Nothing was changed. If the skills are in another folder, run: skill-finder migrate --skill-source PATH. Migrate then moves the skills from that folder and installs the skill-finder skill there.",
             text(&world.profile.join(".codex").join("skills"))
         )
     );
+    assert!(!world.profile.join(".codex").exists());
 }
 
 #[test]

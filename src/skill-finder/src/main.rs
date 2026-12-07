@@ -73,8 +73,8 @@ fn catch_run(
 fn run(pretty_errors: &AtomicBool) -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The configuration is not read yet, so a failure before it is known is printed in the
-    // language selected from the flag, the environment and the system alone.
-    let early = detect_language(lang_flag(&args).as_deref(), None);
+    // language of the system alone.
+    let early = detect_language(None);
     i18n::init(&early.code);
     let command = match first_command(&args) {
         Ok(command) => command,
@@ -155,36 +155,20 @@ fn prepare(
         invocation.index.as_deref(),
     )
     .map_err(|error| fail(&error, 1, error_output))?;
-    apply_language(invocation, &resolved, error_output)?;
+    apply_language(&resolved, error_output)?;
     Ok((resolved, plan_file))
 }
 
-/// The value of `--lang` in raw arguments, found before the arguments are parsed.
-fn lang_flag(args: &[String]) -> Option<String> {
-    args.iter()
-        .enumerate()
-        .find_map(|(index, argument)| match argument.strip_prefix("--lang=") {
-            Some(value) => Some(value.to_string()),
-            None if argument == "--lang" => args.get(index + 1).cloned(),
-            None => None,
-        })
+fn detect_language(config: Option<&str>) -> detect::Detected {
+    detect::detect(config, detect::os_locale().as_deref())
 }
 
-fn detect_language(flag: Option<&str>, config: Option<&str>) -> detect::Detected {
-    let env = std::env::var("SKILL_FINDER_LANG").ok();
-    detect::detect(flag, env.as_deref(), config, detect::os_locale().as_deref())
-}
-
-/// Selects the language from the flag, the environment, the configuration and the system, and
-/// warns once when an explicit choice is not available.
-fn apply_language(
-    invocation: &Invocation,
-    resolved: &settings::Resolved,
-    error_output: ErrorOutput,
-) -> Result<(), i32> {
+/// Selects the language from the configuration and the system, and warns once when the
+/// configured language is not available.
+fn apply_language(resolved: &settings::Resolved, error_output: ErrorOutput) -> Result<(), i32> {
     let configured =
         config::output_language(&resolved.values).map_err(|error| fail(&error, 1, error_output))?;
-    let detected = detect_language(invocation.lang.as_deref(), configured.as_deref());
+    let detected = detect_language(configured.as_deref());
     i18n::init(&detected.code);
     warn_unsupported_language(
         detected.unsupported,
@@ -432,9 +416,10 @@ fn confirm_rebuild(
         return Err(MigrateError::new(2, t!(msg::MAIN_REBUILD_NEEDS_ANSWER)));
     }
     let answer = ask(&t!(msg::MAIN_REBUILD_QUESTION))?;
-    Ok(match answer.trim() {
-        "" => answer.ends_with('\n'),
-        word => yes_words().iter().any(|yes| yes == word),
+    Ok(if answer.trim().is_empty() {
+        answer.ends_with('\n')
+    } else {
+        is_yes(&answer)
     })
 }
 
@@ -515,14 +500,22 @@ fn ask_confirmation(question: &str) -> Result<String, MigrateError> {
     Ok(answer)
 }
 
-/// The words that count as a yes answer in the selected language.
+/// The words that count as a yes answer: `y` and `yes` in every language, plus the
+/// words of the selected language.
 fn yes_words() -> Vec<String> {
-    t!(msg::MAIN_ANSWER_YES)
+    let mut words = vec!["y".to_owned(), "yes".to_owned()];
+    for word in t!(msg::MAIN_ANSWER_YES)
         .split_whitespace()
-        .map(str::to_owned)
-        .collect()
+        .map(str::to_lowercase)
+    {
+        if !words.contains(&word) {
+            words.push(word);
+        }
+    }
+    words
 }
 
+/// Whether the answer is a yes word, ignoring case and surrounding space.
 fn is_yes(answer: &str) -> bool {
     let answer = answer.trim().to_lowercase();
     yes_words().contains(&answer)
@@ -674,7 +667,6 @@ mod tests {
         for (args, redirected) in [
             (&["search", "--debug", "--bogus"][..], true),
             (&["search", "--bogus", "--debug", "--debug"][..], false),
-            (&["search", "alpha", "--top-n", "--debug"][..], false),
         ] {
             let args = args.iter().map(|arg| (*arg).to_owned()).collect();
             assert!(matches!(
@@ -837,7 +829,8 @@ mod tests {
             ("yes\n", true),
             ("", false),
             ("n", false),
-            ("Y", false),
+            ("Y", true),
+            ("YES", true),
             ("maybe", false),
         ] {
             let mut prompts = Vec::new();

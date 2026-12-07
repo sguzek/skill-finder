@@ -27,7 +27,6 @@ const F: bool = false;
 fn matrix() -> Vec<Row> {
     vec![
         row("--config", Some("c.toml"), [T, T, T, T, T, T]),
-        row("--lang", Some("en"), [T, T, T, T, T, T]),
         row("--index-path", Some("i.sqlite"), [T, T, T, T, T, T]),
         row("--skills-root", Some("root"), [T, F, F, F, F, T]),
         row("--summary", None, [T, T, F, F, F, F]),
@@ -185,7 +184,6 @@ fn every_no_cell_exits_with_two_an_actionable_message_and_no_side_effect() {
                 continue;
             }
             let output = Command::new(binary)
-                .env("SKILL_FINDER_LANG", "en")
                 .args(arguments(command, &row))
                 .current_dir(directory.path())
                 .env_remove("SKILL_ROOT")

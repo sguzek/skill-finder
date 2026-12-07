@@ -76,8 +76,8 @@ fn index_file_messages() {
         r#"The selected index file at C:\x\a.sqlite cannot be read or contains invalid metadata. Check the file and permissions, or rebuild it by running: skill-finder build --index-path "C:\x\a.sqlite""#
     );
     assert_eq!(
-        errors::selected_database_schema(db(), 4),
-        r#"The selected database at C:\x\a.sqlite uses application schema version 4, but this finder requires version 5. Rebuild it by running: skill-finder build --index-path "C:\x\a.sqlite". If the database schema is newer, update skill-finder instead."#
+        errors::selected_database_schema(db(), 5),
+        r#"The selected database at C:\x\a.sqlite uses application schema version 5, but this finder requires version 1. Rebuild it by running: skill-finder build --index-path "C:\x\a.sqlite""#
     );
     assert_eq!(
         errors::selected_records(db()),
@@ -96,8 +96,8 @@ fn index_file_messages() {
 #[test]
 fn database_capability_messages() {
     assert_eq!(
-        errors::capability(db(), "FTS5"),
-        r"The finder cannot read C:\x\a.sqlite because the required FTS5 capability is unavailable. Install a compatible skill-finder build with FTS5 and sqlite-vec 0.1.9, then retry. The database was not modified."
+        errors::capability(db(), "sqlite-vec 0.1.9"),
+        r"The finder cannot read C:\x\a.sqlite because the required sqlite-vec 0.1.9 capability is unavailable. Install a compatible skill-finder build with sqlite-vec 0.1.9, then retry. The database was not modified."
     );
     assert_eq!(
         errors::vector_version(db(), "0.1.8", "0.1.9"),

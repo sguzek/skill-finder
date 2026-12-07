@@ -5,6 +5,6 @@ pub mod discovery;
 pub mod embed;
 pub mod index;
 pub mod logging;
-pub mod preprocess;
+pub use crate::preprocess;
 pub mod publication;
 pub mod summary;
