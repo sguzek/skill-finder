@@ -5,9 +5,9 @@
 //! and build the JSON answer. It is the glue between `protocol` (input), `snapshot` and
 //! `search` (data) and `embed` (the model).
 //!
-//! It must not read from standard input, print, or exit. It returns an `Outcome` (text plus
-//! an exit code) and the binary in `main.rs` does the printing. That keeps this code easy to
-//! test. It must also never write to the index. Search is read-only.
+//! It only receives parsed input and returns an `Outcome` (text plus an exit code). The
+//! binary in `main.rs` does the reading and printing. That keeps this code easy to test.
+//! It must also never write to the index. Search is read-only.
 //!
 //! Errors are `String` values that are shown to the user as they are. A handled problem, such
 //! as a bad query, gives exit code 0 and a JSON `error` field, because the caller is a
@@ -111,7 +111,7 @@ pub fn execute(binary: &Path, env_root: Option<&str>, input: Input<'_>) -> Outco
 
 /// Return whether the input is a command that asks for help.
 ///
-/// A JSON request can never ask for help, so a stray `--help` text inside it is not special.
+/// Text inside a JSON request is plain data, so a `--help` string there is ignored.
 fn requests_help(input: &Input<'_>) -> bool {
     match input {
         Input::Command(args) => help_requested(args),
@@ -280,7 +280,7 @@ fn search_response(
     snapshot: &snapshot::Snapshot,
 ) -> Result<SearchResponse, String> {
     let debug = debug_requested(&batch);
-    // An empty index has nothing to rank, so skip the slow model load. Debug output is the
+    // An empty index has no records to rank, so skip the slow model load. Debug output is the
     // exception, because it must still show the query vector.
     if snapshot.records.is_empty() && !debug {
         return Ok(SearchResponse::default());
@@ -414,8 +414,8 @@ fn run_batch_entry(
     Ok((request.query, results))
 }
 
-/// Adds the one-based entry number to an error, but only for a batch. A single request has no
-/// position to name.
+/// Adds the one-based entry number to an error, but only for a batch. A single request is
+/// the only entry, so it needs no position.
 fn request_error(batch: bool, position: usize, error: String) -> String {
     if batch {
         t!(

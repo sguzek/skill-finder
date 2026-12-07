@@ -3,7 +3,7 @@ use skill_finder::i18n::{msg, t};
 #[test]
 fn plural_messages_follow_the_original_wording() {
     let cases = [
-        (msg::MIGRATE_SKILL_COUNT, "skill", "skills"),
+        (msg::MIGRATE_REPORT_TEXT_SKILL_COUNT, "skill", "skills"),
         (msg::MIGRATE_REPORT_TEXT_MOVE_COUNT, "move", "moves"),
         (
             msg::MIGRATE_REPORT_TEXT_REMOVAL_COUNT,

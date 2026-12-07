@@ -62,11 +62,11 @@ fn usable(value: &str) -> bool {
 
 /// The operating-system locale, or `None` when the system gives no answer.
 ///
-/// Why only Windows answers: the program reads no environment variable for the
-/// language (such as `LANG`), because a hidden variable would be one more way
-/// to change the output that nobody can see in the configuration file. On
-/// other systems the language is therefore English unless `output.language`
-/// in the configuration says otherwise. Only the executable calls this.
+/// Why only Windows answers: the language comes from the configuration or the system query.
+/// An environment variable (such as `LANG`) would be a hidden way to change the output
+/// that the configuration file does not show. On other systems the language is therefore
+/// English unless `output.language` in the configuration says otherwise. Only the
+/// executable calls this.
 #[cfg(windows)]
 pub fn os_locale() -> Option<String> {
     use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
@@ -79,7 +79,7 @@ pub fn os_locale() -> Option<String> {
     String::from_utf16(buffer.get(..length)?).ok()
 }
 
-/// See the Windows version above: without a system query there is no answer.
+/// See the Windows version above: other systems have no system query, so the answer is `None`.
 #[cfg(not(windows))]
 pub fn os_locale() -> Option<String> {
     None

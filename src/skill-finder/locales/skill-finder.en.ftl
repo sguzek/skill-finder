@@ -1,5 +1,5 @@
 # skill-finder interface text, language `en`.
-# One section per former source module; identifiers keep their module prefix.
+# One section per source module; identifiers keep their module prefix.
 
 ## app
 
@@ -53,34 +53,34 @@ embed-query-failed = The local model failed to embed the query. Check the cached
 
 ## errors
 
-err-missing-query = The request has no "query" field. Add one, for example { "{" }"query": "code review"{ "}" }.
-err-empty-query = The search query is empty. After formatting characters, punctuation, and extra spaces are removed, nothing is left to search for. Send a query with at least one word, for example { "{" }"query": "code review"{ "}" }.
-err-no-command-query = No search query was given. Run: skill-finder search "code review", or send a JSON request on standard input.
-err-invalid-json = The request is not valid JSON ({ $detail }). Send one JSON request object or a nonempty array of search requests, for example [{ "{" }"query":"code review"{ "}" },{ "{" }"query":"write tests"{ "}" }].
-err-invalid-top-level = The request must be a JSON object or a nonempty array of search requests. Send { "{" }"query":"code review"{ "}" } or ["code review","write tests"].
-err-empty-batch = The search batch is empty. Add at least one query string or search request object to the array.
-err-invalid-batch-entry = Batch entry { $position }: expected a query string or search request object. Replace this entry with a string or an object containing query.
-err-top-n = top_n is { $value }, but it must be a whole number from 1 to 100. Send a value in that range, or leave top_n out to use the default of { $default }.
-err-unknown-tool = The tool "{ $value }" is not supported. This finder supports "skill_search". Use that value, or leave the "tool" field out.
-err-no-index = No skill index was found at { $path }. Build one first by running: skill-finder build
-err-selected-missing = The selected index file at { $path } cannot be read. Check the file path and permissions, or build it by running: skill-finder build --index-path "{ $path }"
-err-index-file = The selected index file at { $path } cannot be read or contains invalid metadata. Check the file and permissions, or rebuild it by running: skill-finder build --index-path "{ $path }"
-err-selected-database-schema = The selected database at { $path } uses application schema version { $version }, but this finder requires version { $expected }. Rebuild it by running: skill-finder build --index-path "{ $path }"
-err-capability = The finder cannot read { $path } because the required { $capability } capability is unavailable. Install a compatible skill-finder build with sqlite-vec 0.1.9, then retry. The database was not modified.
-err-vector-version = The database at { $path } requires sqlite-vec { $required }, but this finder provides { $available }. Use a skill-finder build with the stored extension version, or rebuild the database with a compatible skill-finder release.
-err-recovery = The database at { $path } is not a complete standalone snapshot and cannot be opened safely read-only. Rebuild it by running: skill-finder build --index-path "{ $path }". The finder will not recover journals or modify the database.
-err-selected-records = The selected index file at { $path } contains invalid skill records. Rebuild it by running: skill-finder build --index-path "{ $path }"
-err-identity-mismatch = The index at { $path } was built by a different skill-finder version or encoder, so it cannot be searched. Rebuild it by running: skill-finder rebuild --index-path "{ $path }"
-err-missing-model = The local embedding model "{ $model }" is not available at { $path }. Download it by running: skill-finder build
-err-unknown-agent = The agent "{ $value }" is not supported. Use one of: { $list }, or leave the "agent" field out to search global skills only.
-err-none-indexed = (none indexed)
-err-rebuild-missing-source = Skill "{ $name }" was removed from the index because its file is gone: { $path }
-err-rebuild-invalid-source = Skill "{ $name }" was removed from the index because { $path } is no longer a valid skill: { $reason }
-err-no-valid-rebuild-skills = No recorded skill is valid any more, so nothing was changed and the previous index was kept. Run: skill-finder build
-err-stats-identity-warning = warning: this index was made by a different encoder, so search cannot use it. To re-embed it, run: skill-finder rebuild --index-path "{ $path }"
-err-index-lock-busy = Another skill-finder build is already running on this index (lock file { $path }). Nothing was changed. Wait for it to finish, then run again.
-err-model-lock-busy = Another skill-finder build is downloading the model (lock file { $path }). Nothing was changed. Wait for it to finish, then run again.
-err-unsupported-lock = The file system at { $path } does not support file locks, so skill-finder cannot build here. Use --index-path to select a folder on a local disk.
+errors-missing-query = The request has no "query" field. Add one, for example { "{" }"query": "code review"{ "}" }.
+errors-empty-query = The search query is empty. After formatting characters, punctuation, and extra spaces are removed, nothing is left to search for. Send a query with at least one word, for example { "{" }"query": "code review"{ "}" }.
+errors-no-command-query = No search query was given. Run: skill-finder search "code review", or send a JSON request on standard input.
+errors-invalid-json = The request is not valid JSON ({ $detail }). Send one JSON request object or a nonempty array of search requests, for example [{ "{" }"query":"code review"{ "}" },{ "{" }"query":"write tests"{ "}" }].
+errors-invalid-top-level = The request must be a JSON object or a nonempty array of search requests. Send { "{" }"query":"code review"{ "}" } or ["code review","write tests"].
+errors-empty-batch = The search batch is empty. Add at least one query string or search request object to the array.
+errors-invalid-batch-entry = Batch entry { $position }: expected a query string or search request object. Replace this entry with a string or an object containing query.
+errors-top-n = top_n is { $value }, but it must be a whole number from 1 to 100. Send a value in that range, or leave top_n out to use the default of { $default }.
+errors-unknown-tool = The tool "{ $value }" is not supported. This finder supports "skill_search". Use that value, or leave the "tool" field out.
+errors-no-index = No skill index was found at { $path }. Build one first by running: skill-finder build
+errors-selected-missing = The selected index file at { $path } cannot be read. Check the file path and permissions, or build it by running: skill-finder build --index-path "{ $path }"
+errors-index-file = The selected index file at { $path } cannot be read or contains invalid metadata. Check the file and permissions, or rebuild it by running: skill-finder build --index-path "{ $path }"
+errors-selected-database-schema = The selected database at { $path } uses application schema version { $version }, but this finder requires version { $expected }. Rebuild it by running: skill-finder build --index-path "{ $path }"
+errors-capability = The finder cannot read { $path } because the required { $capability } capability is unavailable. Install a compatible skill-finder build with sqlite-vec 0.1.9, then retry. The database was not modified.
+errors-vector-version = The database at { $path } requires sqlite-vec { $required }, but this finder provides { $available }. Use a skill-finder build with the stored extension version, or rebuild the database with a compatible skill-finder release.
+errors-recovery = The database at { $path } is not a complete standalone snapshot and cannot be opened safely read-only. Rebuild it by running: skill-finder build --index-path "{ $path }". The finder will not recover journals or modify the database.
+errors-selected-records = The selected index file at { $path } contains invalid skill records. Rebuild it by running: skill-finder build --index-path "{ $path }"
+errors-identity-mismatch = The index at { $path } was built by a different skill-finder version or encoder, so it cannot be searched. Rebuild it by running: skill-finder rebuild --index-path "{ $path }"
+errors-missing-model = The local embedding model "{ $model }" is not available at { $path }. Download it by running: skill-finder build
+errors-unknown-agent = The agent "{ $value }" is not supported. Use one of: { $list }, or leave the "agent" field out to search global skills only.
+errors-none-indexed = (none indexed)
+errors-rebuild-missing-source = Skill "{ $name }" was removed from the index because its file is gone: { $path }
+errors-rebuild-invalid-source = Skill "{ $name }" was removed from the index because { $path } is no longer a valid skill: { $reason }
+errors-no-valid-rebuild-skills = No recorded skill is valid any more, so nothing was changed and the previous index was kept. Run: skill-finder build
+errors-stats-identity-warning = warning: this index was made by a different encoder, so search cannot use it. To re-embed it, run: skill-finder rebuild --index-path "{ $path }"
+errors-index-lock-busy = Another skill-finder build is already running on this index (lock file { $path }). Nothing was changed. Wait for it to finish, then run again.
+errors-model-lock-busy = Another skill-finder build is downloading the model (lock file { $path }). Nothing was changed. Wait for it to finish, then run again.
+errors-unsupported-lock = The file system at { $path } does not support file locks, so skill-finder cannot build here. Use --index-path to select a folder on a local disk.
 
 ## granite
 
@@ -514,7 +514,7 @@ migrate-registry-write-failed = Cannot write { $path }: { $error }
 
 ## migrate-report_text
 
-migrate-skill-count =
+migrate-report-text-skill-count =
     { $count ->
         [one] { $count } skill
        *[other] { $count } skills
@@ -534,10 +534,10 @@ migrate-report-text-selection-all = all skills; no --regex
 migrate-report-text-selection-regex = names matching "{ $pattern }"
 migrate-report-text-selection-regex-exclude = names not matching "{ $pattern }"
 migrate-report-text-selection-title = Selection ({ $selection })
-migrate-report-text-move-global-title = Move to the global root ({ migrate-skill-count })
-migrate-report-text-move-scope-title = Move to agent scopes ({ migrate-skill-count })
-migrate-report-text-remove-title = Remove ({ migrate-skill-count })
-migrate-report-text-not-moved-title = Not moved ({ migrate-skill-count })
+migrate-report-text-move-global-title = Move to the global root ({ migrate-report-text-skill-count })
+migrate-report-text-move-scope-title = Move to agent scopes ({ migrate-report-text-skill-count })
+migrate-report-text-remove-title = Remove ({ migrate-report-text-skill-count })
+migrate-report-text-not-moved-title = Not moved ({ migrate-report-text-skill-count })
 migrate-report-text-other-title = Other changes
 migrate-report-text-index-title = Index ({ $mode })
 migrate-report-text-index-mode-incremental = incremental; no model download

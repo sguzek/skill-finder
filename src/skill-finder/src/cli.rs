@@ -14,8 +14,8 @@
 //! - Single-value options may not be repeated, even with the same value.
 //! - Paths are made absolute here, against the folder where the user ran the program.
 //!
-//! It must not read files, the index or the configuration. It only checks the shape of the
-//! arguments. Whether a path or an agent exists is checked later. The help texts and the table
+//! It only checks the shape of the arguments. Files, the index and the configuration are
+//! out of its reach. Whether a path or an agent exists is checked later. The help texts and the table
 //! of options belong to `help`, so the list of options is written in one place only.
 
 use crate::i18n::{msg, t};
@@ -249,8 +249,8 @@ const COMMANDS: [(&str, Operation); 6] = [
 
 /// Splits argv into the operation, whether a command word named it, and the other words.
 ///
-/// A first word that is not a command (and not a prefix of one) is not an error. It is the
-/// start of a search query, so the whole list is kept for the search.
+/// A first word that is not a command (and not a prefix of one) starts a search query, so
+/// the whole list is kept for the search.
 fn select_operation(args: Vec<String>) -> Result<(Operation, bool, Vec<String>), String> {
     let Some(first) = args.first() else {
         return Ok((Operation::Search, false, Vec::new()));
@@ -415,9 +415,11 @@ fn optional_value(
 /// Records `--persist-plan`. The path is kept as typed, because the plan writer resolves it later
 /// against the same folder and may need the original text for its messages.
 fn set_persist_plan(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
-    reject_repeat(&invocation.persist_plan, "--persist-plan")?;
-    invocation.persist_plan = Some(value.map(PathBuf::from));
-    Ok(())
+    set_once(
+        &mut invocation.persist_plan,
+        "--persist-plan",
+        value.map(PathBuf::from),
+    )
 }
 
 /// Splits `--name=value` into the name and the attached value. A word with no `=` has none.
@@ -692,7 +694,7 @@ fn set_agents(invocation: &mut Invocation, value: Option<String>) -> Result<(), 
 
 /// Checks the shape of agent names: not empty, no spaces, no repeats.
 ///
-/// Whether the agent is known is not checked here. That needs the registry or the index.
+/// Whether the agent is known is checked later. That needs the registry or the index.
 fn check_agent_names(names: &[String]) -> Result<(), String> {
     for (index, name) in names.iter().enumerate() {
         if name.is_empty() || name.contains(char::is_whitespace) {
@@ -707,9 +709,8 @@ fn check_agent_names(names: &[String]) -> Result<(), String> {
 
 /// Records `--regex`. The pattern is only checked later, by `listing::validate_filter`.
 fn set_regex(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
-    reject_repeat(&invocation.regex, "--regex")?;
-    invocation.regex = value;
-    Ok(())
+    let value = value.expect("value options are consumed");
+    set_once(&mut invocation.regex, "--regex", value)
 }
 
 /// Records `--root-only` or `--all`. The two cannot be mixed, but repeating one is harmless.
@@ -725,37 +726,33 @@ fn set_scope(invocation: &mut Invocation, scope: SkillScope) -> Result<(), Strin
 /// which the program was started.
 fn set_path(slot: &mut Option<PathBuf>, option: &str, value: Option<String>) -> Result<(), String> {
     let value = value.expect("value options are consumed");
-    reject_repeat(slot, option)?;
-    *slot = Some(absolute_path(Path::new(&value))?);
-    Ok(())
+    set_once(slot, option, absolute_path(Path::new(&value))?)
 }
 
-/// Reject a second occurrence of a single-value option, even with the same value.
-fn reject_repeat<T>(slot: &Option<T>, option: &str) -> Result<(), String> {
-    match slot {
-        Some(_) => Err(t!(msg::CLI_OPTION_REPEATED, option = option)),
-        None => Ok(()),
+/// Stores the value of a single-value option. A second occurrence is an error, even with the
+/// same value, so every such option follows one rule and a typing slip is never hidden.
+fn set_once<T>(slot: &mut Option<T>, option: &str, value: T) -> Result<(), String> {
+    if slot.is_some() {
+        return Err(t!(msg::CLI_OPTION_REPEATED, option = option));
     }
+    *slot = Some(value);
+    Ok(())
 }
 
 /// Records `--description`, the literal text that replaces each skill description.
 fn set_description(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
     let value = value.expect("value options are consumed");
-    reject_repeat(&invocation.description, "--description")?;
-    invocation.description = Some(value);
-    Ok(())
+    set_once(&mut invocation.description, "--description", value)
 }
 
 /// Records `--discovery-depth`, which must be a whole number of zero or more.
 fn set_depth(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
     let raw = value.expect("value options are consumed");
-    reject_repeat(&invocation.discovery_depth, "--discovery-depth")?;
     let depth = raw
         .parse::<usize>()
         .ok()
         .ok_or_else(|| t!(msg::CLI_DEPTH_INVALID, raw = raw.as_str()))?;
-    invocation.discovery_depth = Some(depth);
-    Ok(())
+    set_once(&mut invocation.discovery_depth, "--discovery-depth", depth)
 }
 
 /// Records `--top-n` for a search. The value is passed on as text to the request parser, which

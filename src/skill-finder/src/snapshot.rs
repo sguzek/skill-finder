@@ -5,7 +5,7 @@
 //! even while a new index is being built. This file holds the in-memory types and the
 //! validation rules that the stored data must meet. The SQLite reading itself is in
 //! `database.rs`. Loading never writes and never falls back to another file: a wrong index
-//! must be an error, so that no silent wrong answer is given.
+//! is an error, so every answer comes from a valid index.
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};

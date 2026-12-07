@@ -100,7 +100,7 @@ fn a_new_language_needs_no_rebuild() {
     let fixture = Fixture::new();
     fs::write(
         fixture.locales().join("skill-finder.xx.ftl"),
-        "err-no-index = XX-NO-INDEX { $path }\n",
+        "errors-no-index = XX-NO-INDEX { $path }\n",
     )
     .expect("write the catalogue");
     let text = everything(&fixture.list(&fixture.config_for("xx")));
@@ -127,7 +127,7 @@ fn assert_forms(id: &str, name: &str, cases: &[(i64, &str)]) {
 
 #[test]
 fn skill_count_uses_polish_plural_forms() {
-    let id = skill_finder::i18n::msg::MIGRATE_SKILL_COUNT;
+    let id = skill_finder::i18n::msg::MIGRATE_REPORT_TEXT_SKILL_COUNT;
     let cases = [
         (1, "1 umiejętność"),
         (2, "2 umiejętności"),

@@ -122,13 +122,13 @@ One executable provides six commands:
 | `stats`   | Show the index description, skill count, build time, model, warnings, and diagnostic location.                                               |
 | `migrate` | Move selected agent skills into the shared library, install the bootstrap, and update the index. Preview the move with `--dry-run`.           |
 
-Indexing discovers and validates `SKILL.md` files. Only the normalized frontmatter **description** is used for semantic encoding; the name is stored separately for literal matching, and the full instruction body is read later by the agent. A complete skill name in a query gets priority over semantic matches. Other candidates are ranked by cosine similarity, with stable name/path ordering for ties.
+Indexing discovers and validates `SKILL.md` files. Semantic matching uses the normalized frontmatter **description**; the name is stored separately for literal matching, and the full instruction body is read later by the agent. A complete skill name in a query gets priority over semantic matches. Other candidates are ranked by cosine similarity, with stable name/path ordering for ties.
 
-Search reads an existing index without rebuilding it or changing its contents. It defaults to root-level skills; `--all` includes nested skills. Listing defaults to all indexed names; `--verbose` adds description, root/nested type, and file columns. Both operations use stored records, so source changes become searchable only after indexing.
+Search reads the existing index and leaves it unchanged. It defaults to root-level skills; `--all` includes nested skills. Listing defaults to all indexed names; `--verbose` adds description, root/nested type, and file columns. Both operations use stored records, so source changes become searchable only after indexing.
 
 Skill Finder uses the built-in IBM Granite Embedding Small English R2 encoder. The agent receives ordinary text and file paths, so it can use a different reasoning model.
 
-The current implementation searches **one selected index per invocation**. Multiple catalogues and automatic catalogue selection are described in a [separate proposal](skill-finder-specification/catalogue-search-proposal.md); they are not implemented capabilities. Automatic installation of returned skills, trust verification, and permission enforcement are outside the finder.
+The current implementation searches **one selected index per invocation**. Multiple catalogues and automatic catalogue selection are described in a [separate proposal](skill-finder-specification/catalogue-search-proposal.md); they are proposals. Automatic installation of returned skills, trust verification, and permission enforcement are outside the finder.
 
 ## Everyday use
 
@@ -149,7 +149,7 @@ skill-finder rebuild --summary
 skill-finder search --help
 ```
 
-Quote multiword queries and patterns. A positional wildcard matches whole skill names; `--regex` supports lookahead, lookbehind, and backreferences. Without `--verbose`, list output contains names only. Wildcards and regular expressions filter names only.
+Quote multiword queries and patterns. A positional wildcard matches whole skill names; `--regex` supports lookahead, lookbehind, and backreferences. List output contains names by default. Wildcards and regular expressions filter skill names.
 
 Search accepts JSON input for agents:
 
@@ -187,7 +187,7 @@ For JSON requests, put `top_n` and `debug` in the request. A batch supplies one 
 
 ## Configuration and project scope
 
-By default, the executable reads adjacent `skill-finder.toml` and optional `skill-finder.local.toml`; local values override matching main-file settings. `--config PATH` selects an explicit file without loading a local overlay beside that path. Keep credentials in environment variables.
+By default, the executable reads adjacent `skill-finder.toml` and optional `skill-finder.local.toml`; local values override matching main-file settings. `--config PATH` selects an explicit file loads only that file. Keep credentials in environment variables.
 
 A project can point at a shared library and its own index:
 
@@ -216,12 +216,12 @@ A read-only library can use a separate writable index. Search returns the absolu
 
 Two languages matter, and they are independent.
 
-- **Utility language** is the language of messages, errors, warnings, prompts and help. English is built in and is the only language that ships. The program chooses the language from `language` in the `[output]` section of the configuration, then from the language of the operating system, then English. An unavailable configured language gives one warning and English text. There is no command-line option or environment variable for it.
-- **Description language** is the language of skill descriptions and search queries. The built-in model, `ibm-granite/granite-embedding-small-english-r2`, understands English only, so semantic search is supported for English text only. Write skill descriptions and queries in English.
+- **Utility language** is the language of messages, errors, warnings, prompts and help. English is the built-in language. The program chooses the language from `language` in the `[output]` section of the configuration, then from the language of the operating system, then English. An unavailable configured language gives one warning and English text. Only the configuration file and the operating system select it.
+- **Description language** is the language of skill descriptions and search queries. The built-in model, `ibm-granite/granite-embedding-small-english-r2`, understands English, so semantic search supports English text. Write skill descriptions and queries in English.
 
 To add a utility language, copy `src/skill-finder/locales/skill-finder.en.ftl` to `skill-finder.<code>.ftl`, translate the values and keep the identifiers and `$variables`. Put the file in a `locales` folder beside the executable (no rebuild) and set `language = "<code>"` under `[output]`. The repository keeps a Polish example in `src/skill-finder/translations`. Run `cargo test --test i18n_parity` in `src/skill-finder` to check a translation against English. The [localization contract](skill-finder-specification/localization-contract.md) has the details.
 
-Not translated: command and option names, configuration keys, JSON fields and values, log markers, and skill names and descriptions.
+These stay in English: command and option names, configuration keys, JSON fields and values, log markers, and skill names and descriptions.
 
 ## Maintain an index
 
@@ -237,7 +237,7 @@ Use `build` to create the index and refresh it after skills move or change. The 
 
 `rebuild` reads the source files of skills already in the index and warns when it removes missing or invalid skills. It reuses saved vectors for effectively unchanged descriptions when the encoder identity matches. Use `build` to discover new skills.
 
-`stats` shows the description, count, build time, model, warnings, and diagnostic location. Search with `--debug` also shows the index description. Search and list read the selected index without rewriting it. Search uses one index per invocation and reads its model cache from `models/` beside the selected index.
+`stats` shows the description, count, build time, model, warnings, and diagnostic location. Search with `--debug` also shows the index description. Search and list read the selected index and leave it unchanged. Search uses one index per invocation and reads its model cache from `models/` beside the selected index.
 
 Use `build` when the index is missing, corrupt, or has an unsupported schema. If search reports a different encoder, run `rebuild` on the selected index. Use `stats` and the diagnostic log under `<index-file>.state/` to investigate build failures. For flags and examples, run `skill-finder --help` or `skill-finder <command> --help`.
 
@@ -277,7 +277,7 @@ Register the [bootstrap skill](skills/skill-finder/SKILL.md) with the consuming 
 
 ## How semantic matching works
 
-A request and a skill description have different jobs. A request expresses what needs to happen; a description explains when a procedure is useful. They can be relevant to each other without sharing a name or wording.
+A request and a skill description have different jobs. A request expresses what needs to happen; a description explains when a procedure is useful. They can be relevant to each other even when their names and wording differ.
 
 For example:
 
@@ -288,13 +288,13 @@ For example:
 
 A name lookup can miss this relationship. Granite takes the same form of plain, normalized text for both inputs, with no instruction or prefix. Search compares the request vector with the stored description vectors using cosine similarity.
 
-This approach was chosen to support task-oriented discovery without requiring users to remember skill names or reproduce a description's exact vocabulary. Keeping semantic input to descriptions also avoids embedding entire procedural documents full of examples and incidental text. The tradeoff is that a capability absent from the description may be invisible to search.
+This approach was chosen to support task-oriented discovery so users can describe the task in their own words, with no need to recall skill names or a description's exact vocabulary. Semantic input stays the short description of when to use a skill. The tradeoff is that a capability absent from the description may be invisible to search.
 
 On the project's 77 development cases, Hit@1 was 87.3% for Granite and 71.8% for BGE-small. The test used 204 skill records and provisional, assistant-authored relevance labels. [Benchmark and limitations](skill-finder-specification/encoder-benchmark-information.md#second-benchmark-granite-selection)
 
 ### Optional handling of long descriptions
 
-The built-in model reads up to 8,192 tokens of a description (a token is a word or a piece of a word, so this is several thousand words). The indexer adds no length limit of its own. Many skill tools and the common skill format keep a description short, around a thousand characters, and a tool that loads skills directly may cut or reject more. A longer description is harmless to such a tool, and skill-finder embeds all of it, up to the model limit.
+The built-in model reads up to 8,192 tokens of a description (a token is a word or a piece of a word, so this is several thousand words). The only length limit is the model limit. Many skill tools and the common skill format keep a description short, around a thousand characters, and a tool that loads skills directly may cut or reject more. A longer description is harmless to such a tool, and skill-finder embeds all of it, up to the model limit.
 
 This is a side effect of how the model works. If you need more room to say when a skill applies, such as extra task wording, synonyms or typical requests, skill-finder can use it. Write the description so that it stays valid for the standard skill format, and keep the skill working with other tools when the description is short. Text beyond the model limit is ignored by search.
 
@@ -304,9 +304,9 @@ This is a side effect of how the model works. If you need more room to say when 
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Retrieval is not a trust check     | A relevant skill can contain malicious or inappropriate instructions. Review sources, preserve the host's instruction hierarchy, and enforce tool permissions outside the finder. Descriptions can also be manipulated to attract retrieval.                  |
 | Description quality limits recall  | Missing, vague, outdated, or truncated descriptions can hide useful capabilities. Write clear descriptions and check known tasks against the index; use `list` or literal names when appropriate. Full skill bodies are not searched semantically.            |
-| Similarity is not suitability      | Related wording can surface the wrong domain, and the finder can return nearest candidates even when none is useful. A score measures how close the meaning of the request is to the meaning of a skill description, without requiring shared keywords. How close two texts are depends on what the model understands. Inspect descriptions and instructions and accept that no candidate may fit. |
+| Similarity can mislead             | Related wording can surface the wrong domain, and the finder can return nearest candidates even when none is useful. A score measures how close the meaning of the request is to the meaning of a skill description, without requiring shared keywords. How close two texts are depends on what the model understands. Inspect descriptions and instructions and accept that no candidate may fit. |
 | English and domain bias            | The encoder is English-focused. Other languages, specialist terminology, and ambiguous requests can rank poorly. Supply task context and evaluate representative requests from the actual library.                                                            |
-| Small evaluation set               | Development results can overstate general quality. Maintain independently reviewed examples, including distractors and tasks for which no skill should be chosen. The benchmark does not measure agent outcomes or poisoning resistance.                      |
+| Small evaluation set               | Development results can overstate general quality. Maintain independently reviewed examples, including distractors and tasks for which no skill should be chosen. The benchmark measures retrieval ranking.                      |
 | Fixed result and scope choices     | A low result limit can omit the useful skill; a large one can reintroduce context clutter. Root-only search hides nested skills unless `--all` is used. Load only the selected instructions.                                                   |
 | Stale or inaccessible records      | Added skills need indexing; moved files can leave unusable paths. Refresh the index after library changes and ensure the host can read the returned paths.                                                                                                    |
 | Host integration is still required | The finder cannot unload catalogs or instructions already injected by an agent host, nor force the agent to use discovery. Configure the host's routing deliberately.                                                                                         |

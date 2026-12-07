@@ -5,7 +5,7 @@
 //! both forms into the same `Request` or `RequestBatch`, so the search code does not care
 //! where a request came from.
 //!
-//! It checks the input and nothing more. It does not read the index, load the model or search.
+//! It only checks the input. Reading the index, loading the model and searching happen elsewhere.
 //! Every failure is a `String` that is ready to show to the user, built in `errors` or the
 //! language catalogue. A plain `String` is used because the message is the only thing the
 //! caller needs. The caller puts it in the JSON `error` field.
@@ -271,8 +271,8 @@ fn validate_query(query: &str) -> Result<(), String> {
 
 /// The optional `tool` field may only name `skill_search`, the one tool this program offers.
 ///
-/// A different name means the caller expects a feature that does not exist, so it is an error
-/// and is not ignored.
+/// A different name means the caller expects a feature that does not exist, so the request
+/// is rejected.
 fn validate_tool(tool: Option<&Value>) -> Result<(), String> {
     let Some(tool) = tool else {
         return Ok(());

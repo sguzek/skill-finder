@@ -333,7 +333,7 @@ pub(crate) fn register_vec(path: &Path) -> Result<(), String> {
 }
 
 /// Checks that each required table exists with the expected storage declaration.
-/// The `LIMIT 0` queries read no rows. They only prove that the expected columns exist.
+/// The `LIMIT 0` queries return zero rows. They only prove that the expected columns exist.
 fn validate_structure(c: &Connection, p: &Path) -> Result<(), String> {
     for (name, sql) in [
         ("metadata", "SELECT key,value FROM metadata LIMIT 0"),

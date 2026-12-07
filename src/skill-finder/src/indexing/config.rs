@@ -91,7 +91,7 @@ struct FileSkills {
     include_dirs: Vec<String>,
 }
 
-// The default depth is 1: only folders directly under the root are searched. Zero means no limit.
+// The default depth is 1: only folders directly under the root are searched. Zero means unlimited depth.
 impl Default for FileSkills {
     fn default() -> Self {
         Self {

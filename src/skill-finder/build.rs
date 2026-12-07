@@ -70,11 +70,35 @@ fn english_ids(files: &[Catalogue]) -> BTreeMap<String, String> {
     ids
 }
 
+/// Records every identifier of one catalogue and checks the naming rule: an identifier starts
+/// with the name of the `## <module>` heading above it, so a reader finds a message by the
+/// Rust file that uses it.
 fn record_ids(ids: &mut BTreeMap<String, String>, file_name: &str, text: &str) {
-    for id in text.lines().filter_map(message_id) {
-        if let Some(first) = ids.insert(id.to_string(), file_name.to_string()) {
-            panic!("duplicate message identifier `{id}` in {first} and {file_name}");
+    let mut module = String::new();
+    for line in text.lines() {
+        if let Some(heading) = line.strip_prefix("## ") {
+            module = heading.trim().replace('_', "-");
+        } else if let Some(id) = message_id(line) {
+            check_prefix(id, &module, file_name);
+            remember(ids, id, file_name);
         }
+    }
+}
+
+/// Stops the build when an identifier does not start with its module heading.
+fn check_prefix(id: &str, module: &str, file_name: &str) {
+    let prefix = format!("{module}-");
+    if module.is_empty() || !id.starts_with(&prefix) {
+        panic!(
+            "message identifier `{id}` in {file_name} must start with `{prefix}` (the `## <module>` heading above it)"
+        );
+    }
+}
+
+/// Stores one identifier and stops the build when two catalogue files define it.
+fn remember(ids: &mut BTreeMap<String, String>, id: &str, file_name: &str) {
+    if let Some(first) = ids.insert(id.to_string(), file_name.to_string()) {
+        panic!("duplicate message identifier `{id}` in {first} and {file_name}");
     }
 }
 

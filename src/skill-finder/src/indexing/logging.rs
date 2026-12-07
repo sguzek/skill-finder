@@ -213,7 +213,7 @@ pub fn debug(message: &str) {
     }
 }
 
-/// Delete a file. A file that is already gone is not an error, because the aim is "not there".
+/// Delete a file. A file that is already gone counts as success, because the aim is "not there".
 fn remove_if_exists(path: &Path) -> Result<(), String> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),

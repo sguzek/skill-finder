@@ -32,7 +32,7 @@ use crate::{
 pub trait Embedder {
     /// Prepare model state before discovery or publication work.
     ///
-    /// The default does nothing. Fakes and already-ready embedders need no preparation.
+    /// The default does nothing. Fakes and already-ready embedders are ready at once.
     fn start(&mut self, _logger: &Logger) -> Result<(), String> {
         Ok(())
     }
@@ -121,7 +121,7 @@ impl ModelCache {
     }
 }
 
-/// Delete the `.partial` folder. A folder that does not exist is fine.
+/// Delete the `.partial` folder. A missing folder is fine.
 fn clear_partial_cache(partial: &Path) -> Result<(), String> {
     match fs::remove_dir_all(partial) {
         Ok(()) => Ok(()),
@@ -191,7 +191,7 @@ impl Embedder for LocalEmbedder {
     }
 
     fn embed_batch(&mut self, texts: &[String]) -> Vec<Result<Vec<f32>, String>> {
-        // Nothing to embed, so do not start a model call.
+        // The list is empty, so skip the model call.
         if texts.is_empty() {
             return Vec::new();
         }

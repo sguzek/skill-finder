@@ -8,7 +8,7 @@ status: proposed
 
 An advanced configuration can describe several skill catalogues. A catalogue is a named, described collection backed by one published SQLite index database under the [storage contract](sqlite-storage-contract.md). Catalogues can cover different topic areas or contain overlapping skills. A finder invocation can search all configured catalogues, explicitly named catalogues, or catalogues selected by semantic similarity to a caller-supplied area description.
 
-The configuration-file-free installation and `SKILL_ROOT` retain their existing single-catalogue behavior. A root alone does not discover or activate additional catalogues. Multi-catalogue behavior requires catalogue definitions in `skill-finder.toml` or `skill-finder.local.toml`. The current single-index contracts remain authoritative until this proposed extension is accepted.
+The configuration-file-free installation and `SKILL_ROOT` retain their existing single-catalogue behavior. Multi-catalogue behavior requires catalogue definitions in `skill-finder.toml` or `skill-finder.local.toml`. The current single-index contracts remain authoritative until this proposed extension is accepted.
 
 ## Configuration contract
 
@@ -20,7 +20,7 @@ Each configured catalogue has:
 | `description` | Nonempty text describing its topic coverage and purpose, available for semantic catalogue selection. |
 | `index` | A nonempty path to its published index. Relative paths resolve from the configuration file supplying the value, under the shared configuration path rules. |
 
-Catalogue names are compared exactly and case-sensitively. Duplicate names are configuration errors. Several catalogues may describe the same area or contain the same skill files. Their published index schemas do not change merely because they are registered as catalogues.
+Catalogue names are compared exactly and case-sensitively. Duplicate names are configuration errors. Several catalogues may describe the same area or contain the same skill files. Their published index schemas stay the same when they are registered as catalogues.
 
 Illustrative proposed TOML syntax:
 
@@ -106,6 +106,6 @@ Semantic routing is a separate comparison from searching skill descriptions. It 
 - Different catalogue or request ordering, repeated selectors, and repeated identical requests produce the same combined results and ordering.
 - A selected missing index produces a catalogue-specific error without partial results. The same missing index does not prevent a request explicitly selecting other catalogues.
 - Unknown exact names, empty selectors, conflicting selectors, and unavailable routing dependencies produce actionable errors without silently widening the search.
-- The finder does not modify source skills, published skill indexes, or model artifacts during catalogue selection and search.
+- The finder leaves source skills, published skill indexes, and model artifacts unchanged during catalogue selection and search.
 
 Acceptance for semantic selection thresholds, fusion ordering, and limit boundaries depends on the decisions above.

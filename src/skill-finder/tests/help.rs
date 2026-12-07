@@ -173,7 +173,7 @@ fn stats_help_mentions_the_index_description() {
 
 #[test]
 fn topic_only_accepts_a_leading_command() {
-    // Command names appearing in query text are not treated as help topics.
+    // Command names inside query text are plain query words.
     let query = ["search", "stats"].map(str::to_owned);
     assert_eq!(help::topic(&query), Some("search"));
     let options = ["--config", "stats.toml", "search", "build"].map(str::to_owned);

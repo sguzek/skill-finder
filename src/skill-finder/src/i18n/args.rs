@@ -2,7 +2,7 @@
 //!
 //! Sits between callers and the message catalogue: callers pass plain Rust values, and the
 //! `From` conversions below turn them into the two kinds of value a catalogue message accepts
-//! (text or whole number). It must not format values itself. Layout and plural rules belong to
+//! (text or whole number). It passes values on as they are. Layout and plural rules belong to
 //! the catalogue files, so a translator can change them without a rebuild.
 
 use std::path::{Display, Path};

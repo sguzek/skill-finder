@@ -3,7 +3,7 @@
 //! Takes the query vector and the stored skill records and returns the best matches. The
 //! ranking must be deterministic: the same index and query always give the same list in the
 //! same order, so agents and tests can rely on it. Ties are therefore broken by name, then
-//! file. This file does no model work and no file access. It only scores, filters and orders.
+//! file. This file only scores, filters and orders. Model work and file access happen elsewhere.
 
 use crate::i18n::{msg, t};
 use regex::Regex;
@@ -267,7 +267,7 @@ fn normalize_name(value: &str) -> String {
 /// once, with its best score.
 ///
 /// Each batch is assumed to contain results from the same published snapshot;
-/// there is no global result cap or backfill after deduplication.
+/// the merge returns every deduplicated result, so the list may exceed one batch's limit.
 pub fn merge_results(batches: Vec<(String, Vec<SearchResult>)>) -> Vec<SearchResult> {
     let mut merged: HashMap<String, (SearchResult, bool)> = HashMap::new();
     for (query, results) in batches {

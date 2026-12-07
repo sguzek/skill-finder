@@ -111,7 +111,7 @@ fn build_bundle(code: &str, override_dir: Option<&Path>) -> Bundle {
 /// Adds the valid entries of `text`; broken entries are skipped.
 fn add_source(bundle: &mut Bundle, text: &str) {
     // A resource with syntax errors still carries its valid entries. One bad line in a
-    // translation must not remove the whole file.
+    // translation leaves the rest of the file in use.
     let resource = match FluentResource::try_new(text.to_string()) {
         Ok(resource) => resource,
         Err((resource, _)) => resource,
@@ -152,7 +152,7 @@ fn fluent_value(arg: &Arg) -> FluentValue<'_> {
     }
 }
 
-/// Renders `id` from one bundle. `None` means the bundle has no such message, so the caller
+/// Renders `id` from one bundle. `None` means the bundle lacks the message, so the caller
 /// can try the next language. Formatting errors are ignored on purpose: the library still
 /// returns the best text it could build.
 fn format_in(bundle: &Bundle, id: &str, args: &FluentArgs<'_>) -> Option<String> {

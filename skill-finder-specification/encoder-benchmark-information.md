@@ -2,7 +2,7 @@
 
 **Information only — non-normative benchmark appendix.**
 
-This appendix has two parts. The first part records the original 17-encoder benchmark, which chose BGE-small as the development default. The [second benchmark](#second-benchmark-granite-selection) selected IBM Granite before the first release. The first-part results are kept as background and are not current selection evidence on their own.
+This appendix has two parts. The first part records the original 17-encoder benchmark, which chose BGE-small as the development default. The [second benchmark](#second-benchmark-granite-selection) selected IBM Granite before the first release. The first-part results are kept as background and are background.
 
 ## What was measured
 
@@ -129,7 +129,7 @@ The measured BGE-small baseline uses the Qdrant quantized BGE-small-en-v1.5 ONNX
 
 The runner is [`benchmarks/rerank_benchmark.py`](../benchmarks/rerank_benchmark.py). It used 204 skills and 77 cases: the 24 cases of the first benchmark ([`cases.json`](../benchmarks/cases.json)) and 53 new cases ([`cases_rerank.json`](../benchmarks/cases_rerank.json)), 6 of which have no matching skill. Inference used Python FastEmbed 0.9.0 with ONNX Runtime, eight CPU threads, on the same Windows machine, with cosine similarity. Hit@1 is the share of cases where a labelled useful skill ranks first. MRR@10 and nDCG@10 are the usual rank measures over the first ten results. The budgets were indexing 500 skills within 120 seconds and under 4 GB of memory. Index time is an estimate for 500 skills.
 
-Granite ran with no query prefix and no document prefix. These were the conditions measured. Granite vectors are not unit length (a measured vector had length 17.4), which does not affect cosine ranking.
+Granite ran with plain text for query and document. These were the conditions measured. Granite vectors are not unit length (a measured vector had length 17.4), which does not affect cosine ranking.
 
 ### Results on all 77 cases
 

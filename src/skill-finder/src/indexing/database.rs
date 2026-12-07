@@ -490,7 +490,7 @@ pub(crate) fn read_for_rebuild(
 /// The shared reader. It runs every check in a fixed order, cheap file checks first, and
 /// returns the open connection with the manifest and records.
 ///
-/// With `with_vectors` false, vectors are not read.
+/// With `with_vectors` false, vectors are skipped.
 fn read_snapshot(
     path: &Path,
     with_vectors: bool,

@@ -236,7 +236,7 @@ fn prepare_explicit(
 /// What already exists at a destination path.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Dest {
-    /// Nothing there, so a move is safe.
+    /// The destination is free, so a move is safe.
     Absent,
     /// A folder with the same digest is there, so the source is a duplicate.
     Same,

@@ -6,7 +6,7 @@ Implement indexing and search within one `skill-finder` utility under the [appli
 
 ## Error messages
 
-Every error message shown to a person or returned to an agent has three parts, written in plain sentences: what went wrong, the specific value, path, or setting involved, and the exact action that resolves it (a command to run, a setting to change, or a thing to check). A message that only names the failed rule is not acceptable. Messages never contain API keys, secrets, or the text of a query or skill. The finder's messages are listed in the [finder protocol module](skill-finder-protocol.md) and are the single source for their wording; other files refer to them by name.
+Every error message shown to a person or returned to an agent has three parts, written in plain sentences: what went wrong, the specific value, path, or setting involved, and the exact action that resolves it (a command to run, a setting to change, or a thing to check). A message that only names the failed rule is not acceptable. Messages never contain API keys, secrets, or the text of a query or skill. All message wording lives in the English catalogue `skill-finder.en.ftl` described in the [localization contract](localization-contract.md); other files and the code refer to a message by its identifier.
 
 ## Minimal, explicit code
 

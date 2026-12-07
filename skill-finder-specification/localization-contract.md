@@ -22,6 +22,8 @@ The values `auto`, `C`, `POSIX` and an empty value mean no preference, so the ut
 
 A configured language (priority 1) that has no catalogue falls back to English and prints one warning for the invocation. A locale from the operating system (priority 2) that has no catalogue falls back to English without a warning. The warning goes to standard error for commands that write JSON, so standard output stays valid JSON.
 
+The utility reads the command line before the configuration. The language from `output.language` therefore applies once the configuration is loaded. Help text, command-line errors and errors raised while the configuration loads use the operating-system locale, then English. This keeps `--help` working when the configuration file is damaged.
+
 ## What is translated
 
 - Messages of every command, including results, errors, warnings, prompts, reports and checklists.

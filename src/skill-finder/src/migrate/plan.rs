@@ -316,7 +316,7 @@ pub struct FsAction {
 pub enum IndexAction {
     /// Run an incremental build after the moves.
     IncrementalBuild,
-    /// Nothing moved, so no build runs.
+    /// Every skill stayed in place, so the build is skipped.
     #[default]
     None,
 }
@@ -470,7 +470,7 @@ pub struct Totals {
     pub move_scope: usize,
     /// Duplicate copies removed.
     pub remove_duplicate: usize,
-    /// Skills not moved.
+    /// Skills that stayed in place.
     pub not_moved: usize,
     /// Index additions.
     pub index_add: usize,

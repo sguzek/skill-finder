@@ -14,7 +14,7 @@ Source builds need Rust and native C/C++ build tools. Linux also needs the devel
 
 On Linux and macOS, the shell wrapper runs Cargo from `src/skill-finder`. Build separately for each target architecture.
 
-The locked non-Windows dependencies enable ONNX Runtime archive acquisition during compilation. Their archive table includes Linux GNU x64/ARM64 and Apple Silicon; it has no Intel macOS archive. Intel macOS and other unsupported archive targets require a compatible locally built ONNX Runtime, selected with `ORT_LIB_PATH` before Cargo runs. This is a separate native dependency build. Support depends on each target. Native Linux/macOS application builds have not been executed in the Windows validation environment; the shell installers have fixture-based placement checks.
+The locked non-Windows dependencies enable ONNX Runtime archive acquisition during compilation. Their archive table includes Linux GNU x64/ARM64 and Apple Silicon. Intel macOS and other unsupported archive targets require a compatible locally built ONNX Runtime, selected with `ORT_LIB_PATH` before Cargo runs. This is a separate native dependency build. Support depends on each target. Native Linux/macOS application builds have not been executed in the Windows validation environment; the shell installers have fixture-based placement checks.
 
 The Windows x64 executable includes ONNX Runtime and the Visual C++ runtime. Using the executable requires no companion DLLs or separately installed Visual C++ Redistributable. The first local index build still downloads and caches the embedding model.
 
@@ -44,7 +44,7 @@ The default skill package is `<install-root>/skills/skill-finder/`. It contains 
 
 After placement, use the installed executable to run `build --summary`, then verify the index with `stats` and a search.
 
-Run `./scripts/test-installers.ps1` to test Windows placement without companion DLLs. Supply `-ModelCacheDirectory` with a completed cache to also exercise local indexing and semantic search on the installed executable. Run `sh scripts/test-installers.sh` for Linux/macOS placement fixtures.
+Run `./scripts/test-installers.ps1` to test Windows placement of the executable alone. Supply `-ModelCacheDirectory` with a completed cache to also exercise local indexing and semantic search on the installed executable. Run `sh scripts/test-installers.sh` for Linux/macOS placement fixtures.
 
 ## Build the Windows executable from source
 
@@ -82,11 +82,11 @@ path = 'index/skill-finder.index.sqlite'
 
 The relative `index.path` is resolved from the configuration file's directory. This layout puts the database at `<application root>/index/skill-finder.index.sqlite` and model files at `<application root>/index/models`. With no explicit index path, the default is `<skills root>/skill-finder.index.sqlite`.
 
-To select a library for one session, resolve its path at runtime as in the PowerShell example. If the library moves, update any configured absolute paths and run `build` to refresh the stored skill locations. Root selection uses an explicit `--config` root, `SKILL_ROOT`, adjacent main/local settings, then the executable directory. Index selection uses CLI `--index-path` first; without it, the first applicable explicit-config index/root, `SKILL_ROOT` default, adjacent index/root, or executable-directory default wins. A higher-priority root supplies its default index before a lower-priority index setting. `--config PATH` selects one required explicit file and does not load a local overlay beside it. Use `--index-path PATH` for an exact writable database file, especially when the library is read-only.
+To select a library for one session, resolve its path at runtime as in the PowerShell example. If the library moves, update any configured absolute paths and run `build` to refresh the stored skill locations. Root selection uses an explicit `--config` root, `SKILL_ROOT`, adjacent main/local settings, then the executable directory. Index selection uses CLI `--index-path` first; without it, the first applicable explicit-config index/root, `SKILL_ROOT` default, adjacent index/root, or executable-directory default wins. A higher-priority root supplies its default index before a lower-priority index setting. `--config PATH` selects one required explicit file and loads only that file. Use `--index-path PATH` for an exact writable database file, especially when the library is read-only.
 
 ## Interface language
 
-Only the English message catalogue ships, and it is embedded in the executable, so no installation step is needed. To add or change a language without a rebuild, create a `locales` folder in the executable directory and put a file named `skill-finder.<code>.ftl` in it, for example `skill-finder.pl.ftl`. Messages there replace the embedded ones with the same identifiers. Select the language with `language` in the `[output]` section of `skill-finder.toml`. The [localization contract](skill-finder-specification/localization-contract.md) describes the file format and the fallback rules.
+The English message catalogue is embedded in the executable and works after installation. To add or change a language without a rebuild, create a `locales` folder in the executable directory and put a file named `skill-finder.<code>.ftl` in it, for example `skill-finder.pl.ftl`. Messages there replace the embedded ones with the same identifiers. Select the language with `language` in the `[output]` section of `skill-finder.toml`. The [localization contract](skill-finder-specification/localization-contract.md) describes the file format and the fallback rules.
 
 ## Build the first index and verify search
 

@@ -1,6 +1,6 @@
 //! Execution of a plan: runs exactly the plan's filesystem actions, in order.
 //!
-//! This is the only place in `migrate` that changes the disk. It makes no decisions of its own.
+//! This is the only place in `migrate` that changes the disk. It only carries out the plan.
 //! Every choice (what moves, where, what is a conflict) was made by `plan_build`, so a dry run
 //! that printed the plan told the truth about this run.
 //!

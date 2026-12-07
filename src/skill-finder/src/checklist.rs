@@ -2,9 +2,9 @@
 //!
 //! The user sees one row per skill and unticks the rows to leave out. The logic (cursor,
 //! ticks, scrolling window, screen lines) is kept free of terminal calls, so tests can check
-//! it with plain key events. Only [`run`], `interact` and `draw` touch the terminal. This file
-//! must not decide what a row means or what happens after confirmation. The `migrate` module
-//! does that and only receives the list of unticked pairs.
+//! it with plain key events. Only [`run`], `interact` and `draw` touch the terminal. The
+//! `migrate` module decides what a row means and what happens after confirmation. This file
+//! only returns the list of unticked pairs.
 
 use console::Term;
 use skill_finder::i18n::{msg, t};

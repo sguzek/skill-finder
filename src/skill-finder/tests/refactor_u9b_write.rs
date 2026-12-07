@@ -156,7 +156,7 @@ fn write_rejects_an_empty_record_list() {
 
 #[test]
 fn write_rejects_a_zero_length_vector() {
-    // A vector with no dimensions is not a storable embedding.
+    // An empty vector is rejected as an embedding.
     let (_dir, path) = temp_path();
     assert_eq!(
         write_error(

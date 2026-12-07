@@ -2,8 +2,8 @@
 //!
 //! Turns the raw merged settings (see `settings.rs`, which decides which file and path win)
 //! into a typed [`Config`] that the commands use. Its job is to check every value early and
-//! give one clear, localized error, so later code can trust the values. It must not read the
-//! environment or search for files itself: all location rules live in `settings.rs`.
+//! give one clear, localized error, so later code can trust the values. All location rules,
+//! including the environment and the search for files, live in `settings.rs`.
 
 use crate::i18n::{msg, t};
 use serde_json::Value;
@@ -19,8 +19,8 @@ pub struct Config {
     pub index_path: Option<PathBuf>,
     /// Absolute path to the skills repository.
     pub root: PathBuf,
-    /// Invocation visibility; root-only by default. It only filters results and does not change
-    /// how skills are embedded, so it is not part of the embedding identity.
+    /// Invocation visibility; root-only by default. It only filters results and leaves
+    /// the embedding of skills unchanged, so it is outside the embedding identity.
     pub root_only: bool,
     /// Agent scope selected by `--agent` for search; `None` selects global skills only.
     pub agent: Option<String>,

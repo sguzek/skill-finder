@@ -103,7 +103,7 @@ fn classify_lock_error(
 /// True when the file system cannot do file locks at all (for example some network disks).
 fn lock_is_unsupported(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::Unsupported
-        // Windows does not categorize ERROR_INVALID_FUNCTION or ERROR_NOT_SUPPORTED.
+        // Windows leaves ERROR_INVALID_FUNCTION and ERROR_NOT_SUPPORTED uncategorized.
         || cfg!(windows) && matches!(error.raw_os_error(), Some(1 | 50))
 }
 

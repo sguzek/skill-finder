@@ -12,7 +12,7 @@ fn path_args() -> [(&'static str, Arg); 1] {
 
 #[test]
 fn renders_named_argument_without_bidi_marks() {
-    let text = i18n::render(msg::ERR_NO_INDEX, &path_args());
+    let text = i18n::render(msg::ERRORS_NO_INDEX, &path_args());
     assert_eq!(text, NO_INDEX_EN);
     assert!(!text.contains('\u{2068}'));
 }
@@ -25,11 +25,17 @@ fn unknown_identifier_falls_back_to_the_identifier() {
 #[test]
 fn plural_selects_form_by_count() {
     assert_eq!(
-        i18n::render(msg::MIGRATE_SKILL_COUNT, &[("count", Arg::int(1))]),
+        i18n::render(
+            msg::MIGRATE_REPORT_TEXT_SKILL_COUNT,
+            &[("count", Arg::int(1))]
+        ),
         "1 skill"
     );
     assert_eq!(
-        i18n::render(msg::MIGRATE_SKILL_COUNT, &[("count", Arg::int(3))]),
+        i18n::render(
+            msg::MIGRATE_REPORT_TEXT_SKILL_COUNT,
+            &[("count", Arg::int(3))]
+        ),
         "3 skills"
     );
 }
@@ -38,11 +44,11 @@ fn plural_selects_form_by_count() {
 fn macro_renders_with_and_without_arguments() {
     let path = std::path::Path::new("C:\\x\\a.sqlite");
     assert_eq!(
-        i18n::t!(msg::ERR_NO_INDEX, path = path.display()),
+        i18n::t!(msg::ERRORS_NO_INDEX, path = path.display()),
         NO_INDEX_EN
     );
     assert_eq!(
-        i18n::t!(msg::MIGRATE_SKILL_COUNT, count = 3usize),
+        i18n::t!(msg::MIGRATE_REPORT_TEXT_SKILL_COUNT, count = 3usize),
         "3 skills"
     );
     assert_eq!(i18n::t!("plain-unknown"), "plain-unknown");
@@ -52,7 +58,7 @@ fn macro_renders_with_and_without_arguments() {
 fn unknown_language_behaves_like_english() {
     let localizer = Localizer::new("xx", None);
     assert_eq!(
-        localizer.render(msg::ERR_NO_INDEX, &path_args()),
+        localizer.render(msg::ERRORS_NO_INDEX, &path_args()),
         NO_INDEX_EN
     );
 }
@@ -61,7 +67,7 @@ fn unknown_language_behaves_like_english() {
 fn language_code_is_normalized() {
     let localizer = Localizer::new("EN_us.UTF-8", None);
     assert_eq!(
-        localizer.render(msg::ERR_NO_INDEX, &path_args()),
+        localizer.render(msg::ERRORS_NO_INDEX, &path_args()),
         NO_INDEX_EN
     );
 }
@@ -71,12 +77,12 @@ fn override_file_replaces_a_message() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
         dir.path().join("errors.en.ftl"),
-        "err-no-index = Missing { $path }\n",
+        "errors-no-index = Missing { $path }\n",
     )
     .unwrap();
     let localizer = Localizer::new("en", Some(dir.path()));
     assert_eq!(
-        localizer.render(msg::ERR_NO_INDEX, &path_args()),
+        localizer.render(msg::ERRORS_NO_INDEX, &path_args()),
         "Missing C:\\x\\a.sqlite"
     );
 }
@@ -86,12 +92,12 @@ fn override_file_adds_a_new_language() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
         dir.path().join("errors.pl.ftl"),
-        "err-no-index = Brak indeksu { $path }\n",
+        "errors-no-index = Brak indeksu { $path }\n",
     )
     .unwrap();
     let localizer = Localizer::new("pl_PL.UTF-8", Some(dir.path()));
     assert_eq!(
-        localizer.render(msg::ERR_NO_INDEX, &path_args()),
+        localizer.render(msg::ERRORS_NO_INDEX, &path_args()),
         "Brak indeksu C:\\x\\a.sqlite"
     );
 }
@@ -102,7 +108,10 @@ fn language_missing_a_message_falls_back_to_english() {
     fs::write(dir.path().join("errors.xx.ftl"), "other-id = Inny\n").unwrap();
     let localizer = Localizer::new("xx", Some(dir.path()));
     assert_eq!(
-        localizer.render(msg::MIGRATE_SKILL_COUNT, &[("count", Arg::int(2))]),
+        localizer.render(
+            msg::MIGRATE_REPORT_TEXT_SKILL_COUNT,
+            &[("count", Arg::int(2))]
+        ),
         "2 skills"
     );
     assert_eq!(localizer.render("other-id", &[]), "Inny");
@@ -111,15 +120,19 @@ fn language_missing_a_message_falls_back_to_english() {
 #[test]
 fn broken_override_entries_are_skipped_without_panic() {
     let dir = tempfile::tempdir().unwrap();
-    let broken = "err-no-index = { $path\nmigrate-skill-count = Skills: { $count }\n";
+    let broken =
+        "errors-no-index = { $path\nmigrate-report-text-skill-count = Skills: { $count }\n";
     fs::write(dir.path().join("broken.en.ftl"), broken).unwrap();
     let localizer = Localizer::new("en", Some(dir.path()));
     assert_eq!(
-        localizer.render(msg::ERR_NO_INDEX, &path_args()),
+        localizer.render(msg::ERRORS_NO_INDEX, &path_args()),
         NO_INDEX_EN
     );
     assert_eq!(
-        localizer.render(msg::MIGRATE_SKILL_COUNT, &[("count", Arg::int(2))]),
+        localizer.render(
+            msg::MIGRATE_REPORT_TEXT_SKILL_COUNT,
+            &[("count", Arg::int(2))]
+        ),
         "Skills: 2"
     );
 }

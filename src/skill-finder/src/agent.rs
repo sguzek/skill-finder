@@ -3,8 +3,8 @@
 //! An "agent" is a coding assistant (for example one that has its own skills folder). Its name
 //! is used as a key in the index, in the agent registry and in the `--agent` option. One rule
 //! in one place means that a name accepted by one part of the program is never refused by
-//! another. This module only checks the shape of a name. It does not check that the agent
-//! exists.
+//! another. This module only checks the shape of a name. Whether the agent exists is checked
+//! elsewhere.
 
 /// Returns whether `name` is a well-formed agent name: `[a-z0-9][a-z0-9-]*`.
 ///

@@ -6,7 +6,7 @@ One Rust command-line utility, `skill-finder`, prepares and searches a skill ind
 
 ## Scope and assumptions
 
-The skills repository contains folders with `SKILL.md` files. Indexing and querying run as separate operations of the same utility. Search uses an existing index and does not change it. The application exposes invalid input and unavailable dependencies clearly, while retaining a usable prior index after an unsuccessful rebuild.
+The skills repository contains folders with `SKILL.md` files. Indexing and querying run as separate operations of the same utility. Search uses an existing index and leaves it unchanged. The application exposes invalid input and unavailable dependencies clearly, while retaining a usable prior index after an unsuccessful rebuild.
 
 ## Read next
 
@@ -29,4 +29,4 @@ The skills repository contains folders with `SKILL.md` files. Indexing and query
 ## Informational material
 
 - [Multiple catalogue proposal](catalogue-search-proposal.md) describes advanced configuration, named and semantic area selection, and decisions required before implementation.
-- [Encoder benchmark results and measurement guide](encoder-benchmark-information.md) records experimental results and plain-language measurement explanations. This appendix is informational and does not define required behavior.
+- [Encoder benchmark results and measurement guide](encoder-benchmark-information.md) records experimental results and plain-language measurement explanations. This appendix is informational.

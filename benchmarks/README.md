@@ -1,6 +1,6 @@
 # Encoder benchmark
 
-Compare local encoders on the same frozen skill corpus and the same 24 labelled queries. The default suite includes MiniLM, BGE-small, and BGE-base; `--expanded` selects the 15 previously listed encoders with 768 or 1024 output dimensions. This is a standalone Python experiment using FastEmbed's ONNX models; it does not change either Rust crate, production configuration, or the published index.
+Compare local encoders on the same frozen skill corpus and the same 24 labelled queries. The default suite includes MiniLM, BGE-small, and BGE-base; `--expanded` selects the 15 previously listed encoders with 768 or 1024 output dimensions. This is a standalone Python experiment using FastEmbed's ONNX models; it leaves both Rust crates, the production configuration, and the published index unchanged.
 
 The cases cover code versus CV review, paraphrases, related intents, and Business Central tasks. Labels are **provisional assistant-authored development judgments**. Review `cases.json` before making a model choice. Relevant grades are 2 (primary) and 1 (useful alternative). Unjudged skills count as nonrelevant. Each labelled name must resolve to exactly one corpus record; stale or ambiguous labels fail before model loading. Queries contain already-normalized plain prose.
 
@@ -19,9 +19,9 @@ python benchmarks/encoder_benchmark.py run `
   --output temp/encoder-benchmark/comparison.json
 ```
 
-The snapshot accepts a standalone schema-3 JSON file through `--index-dir`, including a copied file with any filename and no companion manifest. When given a directory, it prefers `index.json`; if that file is absent, it accepts the legacy schema-1/2 `skills.json` and `manifest.json` pair and verifies its checksum. An invalid selected file fails without falling back to legacy data. All formats must have a matching nonempty record count, unique paths, and prepared text; schema 3 also requires absolute forward-slash source paths. It copies exact indexed `embedding_text`, which freezes the corpus. The frozen corpus retains the existing `manifest` metadata and `records` layout; its `source_index_sha256` fingerprints the complete schema-3 source file or legacy `skills.json` bytes. Existing snapshots and JSON reports are never overwritten. Use a new output filename for each run. Frozen skill text, downloaded models, and reports stay in ignored project `temp/encoder-benchmark/`; downloads contain public model artifacts, while skill text is encoded locally.
+The snapshot accepts a standalone schema-3 JSON file through `--index-dir`, including a copied file with any filename, alone. When given a directory, it prefers `index.json`; if that file is absent, it accepts the legacy schema-1/2 `skills.json` and `manifest.json` pair and verifies its checksum. An invalid selected file fails. All formats must have a matching nonempty record count, unique paths, and prepared text; schema 3 also requires absolute forward-slash source paths. It copies exact indexed `embedding_text`, which freezes the corpus. The frozen corpus retains the existing `manifest` metadata and `records` layout; its `source_index_sha256` fingerprints the complete schema-3 source file or legacy `skills.json` bytes. Existing snapshots and JSON reports are never overwritten. Use a new output filename for each run. Frozen skill text, downloaded models, and reports stay in ignored project `temp/encoder-benchmark/`; downloads contain public model artifacts, while skill text is encoded locally.
 
-To reuse the existing MiniLM cache without modifying it, add `--seed-minilm-cache './skills/.index/models/all-MiniLM-L6-v2'`. This copies the Hugging Face model repository into the experiment cache. Subsequent runs can use `--offline`. Otherwise FastEmbed may download missing models. Use `--models sentence-transformers/all-MiniLM-L6-v2` for a baseline-only run. The default suite uses three models, four CPU threads, and cutoff 10; `--threads` and `--k` override the latter settings.
+To reuse the existing MiniLM cache and leave it unchanged, add `--seed-minilm-cache './skills/.index/models/all-MiniLM-L6-v2'`. This copies the Hugging Face model repository into the experiment cache. Subsequent runs can use `--offline`. Otherwise FastEmbed may download missing models. Use `--models sentence-transformers/all-MiniLM-L6-v2` for a baseline-only run. The default suite uses three models, four CPU threads, and cutoff 10; `--threads` and `--k` override the latter settings.
 
 Run the expanded suite with:
 
@@ -57,7 +57,7 @@ The benchmark uses `query_embed` and `passage_embed` so that Jina v3 selects its
 
 Sources: [BGE](https://bge-model.com/Introduction/retrieval_demo.html), [Snowflake](https://huggingface.co/Snowflake/snowflake-arctic-embed-m), [Mixedbread](https://huggingface.co/mixedbread-ai/mxbai-embed-large-v1), [Nomic](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5), [E5](https://huggingface.co/intfloat/multilingual-e5-large), [Jina v3](https://huggingface.co/jinaai/jina-embeddings-v3), [EmbeddingGemma ONNX](https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX), [Qwen ONNX](https://huggingface.co/Qdrant/Qwen3-Embedding-0.6B-onnx).
 
-The benchmark uses cosine similarity and deterministic name/path ties, matching finder ranking behavior. Effective FastEmbed tokenizer limits differ and are reported as measured. These can be below the advertised upstream context: the tested Snowflake `m-long` export has both `model_max_length: 8192` and `max_length: 512`, and FastEmbed 0.9.0 chooses 512. The benchmark leaves those defaults intact and reports the actual limit. No text summarization, chunking, reranker, or threshold is applied in this experiment. Results characterize the recorded FastEmbed/ONNX exports and their built-in pooling.
+The benchmark uses cosine similarity and deterministic name/path ties, matching finder ranking behavior. Effective FastEmbed tokenizer limits differ and are reported as measured. These can be below the advertised upstream context: the tested Snowflake `m-long` export has both `model_max_length: 8192` and `max_length: 512`, and FastEmbed 0.9.0 chooses 512. The benchmark leaves those defaults intact and reports the actual limit. Ranking in this experiment uses cosine similarity alone. Results characterize the recorded FastEmbed/ONNX exports and their built-in pooling.
 
 The JSON report contains:
 
@@ -65,7 +65,7 @@ The JSON report contains:
 - Hard-negative pair accuracy: the fraction of labelled relevant/negative pairs in the correct order, computed over the full ranking. Aggregate values are query-macro averages.
 - Top ten results per query and full-ranking positions for every judged skill, including distractors outside the top ten.
 - Five measured trials per query after three warmups (120 observations for the 24-query suite), recording every trial and median/nearest-rank p95 latency for both encoding and encoding-plus-ranking. `--query-repeats` changes the trial count.
-- Separate acquisition, local model load, corpus encoding, query evaluation, and diagnostic times, plus total wall time with and without acquisition. Downloads/cache lookup happen before local load and inference timers; the inference instance loads from the acquired directory without network access. Total includes diagnostic hashing and token counting, while the dedicated inference phase timings exclude them.
+- Separate acquisition, local model load, corpus encoding, query evaluation, and diagnostic times, plus total wall time with and without acquisition. Downloads/cache lookup happen before local load and inference timers; the inference instance loads from the acquired directory offline. Total includes diagnostic hashing and token counting, while the dedicated inference phase timings exclude them.
 - Unpadded, untruncated input token lengths and the number of skills exceeding each model's limit, measured on a tokenizer copy.
 - Corpus, cases, runner, and actual model artifact SHA-256 hashes; package versions, CPU thread setting, model snapshot revision, and query prefixes. MiniLM also reports vector agreement with the Rust-published baseline when applicable.
 
@@ -76,10 +76,10 @@ A Markdown table is updated alongside the JSON report after each completed model
 `rerank_benchmark.py` extends this experiment without changing `encoder_benchmark.py`. It compares four kinds of candidate on the same frozen corpus:
 
 - **dense**: asymmetric bi-encoders, where the request and the description get different prefixes or instructions. The list includes BGE-small (baseline), Snowflake Arctic xs and s, quantized Nomic, Granite small, EmbeddingGemma and the quantized Qwen3-Embedding-0.6B. Qwen accepts a named instruction through `@match-skill`.
-- **rerank**: cross-encoders that read the request and one description together. They rescore the dense top 20 (`--rerank-n`) and need no index time.
+- **rerank**: cross-encoders that read the request and one description together. They rescore the dense top 20 (`--rerank-n`) and run at query time.
 - **late**: ColBERT-style token-level matching over the whole corpus. This makes indexing slower and the index larger.
 - **bm25**: a keyword control fused with the dense ranking.
-- **judge** (optional, `--llm-rerank`): the small Qwen3 reranker, scored through yes/no probabilities. It needs `torch` and `transformers`, which are not in `requirements.txt`.
+- **judge** (optional, `--llm-rerank`): the small Qwen3 reranker, scored through yes/no probabilities. It needs `torch` and `transformers`, Install them separately from `requirements.txt`.
 
 Each second-stage candidate reports its own order and a reciprocal-rank-fusion order with the dense ranking (`+rrf`).
 
@@ -110,7 +110,7 @@ python benchmarks/rerank_benchmark.py run --continue-on-error --max-estimated-se
 
 **Estimate before the full run.** Every run first probes each candidate on `min(5, ceil(5% of the corpus))` skills, which is always fewer than six, after one warmup. It prints load time, seconds per skill, estimated index time for the corpus and for `--target-skills` (default 500), estimated evaluation time, memory, and whether the candidate fits the budgets (`--index-budget-seconds` 120, `--memory-budget-mb` 4096). `--dry-run` stops after this and writes only `<output>.dryrun.json`. `--max-estimated-seconds` skips a candidate whose estimated corpus index time is above the limit and records the skip. Rerankers are probed on five request and description pairs. Estimates extrapolate linearly from a few skills, so use them to rank candidates by cost and to catch unusable ones. In the recorded run, measured indexing took 1.1 to 1.7 times the estimate for the slower dense models, about 4 to 5 times for the fastest small models, and about 9 to 10 times for the late-interaction models.
 
-**Cases.** `cases_rerank.json` adds 53 provisional, assistant-authored cases: vague short requests, topic versus intent, paraphrases with no shared words, multi-intent requests, asymmetry probes (very long and one-word requests) and six no-match requests. No-match cases list no relevant skill and feed only the cutoff measurement. Review the labels before choosing a model.
+**Cases.** `cases_rerank.json` adds 53 provisional, assistant-authored cases: vague short requests, topic versus intent, paraphrases with different words, multi-intent requests, asymmetry probes (very long and one-word requests) and six no-match requests. No-match cases list no relevant skill and feed only the cutoff measurement. Review the labels before choosing a model.
 
 **Cutoff.** For each candidate the report picks the score threshold that best keeps relevant results and drops filler results, and shows how many no-match requests then return nothing. The threshold is tuned on the same cases, so treat it as a direction. Reciprocal-rank-fusion views have no comparable score and show `n/a`.
 

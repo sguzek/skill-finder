@@ -1,5 +1,5 @@
 # skill-finder interface text, language `pl`.
-# One section per former source module; identifiers keep their module prefix.
+# One section per source module; identifiers keep their module prefix.
 
 ## app
 
@@ -53,34 +53,34 @@ embed-query-failed = Lokalny model nie zdołał osadzić zapytania. Sprawdź pli
 
 ## errors
 
-err-missing-query = Żądanie nie zawiera pola "query". Dodaj je, na przykład { "{" }"query": "code review"{ "}" }.
-err-empty-query = Zapytanie wyszukiwania jest puste. Po usunięciu znaków formatujących, znaków interpunkcyjnych i dodatkowych spacji nic nie zostaje do wyszukania. Wyślij zapytanie z co najmniej jednym słowem, na przykład { "{" }"query": "code review"{ "}" }.
-err-no-command-query = Nie podano zapytania wyszukiwania. Uruchom: skill-finder search "code review" albo wyślij żądanie JSON na standardowe wejście.
-err-invalid-json = Żądanie nie jest poprawnym JSON ({ $detail }). Wyślij jeden obiekt żądania JSON albo niepustą tablicę żądań wyszukiwania, na przykład [{ "{" }"query":"code review"{ "}" },{ "{" }"query":"write tests"{ "}" }].
-err-invalid-top-level = Żądanie musi być obiektem JSON albo niepustą tablicą żądań wyszukiwania. Wyślij { "{" }"query":"code review"{ "}" } albo ["code review","write tests"].
-err-empty-batch = Zbiór wyszukiwań jest pusty. Dodaj do tablicy co najmniej jedno zapytanie tekstowe albo obiekt żądania wyszukiwania.
-err-invalid-batch-entry = Element zbioru { $position }: oczekiwano zapytania tekstowego albo obiektu żądania wyszukiwania. Zastąp ten element tekstem albo obiektem zawierającym query.
-err-top-n = Wartość top_n to { $value }, ale musi to być liczba całkowita od 1 do 100. Wyślij wartość z tego zakresu albo pomiń top_n, aby użyć wartości domyślnej { $default }.
-err-unknown-tool = Narzędzie "{ $value }" nie jest obsługiwane. Ta wyszukiwarka obsługuje "skill_search". Użyj tej wartości albo pomiń pole "tool".
-err-no-index = Nie znaleziono indeksu umiejętności w { $path }. Najpierw zbuduj indeks, uruchamiając: skill-finder build
-err-selected-missing = Nie można odczytać wybranego pliku indeksu w { $path }. Sprawdź ścieżkę i uprawnienia pliku albo zbuduj indeks, uruchamiając: skill-finder build --index-path "{ $path }"
-err-index-file = Nie można odczytać wybranego pliku indeksu w { $path } albo zawiera on nieprawidłowe metadane. Sprawdź plik i uprawnienia albo zbuduj indeks ponownie, uruchamiając: skill-finder build --index-path "{ $path }"
-err-selected-database-schema = Wybrana baza danych w { $path } używa wersji schematu aplikacji { $version }, ale ta wyszukiwarka wymaga wersji { $expected }. Zbuduj ją ponownie, uruchamiając: skill-finder build --index-path "{ $path }"
-err-capability = Wyszukiwarka nie może odczytać { $path }, ponieważ wymagana funkcja { $capability } jest niedostępna. Zainstaluj zgodną wersję skill-finder z sqlite-vec 0.1.9, a następnie spróbuj ponownie. Baza danych nie została zmieniona.
-err-vector-version = Baza danych w { $path } wymaga sqlite-vec { $required }, ale ta wyszukiwarka zawiera { $available }. Użyj wersji skill-finder z zapisaną wersją rozszerzenia albo zbuduj bazę danych ponownie, używając zgodnej wersji skill-finder.
-err-recovery = Baza danych w { $path } nie jest kompletną, samodzielną migawką i nie można jej bezpiecznie otworzyć tylko do odczytu. Zbuduj ją ponownie, uruchamiając: skill-finder build --index-path "{ $path }". Wyszukiwarka nie odtworzy dzienników i nie zmieni bazy danych.
-err-selected-records = Wybrany plik indeksu w { $path } zawiera nieprawidłowe rekordy umiejętności. Zbuduj go ponownie, uruchamiając: skill-finder build --index-path "{ $path }"
-err-identity-mismatch = Indeks w { $path } zbudowała inna wersja skill-finder albo inny koder, więc nie można go przeszukiwać. Zbuduj go ponownie, uruchamiając: skill-finder rebuild --index-path "{ $path }"
-err-missing-model = Lokalny model osadzania "{ $model }" jest niedostępny w { $path }. Pobierz go, uruchamiając: skill-finder build
-err-unknown-agent = Agent "{ $value }" nie jest obsługiwany. Użyj jednego z: { $list } albo pomiń pole "agent", aby przeszukać tylko umiejętności globalne.
-err-none-indexed = (brak zaindeksowanych)
-err-rebuild-missing-source = Umiejętność "{ $name }" została usunięta z indeksu, ponieważ jej pliku już nie ma: { $path }
-err-rebuild-invalid-source = Umiejętność "{ $name }" została usunięta z indeksu, ponieważ { $path } nie jest już prawidłową umiejętnością: { $reason }
-err-no-valid-rebuild-skills = Żadna zapisana umiejętność nie jest już prawidłowa, więc nic nie zmieniono i zachowano poprzedni indeks. Uruchom: skill-finder build
-err-stats-identity-warning = ostrzeżenie: ten indeks zbudował inny koder, więc wyszukiwanie nie może go użyć. Aby osadzić go ponownie, uruchom: skill-finder rebuild --index-path "{ $path }"
-err-index-lock-busy = Na tym indeksie trwa już inne budowanie skill-finder (plik blokady { $path }). Nic nie zmieniono. Poczekaj na jego zakończenie, a następnie uruchom polecenie ponownie.
-err-model-lock-busy = Inne budowanie skill-finder pobiera model (plik blokady { $path }). Nic nie zmieniono. Poczekaj na jego zakończenie, a następnie uruchom polecenie ponownie.
-err-unsupported-lock = System plików w { $path } nie obsługuje blokad plików, więc skill-finder nie może tu budować. Użyj --index-path, aby wybrać folder na dysku lokalnym.
+errors-missing-query = Żądanie nie zawiera pola "query". Dodaj je, na przykład { "{" }"query": "code review"{ "}" }.
+errors-empty-query = Zapytanie wyszukiwania jest puste. Po usunięciu znaków formatujących, znaków interpunkcyjnych i dodatkowych spacji nic nie zostaje do wyszukania. Wyślij zapytanie z co najmniej jednym słowem, na przykład { "{" }"query": "code review"{ "}" }.
+errors-no-command-query = Nie podano zapytania wyszukiwania. Uruchom: skill-finder search "code review" albo wyślij żądanie JSON na standardowe wejście.
+errors-invalid-json = Żądanie nie jest poprawnym JSON ({ $detail }). Wyślij jeden obiekt żądania JSON albo niepustą tablicę żądań wyszukiwania, na przykład [{ "{" }"query":"code review"{ "}" },{ "{" }"query":"write tests"{ "}" }].
+errors-invalid-top-level = Żądanie musi być obiektem JSON albo niepustą tablicą żądań wyszukiwania. Wyślij { "{" }"query":"code review"{ "}" } albo ["code review","write tests"].
+errors-empty-batch = Zbiór wyszukiwań jest pusty. Dodaj do tablicy co najmniej jedno zapytanie tekstowe albo obiekt żądania wyszukiwania.
+errors-invalid-batch-entry = Element zbioru { $position }: oczekiwano zapytania tekstowego albo obiektu żądania wyszukiwania. Zastąp ten element tekstem albo obiektem zawierającym query.
+errors-top-n = Wartość top_n to { $value }, ale musi to być liczba całkowita od 1 do 100. Wyślij wartość z tego zakresu albo pomiń top_n, aby użyć wartości domyślnej { $default }.
+errors-unknown-tool = Narzędzie "{ $value }" nie jest obsługiwane. Ta wyszukiwarka obsługuje "skill_search". Użyj tej wartości albo pomiń pole "tool".
+errors-no-index = Nie znaleziono indeksu umiejętności w { $path }. Najpierw zbuduj indeks, uruchamiając: skill-finder build
+errors-selected-missing = Nie można odczytać wybranego pliku indeksu w { $path }. Sprawdź ścieżkę i uprawnienia pliku albo zbuduj indeks, uruchamiając: skill-finder build --index-path "{ $path }"
+errors-index-file = Nie można odczytać wybranego pliku indeksu w { $path } albo zawiera on nieprawidłowe metadane. Sprawdź plik i uprawnienia albo zbuduj indeks ponownie, uruchamiając: skill-finder build --index-path "{ $path }"
+errors-selected-database-schema = Wybrana baza danych w { $path } używa wersji schematu aplikacji { $version }, ale ta wyszukiwarka wymaga wersji { $expected }. Zbuduj ją ponownie, uruchamiając: skill-finder build --index-path "{ $path }"
+errors-capability = Wyszukiwarka nie może odczytać { $path }, ponieważ wymagana funkcja { $capability } jest niedostępna. Zainstaluj zgodną wersję skill-finder z sqlite-vec 0.1.9, a następnie spróbuj ponownie. Baza danych nie została zmieniona.
+errors-vector-version = Baza danych w { $path } wymaga sqlite-vec { $required }, ale ta wyszukiwarka zawiera { $available }. Użyj wersji skill-finder z zapisaną wersją rozszerzenia albo zbuduj bazę danych ponownie, używając zgodnej wersji skill-finder.
+errors-recovery = Baza danych w { $path } nie jest kompletną, samodzielną migawką i nie można jej bezpiecznie otworzyć tylko do odczytu. Zbuduj ją ponownie, uruchamiając: skill-finder build --index-path "{ $path }". Wyszukiwarka nie odtworzy dzienników i nie zmieni bazy danych.
+errors-selected-records = Wybrany plik indeksu w { $path } zawiera nieprawidłowe rekordy umiejętności. Zbuduj go ponownie, uruchamiając: skill-finder build --index-path "{ $path }"
+errors-identity-mismatch = Indeks w { $path } zbudowała inna wersja skill-finder albo inny koder, więc nie można go przeszukiwać. Zbuduj go ponownie, uruchamiając: skill-finder rebuild --index-path "{ $path }"
+errors-missing-model = Lokalny model osadzania "{ $model }" jest niedostępny w { $path }. Pobierz go, uruchamiając: skill-finder build
+errors-unknown-agent = Agent "{ $value }" nie jest obsługiwany. Użyj jednego z: { $list } albo pomiń pole "agent", aby przeszukać tylko umiejętności globalne.
+errors-none-indexed = (brak zaindeksowanych)
+errors-rebuild-missing-source = Umiejętność "{ $name }" została usunięta z indeksu, ponieważ jej pliku już nie ma: { $path }
+errors-rebuild-invalid-source = Umiejętność "{ $name }" została usunięta z indeksu, ponieważ { $path } nie jest już prawidłową umiejętnością: { $reason }
+errors-no-valid-rebuild-skills = Żadna zapisana umiejętność nie jest już prawidłowa, więc nic nie zmieniono i zachowano poprzedni indeks. Uruchom: skill-finder build
+errors-stats-identity-warning = ostrzeżenie: ten indeks zbudował inny koder, więc wyszukiwanie nie może go użyć. Aby osadzić go ponownie, uruchom: skill-finder rebuild --index-path "{ $path }"
+errors-index-lock-busy = Na tym indeksie trwa już inne budowanie skill-finder (plik blokady { $path }). Nic nie zmieniono. Poczekaj na jego zakończenie, a następnie uruchom polecenie ponownie.
+errors-model-lock-busy = Inne budowanie skill-finder pobiera model (plik blokady { $path }). Nic nie zmieniono. Poczekaj na jego zakończenie, a następnie uruchom polecenie ponownie.
+errors-unsupported-lock = System plików w { $path } nie obsługuje blokad plików, więc skill-finder nie może tu budować. Użyj --index-path, aby wybrać folder na dysku lokalnym.
 
 ## granite
 
@@ -513,7 +513,7 @@ migrate-registry-write-failed = Nie można zapisać { $path }: { $error }
 
 ## migrate-report_text
 
-migrate-skill-count =
+migrate-report-text-skill-count =
     { $count ->
         [one] { $count } umiejętność
         [few] { $count } umiejętności
@@ -539,10 +539,10 @@ migrate-report-text-selection-all = wszystkie umiejętności; bez --regex
 migrate-report-text-selection-regex = nazwy pasujące do "{ $pattern }"
 migrate-report-text-selection-regex-exclude = nazwy niepasujące do "{ $pattern }"
 migrate-report-text-selection-title = Wybór ({ $selection })
-migrate-report-text-move-global-title = Przeniesienie do globalnego folderu głównego ({ migrate-skill-count })
-migrate-report-text-move-scope-title = Przeniesienie do zakresów agentów ({ migrate-skill-count })
-migrate-report-text-remove-title = Usunięcie ({ migrate-skill-count })
-migrate-report-text-not-moved-title = Nie przeniesiono ({ migrate-skill-count })
+migrate-report-text-move-global-title = Przeniesienie do globalnego folderu głównego ({ migrate-report-text-skill-count })
+migrate-report-text-move-scope-title = Przeniesienie do zakresów agentów ({ migrate-report-text-skill-count })
+migrate-report-text-remove-title = Usunięcie ({ migrate-report-text-skill-count })
+migrate-report-text-not-moved-title = Nie przeniesiono ({ migrate-report-text-skill-count })
 migrate-report-text-other-title = Inne zmiany
 migrate-report-text-index-title = Indeks ({ $mode })
 migrate-report-text-index-mode-incremental = przyrostowo; bez pobierania modelu

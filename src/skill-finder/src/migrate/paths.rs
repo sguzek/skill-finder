@@ -89,7 +89,7 @@ fn reparse_point(meta: &std::fs::Metadata) -> bool {
     meta.file_attributes() & 0x400 != 0
 }
 
-/// Other systems have no junctions. Symbolic links are found by the check above.
+/// Only Windows has junctions. Symbolic links are found by the check above.
 #[cfg(not(windows))]
 fn reparse_point(_meta: &std::fs::Metadata) -> bool {
     false
@@ -102,7 +102,7 @@ pub fn is_absolute_value(value: &str) -> bool {
     !value.is_empty() && Path::new(value).is_absolute()
 }
 
-/// Normal display form of a path: no extended-length prefix.
+/// Normal display form of a path, with the extended-length prefix removed.
 pub fn display(path: &Path) -> String {
     strip_verbatim(path).to_string_lossy().into_owned()
 }

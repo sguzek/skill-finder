@@ -8,9 +8,9 @@
 //! The words of the help come from the language catalogue (`i18n`), looked up by message id.
 //! This module only chooses, orders and wraps them.
 //!
-//! "Pure" means that it prints nothing, reads no files and does not touch the network. It
-//! returns a `String`, and `main.rs` prints it. Help must work with no index, no model and no
-//! configuration, so it can never depend on them.
+//! "Pure" means that it only builds text from its arguments. It returns a `String`, and
+//! `main.rs` prints it. Help works with a missing index, model and configuration, so it
+//! never depends on them.
 
 use crate::i18n::{msg, t};
 
@@ -224,7 +224,7 @@ pub fn option_takes_value(option: &str) -> bool {
 /// Detect a help flag without treating recognized option values as flags.
 ///
 /// The value of an option such as `--description` may be any text, even `--help`. Such a value
-/// must not open the help page, so a word that follows a value option is skipped.
+/// is plain data, so a word that follows a value option is skipped.
 pub fn requested(args: &[String]) -> bool {
     let names = value_options(topic(args));
     let names = names.as_slice();
@@ -305,8 +305,7 @@ pub fn topic(args: &[String]) -> Option<&str> {
 /// help and `migrate`, the agent folder list and examples. The text is assembled first and
 /// wrapped once at the end, so every line obeys one width rule.
 pub fn render(command: Option<&str>) -> String {
-    // Flat dispatch: the match below only picks the help text of the command; there is no
-    // other logic.
+    // Flat dispatch: the match below only picks the help text of the command.
     let mut output = t!(msg::HELP_HEADER);
     output.push_str("\n\n");
     output.push_str(&t!(command_help_id(command)));
@@ -335,7 +334,7 @@ fn command_help_id(command: Option<&str>) -> &'static str {
 }
 
 /// The examples block. Only global help and `migrate` have one. Other pages are short enough
-/// without it.
+/// to read at a glance.
 fn examples_section(command: Option<&str>) -> String {
     let id = match command {
         None => msg::HELP_EXAMPLES,
@@ -372,8 +371,8 @@ fn options_section(command: Option<&str>) -> String {
 
 /// Wraps the whole help text to `HELP_WIDTH` and ends it with one newline.
 ///
-/// The catalogue texts are written as long lines. Wrapping here, and not in the catalogue,
-/// means that translators do not have to count characters.
+/// The catalogue texts are written as long lines. This function does the wrapping, so
+/// translators can write each text as one line.
 fn format_help(text: &str) -> String {
     let lines = text.lines().flat_map(format_line).collect::<Vec<_>>();
     format!("{}\n", lines.join("\n"))
@@ -399,7 +398,7 @@ fn format_line(line: &str) -> Vec<String> {
 }
 
 /// Splits a definition line into its prefix (indent and term, with the gap) and its body.
-/// Returns `None` for a line that has no two-space gap.
+/// Returns `None` for a line that lacks a two-space gap.
 fn definition(line: &str) -> Option<(&str, &str)> {
     let (_, body) = line.trim_start().split_once("  ")?;
     let body = body.trim_start();
@@ -407,7 +406,7 @@ fn definition(line: &str) -> Option<(&str, &str)> {
 }
 
 /// Breaks text into lines no wider than `HELP_WIDTH`, with a first-line and a later-line indent.
-/// A single word longer than the width is kept whole and is not split.
+/// A single word longer than the width is kept whole on its own line.
 fn wrap_words(text: &str, first: &str, continuation: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let mut current = first.to_owned();
