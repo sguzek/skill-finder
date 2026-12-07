@@ -1,4 +1,9 @@
 //! Deterministic cosine ranking for a validated skill snapshot.
+//!
+//! Takes the query vector and the stored skill records and returns the best matches. The
+//! ranking must be deterministic: the same index and query always give the same list in the
+//! same order, so agents and tests can rely on it. Ties are therefore broken by name, then
+//! file. This file does no model work and no file access. It only scores, filters and orders.
 
 use crate::i18n::{msg, t};
 use regex::Regex;
@@ -20,7 +25,7 @@ pub struct SearchResult {
     #[serde(rename = "skill_file_location")]
     pub file: String,
     /// Cosine similarity, clamped to the inclusive range from zero to one.
-    #[serde(rename = "query_skill_similarity_score")]
+    #[serde(rename = "skill_relevance_score")]
     pub score: f64,
     /// Agent scope of the record; omitted from JSON for global records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -28,6 +33,9 @@ pub struct SearchResult {
 }
 
 /// Ranks every record by cosine similarity, then applies the requested result cap.
+///
+/// Any bad vector (wrong size, non-finite number) is an error and not a skipped record: a
+/// damaged index should be seen, not hidden.
 pub fn rank(
     query: &[f32],
     records: &[crate::snapshot::SkillRecord],
@@ -78,6 +86,8 @@ fn check_record(query: &[f32], record: &crate::snapshot::SkillRecord) -> Result<
 }
 
 /// Orders by descending score, then by name and file bytes.
+// `total_cmp` gives a full order for floating-point numbers, so sorting cannot panic or
+// depend on input order. Byte comparison of names does not depend on the user's locale.
 fn score_order(left: &SearchResult, right: &SearchResult) -> std::cmp::Ordering {
     right
         .score
@@ -95,6 +105,9 @@ fn ranked_order(left: &(SearchResult, bool), right: &(SearchResult, bool)) -> st
 }
 
 /// Ranks all records with literal skill-name matches before semantic results.
+///
+/// If a user types a skill's exact name, that skill must come first even when its meaning
+/// score is lower.
 ///
 /// Scores remain cosine similarities; `top_n` is applied after literal priority
 /// and the stable score/name/file ordering.
@@ -147,6 +160,8 @@ pub fn rank_query_selected(
 
 /// Select the visible records: root/all filter, then global plus the agent's records,
 /// then hide each global record whose name an agent record of the selection shares.
+// Why an agent record hides the global one with the same name: an agent-specific skill
+// overrides the global skill for that agent, so the agent must not see both.
 pub fn select_records<'a>(
     records: &'a [crate::snapshot::SkillRecord],
     root_only: bool,
@@ -228,12 +243,15 @@ pub fn literal_name_match(query: &str, name: &str) -> bool {
     })
 }
 
+/// Whether `value` can be part of a skill name. A name only counts as mentioned when it is
+/// not glued to more name characters (so `test` does not match inside `latest`).
 fn is_name_char(value: char) -> bool {
     static NAME_CHAR: OnceLock<Regex> = OnceLock::new();
     let matcher = NAME_CHAR.get_or_init(|| Regex::new(r"\A[\p{L}\p{N}\p{M}_:-]\z").unwrap());
     matcher.is_match(value.encode_utf8(&mut [0; 4]))
 }
 
+/// NFC and lowercase, so `Café` typed with a combining accent still matches `café`.
 fn normalize_name(value: &str) -> String {
     value
         .nfc()
@@ -244,6 +262,9 @@ fn normalize_name(value: &str) -> String {
 }
 
 /// Merges per-query results by file, retaining maximum scores and literal priority.
+///
+/// Used when one request has several queries: a skill found by more than one query is listed
+/// once, with its best score.
 ///
 /// Each batch is assumed to contain results from the same published snapshot;
 /// there is no global result cap or backfill after deduplication.
@@ -293,6 +314,9 @@ fn keep_higher_score(current: &mut SearchResult, score: f64) {
     }
 }
 
+/// Cosine similarity of two vectors, in `f64` to limit rounding error. A zero vector scores 0
+/// (the formula would divide by zero). Negative values are clamped to 0, so that scores keep
+/// the published range from zero to one.
 fn cosine(left: &[f32], right: &[f32]) -> f64 {
     let mut dot = 0.0_f64;
     let mut left_norm = 0.0_f64;

@@ -1,9 +1,15 @@
 //! Finder configuration loading and validation.
+//!
+//! Turns the raw merged settings (see `settings.rs`, which decides which file and path win)
+//! into a typed [`Config`] that the commands use. Its job is to check every value early and
+//! give one clear, localized error, so later code can trust the values. It must not read the
+//! environment or search for files itself: all location rules live in `settings.rs`.
 
 use crate::i18n::{msg, t};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
+/// Result limit used when the configuration does not set `output.max_results_default`.
 const DEFAULT_MAX_RESULTS: usize = 5;
 
 /// Effective finder configuration.
@@ -13,7 +19,8 @@ pub struct Config {
     pub index_path: Option<PathBuf>,
     /// Absolute path to the skills repository.
     pub root: PathBuf,
-    /// Invocation visibility; root-only by default and excluded from embedding identity.
+    /// Invocation visibility; root-only by default. It only filters results and does not change
+    /// how skills are embedded, so it is not part of the embedding identity.
     pub root_only: bool,
     /// Agent scope selected by `--agent` for search; `None` selects global skills only.
     pub agent: Option<String>,
@@ -64,7 +71,8 @@ impl Config {
         crate::settings::default_index_in(&self.root)
     }
 
-    /// Return the application-owned encoder identity.
+    /// Return the identity of the built-in model: model name, vector size and preprocessing
+    /// version. The index stores it, and a search refuses an index built with another one.
     pub fn identity(&self) -> Value {
         crate::granite::identity()
     }
@@ -96,6 +104,8 @@ pub fn output_language(values: &toml::Value) -> Result<Option<String>, String> {
         .ok_or_else(|| t!(msg::CONFIG_LANGUAGE_INVALID))
 }
 
+/// Checks the settings this program owns and returns the default result limit.
+/// ("Consumed" means the program reads these keys; other tables belong to other commands.)
 fn parse_consumed(value: &toml::Value) -> Result<usize, String> {
     let Some(root_table) = value.as_table() else {
         return Err(t!(msg::CONFIG_ROOT_NOT_TABLE));
@@ -132,10 +142,12 @@ fn max_results_value(value: &toml::Value) -> Result<usize, String> {
     usize::try_from(integer).map_err(|_| max_results_invalid())
 }
 
+/// The one message for every kind of bad limit (wrong type, negative, too large for `usize`).
 fn max_results_invalid() -> String {
     t!(msg::CONFIG_MAX_RESULTS_INVALID)
 }
 
+/// Returns table `name` from the root, `None` when absent, or an error when it is not a table.
 fn consumed_section<'a>(
     root: &'a toml::map::Map<String, toml::Value>,
     name: &str,

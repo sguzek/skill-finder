@@ -1,4 +1,12 @@
-//! The built-in local encoder used by index writers.
+//! The built-in local model that turns skill text into vectors, and its download.
+//!
+//! The index stores one vector per skill. Search compares a query vector with these. The
+//! indexer is the only part of the program that may download the model or change its files.
+//! Search must never download it (the specification requires this), so no search code calls
+//! the download path here.
+//!
+//! The rest of the indexer talks to the `Embedder` trait, not to the model library. Tests can
+//! then use a small fake embedder, and this file is the only place that needs the real model.
 
 use std::{
     fs,
@@ -18,13 +26,21 @@ use crate::{
 };
 
 /// Produces vectors for the supplied prepared skill descriptions.
+///
+/// A trait (a shared set of methods) lets the build code run with the real model or a test fake.
+/// Every input must give one vector of the same length, or one error.
 pub trait Embedder {
     /// Prepare model state before discovery or publication work.
+    ///
+    /// The default does nothing. Fakes and already-ready embedders need no preparation.
     fn start(&mut self, _logger: &Logger) -> Result<(), String> {
         Ok(())
     }
 
     /// Ensure a reusable index can still be searched when its model cache is absent.
+    ///
+    /// A build may reuse every stored vector and embed nothing. The model is still needed for
+    /// search later, so a missing model is fetched now.
     fn ensure_available(&mut self) -> Result<(), String> {
         Ok(())
     }
@@ -33,23 +49,34 @@ pub trait Embedder {
     fn embed(&mut self, text: &str) -> Result<Vec<f32>, String>;
 
     /// Embed a batch in input order, with one result per description.
+    ///
+    /// The default calls `embed` for each text. The real model overrides it, because one call
+    /// for many texts is faster than many calls.
     fn embed_batch(&mut self, texts: &[String]) -> Vec<Result<Vec<f32>, String>> {
         texts.iter().map(|text| self.embed(text)).collect()
     }
 }
 
-/// Use the cached Granite encoder or acquire it under the shared model lock.
+/// Load the cached Granite model, or download it first under the shared model lock.
 pub fn create(index_directory: &Path) -> Result<Box<dyn Embedder>, String> {
     prepare(index_directory, None)?.load()
 }
 
 /// Model state prepared for one build or rebuild.
+///
+/// It can carry the model lock. Then the lock stays held until the download is complete, so no
+/// other build can start the same download.
 pub(crate) struct ModelCache {
+    /// Final folder of the model files. It exists only when the download is complete.
     folder: PathBuf,
+    /// The model lock, kept only when the model is missing and must be downloaded.
     acquisition: Option<IndexLock>,
 }
 
-/// Clear leftover downloads under the shared model lock before any encoder work.
+/// Take the model lock and delete the leftover half-finished download of an earlier run.
+///
+/// A folder with the final name is always complete, because the download goes to a `.partial`
+/// folder and is renamed only at the end. A `.partial` folder is therefore always junk.
 pub(crate) fn prepare(
     index_directory: &Path,
     logger: Option<&Logger>,
@@ -73,6 +100,7 @@ pub(crate) fn prepare(
     })
 }
 
+/// Write the failure to the log when a logger exists, then return the text for the caller.
 fn log_prepare_failure(logger: Option<&Logger>, severity: &str, message: String) -> String {
     if let Some(logger) = logger {
         let _ = logger.write(severity, None, &message);
@@ -93,6 +121,7 @@ impl ModelCache {
     }
 }
 
+/// Delete the `.partial` folder. A folder that does not exist is fine.
 fn clear_partial_cache(partial: &Path) -> Result<(), String> {
     match fs::remove_dir_all(partial) {
         Ok(()) => Ok(()),
@@ -105,6 +134,10 @@ fn clear_partial_cache(partial: &Path) -> Result<(), String> {
     }
 }
 
+/// Download the model into the `.partial` folder, check that it loads, then rename it.
+///
+/// The rename is the last step on purpose. If the program stops earlier, no folder with the
+/// final name exists, so no later run mistakes a broken download for a complete model.
 fn acquire_model(folder: &Path, partial: &Path) -> Result<TextEmbedding, String> {
     fs::create_dir_all(partial).map_err(|error| {
         t!(
@@ -141,10 +174,12 @@ fn acquire_model(folder: &Path, partial: &Path) -> Result<TextEmbedding, String>
     Ok(model)
 }
 
+/// One shared message for every embedding failure, so the user sees the same text each time.
 fn embedding_failure() -> String {
     t!(msg::INDEXING_EMBED_FAILURE)
 }
 
+/// The real `Embedder`, backed by the model library.
 struct LocalEmbedder(TextEmbedding);
 
 impl Embedder for LocalEmbedder {
@@ -156,6 +191,7 @@ impl Embedder for LocalEmbedder {
     }
 
     fn embed_batch(&mut self, texts: &[String]) -> Vec<Result<Vec<f32>, String>> {
+        // Nothing to embed, so do not start a model call.
         if texts.is_empty() {
             return Vec::new();
         }

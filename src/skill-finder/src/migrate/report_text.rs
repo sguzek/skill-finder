@@ -1,11 +1,26 @@
 //! Text reports: the seven-stage dry-run report and the grouped output of a real run.
+//!
+//! The dry run exists so that a person can check every planned change before a real run. This
+//! module turns a `MigratePlan` (or a finished run) into text for that person. Tools must use
+//! the JSON report instead, because the wording here may change between versions.
+//!
+//! The stages have a fixed order, the same as the order of execution. A stage with nothing in
+//! it still prints its heading and `none`, so a reader can tell "nothing" from "forgotten".
+//! A folder is printed once as a group heading, and its skills follow one per line. Lines stay
+//! within 78 columns, and long paths wrap only at a separator.
+//!
+//! This module only formats. It must not read the disk or decide anything about the plan.
+//! All visible words come from the message catalogue so that they can be translated.
 
 use super::plan::*;
 use crate::i18n::{msg, t};
 use std::collections::BTreeMap;
 
+/// Maximum line width of the report, as the contract requires. It fits a narrow terminal.
 const WIDTH: usize = 78;
 
+/// The report under construction. It keeps the width rule in one place, so no stage can
+/// produce a line that is too long.
 struct Out {
     text: String,
 }
@@ -37,6 +52,7 @@ impl Out {
         self.push(pad, &tail);
     }
 
+    /// Append one finished line, with its indent.
     fn push(&mut self, pad: usize, text: &str) {
         self.text.push_str(&" ".repeat(pad));
         self.text.push_str(text);
@@ -47,6 +63,7 @@ impl Out {
         self.text.push('\n');
     }
 
+    /// The text for a stage that has nothing to report.
     fn none(&mut self) {
         self.line(2, &t!(msg::MIGRATE_REPORT_TEXT_NONE));
     }
@@ -59,6 +76,8 @@ fn break_at(chars: &[char], room: usize) -> Option<usize> {
     (1..=limit).rev().find(|i| is_break(chars[*i - 1]))
 }
 
+/// The source folder of a skill. A named agent uses its resolved skill folder. An explicit
+/// source uses the parent of the skill.
 fn skill_folder<'a>(plan: &'a MigratePlan, skill: &'a SkillPlan) -> &'a str {
     if skill.agent.is_none() {
         return skill.source_folder();
@@ -89,6 +108,7 @@ fn by_source<'a>(
     groups
 }
 
+/// The heading of one numbered stage, after a blank line.
 fn stage_title(out: &mut Out, number: usize, title: &str) {
     out.blank();
     out.line(
@@ -101,6 +121,7 @@ fn stage_title(out: &mut Out, number: usize, title: &str) {
     );
 }
 
+/// The selection rule in words, for the heading of stage 1.
 fn selection_text(selection: &Selection) -> String {
     let pattern = selection.regex.clone().unwrap_or_default();
     match selection.mode {
@@ -113,6 +134,7 @@ fn selection_text(selection: &Selection) -> String {
     }
 }
 
+/// The text "N candidates, N selected" for one source.
 fn source_counts(candidates: usize, selected: usize, skipped: usize) -> String {
     t!(
         msg::MIGRATE_REPORT_TEXT_SOURCE_COUNTS,
@@ -122,6 +144,7 @@ fn source_counts(candidates: usize, selected: usize, skipped: usize) -> String {
     )
 }
 
+/// The resolved skill folder of a source, indented under its count line.
 fn skills_folder_line(out: &mut Out, folder: &str) {
     out.line(
         10,
@@ -129,6 +152,7 @@ fn skills_folder_line(out: &mut Out, folder: &str) {
     );
 }
 
+/// Stage 1: what was found in each source and how many skills were selected.
 fn stage_selection(out: &mut Out, plan: &MigratePlan) {
     let selection = selection_text(&plan.selection);
     stage_title(
@@ -183,6 +207,8 @@ fn agent_selection_lines(out: &mut Out, agent: &AgentPlan) {
     }
 }
 
+/// The note for an agent that was skipped: its redirect variable points to a missing folder, or
+/// the folder cannot be used.
 fn skipped_note(agent: &AgentPlan) -> String {
     match &agent.redirect_variable {
         Some(variable) => t!(
@@ -193,10 +219,12 @@ fn skipped_note(agent: &AgentPlan) -> String {
     }
 }
 
+/// The group heading that names a source folder once, above the skills taken from it.
 fn from_line(out: &mut Out, indent: usize, folder: &str) {
     out.line(indent, &t!(msg::MIGRATE_REPORT_TEXT_FROM, folder = folder));
 }
 
+/// Stage 2: skills that move to the global root, grouped by source folder.
 fn stage_move_global(out: &mut Out, plan: &MigratePlan) {
     let groups = by_source(plan, &[Disposition::MoveGlobal]);
     let count: usize = groups.iter().map(|(_, l)| l.len()).sum();
@@ -221,6 +249,7 @@ fn stage_move_global(out: &mut Out, plan: &MigratePlan) {
     }
 }
 
+/// Stage 3: skills that differ between agents and move to agent scope folders.
 fn stage_move_scope(out: &mut Out, plan: &MigratePlan) {
     let names = scope_skill_names(plan);
     stage_title(
@@ -305,6 +334,7 @@ fn scope_group_lines(out: &mut Out, plan: &MigratePlan, name: &str) {
     }
 }
 
+/// Stage 4: duplicate copies that are removed after a verified match.
 fn stage_remove(out: &mut Out, plan: &MigratePlan) {
     let groups = by_source(plan, &[Disposition::RemoveDuplicate]);
     let count: usize = groups.iter().map(|(_, l)| l.len()).sum();
@@ -328,6 +358,9 @@ fn stage_remove(out: &mut Out, plan: &MigratePlan) {
     }
 }
 
+/// The groups of stage 5, in display order. The short label is not shown to a reader.
+/// A conflict has a different meaning for explicit sources (copies differ) and for named agents
+/// (the root holds a different skill), so the title depends on `explicit`.
 fn not_moved_groups(explicit: bool) -> [(String, &'static str, Disposition); 6] {
     let conflict = if explicit {
         t!(msg::MIGRATE_REPORT_TEXT_GROUP_CONFLICT_EXPLICIT)
@@ -364,6 +397,7 @@ fn not_moved_groups(explicit: bool) -> [(String, &'static str, Disposition); 6] 
     ]
 }
 
+/// A skill name followed by the reason that it stays.
 fn skill_with_reason(skill: &SkillPlan, reason: &str) -> String {
     t!(
         msg::MIGRATE_REPORT_TEXT_SKILL_REASON,
@@ -372,6 +406,8 @@ fn skill_with_reason(skill: &SkillPlan, reason: &str) -> String {
     )
 }
 
+/// One line of stage 5. Each kind of skip shows what helps the reader most: a link shows its
+/// target, a plugin shows its owner, and a conflict shows why.
 fn not_moved_line(skill: &SkillPlan) -> String {
     let reason = skill.reason_text();
     match skill.disposition {
@@ -422,6 +458,8 @@ fn plugin_line(skill: &SkillPlan) -> String {
     }
 }
 
+/// Stage 5: skills that stay where they are, grouped by reason, then by source folder.
+/// A skill that stays is still advertised by its agent, so the reader must know why.
 fn stage_not_moved(out: &mut Out, plan: &MigratePlan) {
     let count = plan.totals.not_moved;
     stage_title(
@@ -448,6 +486,8 @@ fn stage_not_moved(out: &mut Out, plan: &MigratePlan) {
     }
 }
 
+/// Stage 6: changes that are not skill moves (new folders, bootstrap installs, configuration
+/// seed, leftovers of an earlier run).
 fn stage_other(out: &mut Out, plan: &MigratePlan) {
     stage_title(out, 6, &t!(msg::MIGRATE_REPORT_TEXT_OTHER_TITLE));
     let mut any = false;
@@ -462,6 +502,7 @@ fn stage_other(out: &mut Out, plan: &MigratePlan) {
     }
 }
 
+/// The stage 6 text for one action. Actions that belong to a skill move are not repeated here.
 fn other_text(plan: &MigratePlan, action: &FsAction) -> Option<String> {
     let dest = action.destination.clone().unwrap_or_default();
     let source = action.source.clone().unwrap_or_default();
@@ -501,6 +542,7 @@ fn leftover_text(action: &FsAction, source: &str) -> Option<String> {
     }
 }
 
+/// A bootstrap install is "new" or "replaces a different copy" with the place of its backup.
 fn install_text(plan: &MigratePlan, dest: &str) -> String {
     let backup = plan
         .fs_actions
@@ -516,6 +558,7 @@ fn install_text(plan: &MigratePlan, dest: &str) -> String {
     }
 }
 
+/// A split of index entries by scope, for example `global 18, .claude 1`.
 fn scope_counts(entries: &[IndexEntry]) -> String {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for entry in entries {
@@ -550,6 +593,8 @@ fn scope_counts(entries: &[IndexEntry]) -> String {
     }
 }
 
+/// Stage 7: what the closing index build would do. The preview uses no model, because the plan
+/// only compares keys of the prepared descriptions.
 fn stage_index(out: &mut Out, plan: &MigratePlan) {
     let index = &plan.index;
     stage_title(
@@ -576,6 +621,7 @@ fn stage_index(out: &mut Out, plan: &MigratePlan) {
     index_entry_lines(out, index);
 }
 
+/// The path of the index that the build would use.
 fn index_path_line(out: &mut Out, plan: &MigratePlan) {
     out.line(
         2,
@@ -586,6 +632,8 @@ fn index_path_line(out: &mut Out, plan: &MigratePlan) {
     );
 }
 
+/// Says whether the index file is missing, usable or unusable. When a rebuild is needed first,
+/// it also says so, so the user knows that a real run will ask a question.
 fn index_status_line(out: &mut Out, index: &IndexPlan) {
     match index.availability() {
         IndexAvailability::Missing => out.line(2, &t!(msg::MIGRATE_REPORT_TEXT_INDEX_MISSING_YES)),
@@ -665,6 +713,8 @@ fn index_entry_lines(out: &mut Out, index: &IndexPlan) {
     }
 }
 
+/// The closing lines: totals, warnings, the exit code a real run aims for, and the exact
+/// command that runs the plan for real.
 fn summary(out: &mut Out, plan: &MigratePlan) {
     let t = &plan.totals;
     out.blank();
@@ -717,6 +767,7 @@ fn summary(out: &mut Out, plan: &MigratePlan) {
     );
 }
 
+/// The skills root line, shown at the top of both report kinds.
 fn skills_root_line(out: &mut Out, plan: &MigratePlan) {
     out.line(
         0,
@@ -728,6 +779,10 @@ fn skills_root_line(out: &mut Out, plan: &MigratePlan) {
 }
 
 /// The seven-stage dry-run report.
+///
+/// The first line says whether nothing is changed (a dry run), so a reader never mistakes a
+/// preview for a result. The same text is saved by `--persist-plan` for `.txt`, `.text` and
+/// `.md` files.
 pub fn render_text(plan: &MigratePlan) -> String {
     let mut out = Out::new();
     out.line(
@@ -765,6 +820,8 @@ pub fn render_text(plan: &MigratePlan) -> String {
 }
 
 /// Grouped output of a real run: one heading per source folder, one line per skill, totals.
+///
+/// The layout follows the dry-run report, so a person can compare the plan and the result.
 pub fn render_report(plan: &MigratePlan, report: &MigrateReport) -> String {
     let mut out = Out::new();
     skills_root_line(&mut out, plan);
@@ -810,6 +867,7 @@ pub fn render_report(plan: &MigratePlan, report: &MigrateReport) -> String {
     out.text
 }
 
+/// One line for a skill: what happened to it, or why it was left in place.
 fn outcome_line(skill: &SkillPlan, report: &MigrateReport) -> String {
     let outcome = report
         .outcomes
@@ -835,6 +893,7 @@ fn outcome_line(skill: &SkillPlan, report: &MigrateReport) -> String {
     }
 }
 
+/// The word shown for an outcome.
 fn outcome_word(outcome: Outcome) -> String {
     match outcome {
         Outcome::Moved => t!(msg::MIGRATE_REPORT_TEXT_OUTCOME_MOVED),
@@ -844,6 +903,7 @@ fn outcome_word(outcome: Outcome) -> String {
     }
 }
 
+/// What a note is about, as text. The notes are sorted by this text.
 fn note_subject(kind: &NoteKind) -> String {
     match kind {
         NoteKind::CreateFolder(dest) => {
@@ -876,6 +936,7 @@ fn note_subject(kind: &NoteKind) -> String {
     }
 }
 
+/// The result of a note, as text.
 fn note_result(status: &NoteStatus) -> String {
     match status {
         NoteStatus::Failed(detail) => {
@@ -916,6 +977,8 @@ fn notes(out: &mut Out, report: &MigrateReport) {
     }
 }
 
+/// Tells the user what to keep for later runs. A root that came only from `--skills-root` is
+/// not saved by `migrate`, and an agent found by discovery is not added to the configuration.
 fn persistence_hints(out: &mut Out, plan: &MigratePlan) {
     if plan.command.contains("--skills-root") {
         out.line(

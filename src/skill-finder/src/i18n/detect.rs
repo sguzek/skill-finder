@@ -2,6 +2,7 @@
 
 use super::catalog::base_code;
 
+/// The default language when nothing else is usable.
 const ENGLISH: &str = "en";
 
 /// The language to use and, when an explicit choice was not available, the
@@ -39,6 +40,7 @@ pub fn detect_with(
     }
 }
 
+/// Applies an explicit configured choice: use it when available, else English plus a report.
 fn explicit_choice(value: &str, available: &impl Fn(&str) -> bool) -> Detected {
     let code = base_code(value);
     if available(&code) {
@@ -58,19 +60,15 @@ fn usable(value: &str) -> bool {
     !matches!(base_code(value).as_str(), "" | "auto" | "c" | "posix")
 }
 
-/// The operating-system locale: `LC_ALL`, `LC_MESSAGES`, `LANG`, then on
-/// Windows the user's default locale. Only the executable calls this.
-pub fn os_locale() -> Option<String> {
-    first_usable(["LC_ALL", "LC_MESSAGES", "LANG"].map(|name| std::env::var(name).ok()))
-        .or_else(system_locale)
-}
-
-fn first_usable(values: impl IntoIterator<Item = Option<String>>) -> Option<String> {
-    values.into_iter().flatten().find(|value| usable(value))
-}
-
+/// The operating-system locale, or `None` when the system gives no answer.
+///
+/// Why only Windows answers: the program reads no environment variable for the
+/// language (such as `LANG`), because a hidden variable would be one more way
+/// to change the output that nobody can see in the configuration file. On
+/// other systems the language is therefore English unless `output.language`
+/// in the configuration says otherwise. Only the executable calls this.
 #[cfg(windows)]
-fn system_locale() -> Option<String> {
+pub fn os_locale() -> Option<String> {
     use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
     const LOCALE_NAME_MAX_LENGTH: usize = 85;
     let mut buffer = [0u16; LOCALE_NAME_MAX_LENGTH];
@@ -81,7 +79,8 @@ fn system_locale() -> Option<String> {
     String::from_utf16(buffer.get(..length)?).ok()
 }
 
+/// See the Windows version above: without a system query there is no answer.
 #[cfg(not(windows))]
-fn system_locale() -> Option<String> {
+pub fn os_locale() -> Option<String> {
     None
 }

@@ -1,4 +1,14 @@
-//! Incremental skill-index construction and snapshot reads.
+//! The build and rebuild steps. They connect discovery, embedding, the database and publication.
+//!
+//! A build runs in this order: take the lock, read the index that exists now, find the skills,
+//! reuse the stored vector of every skill whose text did not change, embed the rest, write a
+//! complete new index to a working file, and swap it into place. Reuse matters because embedding
+//! is the slow step. If anything fails before the swap, nothing is published and the previous
+//! index stays readable. A partial index is never published.
+//!
+//! `build` discovers skills. `reembed_existing` (rebuild) only re-reads the skills already in the
+//! index. The preview functions at the end let `migrate` show what a build would change. They
+//! must not embed, lock or write.
 
 use crate::indexing::summary::RebuildStats;
 use std::collections::{BTreeMap, HashMap};
@@ -29,7 +39,7 @@ pub struct SkillRecord {
     pub name: String,
     /// Short description from the skill frontmatter.
     pub description: String,
-    /// Exact text supplied to the encoder.
+    /// Exact text supplied to the model. Its change key decides whether the vector is reused.
     #[serde(default)]
     pub embedding_text: String,
     /// Absolute path to `SKILL.md`, with forward slashes.
@@ -72,18 +82,23 @@ pub struct BuildResult {
     pub nested: usize,
     /// Number of valid duplicate skills.
     pub duplicate: usize,
-    /// Number of embeddings generated during this run.
+    /// Number of embeddings generated during this run. Reused vectors are not counted.
     pub embedded: usize,
     /// The `Scopes:` summary, present when any agent-scope skill was indexed.
     pub scopes: Option<String>,
 }
 
 /// Discover skills and atomically publish a complete index.
+///
+/// This is the `build` command. It returns an error, and leaves the old index in place, when no
+/// valid skill exists or when any skill cannot be embedded.
 pub fn build(config: &Config, embedder: &mut dyn Embedder) -> Result<BuildResult, String> {
     build_with_stats(config, embedder, &mut RebuildStats::default())
 }
 
 /// Build with current-run measurements retained even when publication fails.
+///
+/// The caller owns `stats`, so it can still show timings after a failed run.
 pub fn build_with_stats(
     config: &Config,
     embedder: &mut dyn Embedder,
@@ -98,6 +113,9 @@ pub fn build_with_stats(
 }
 
 /// Refresh a current SQLite snapshot from its recorded sources without discovery.
+///
+/// This is the `rebuild` command. It never adds a skill. It uses the same lock, working file
+/// and publication steps as `build`.
 pub fn reembed_existing(
     config: &Config,
     embedder: &mut dyn Embedder,
@@ -110,6 +128,7 @@ pub fn reembed_existing(
     finish_reembedding(config, &data, embedder, &logger, stats)
 }
 
+/// Run the rebuild between the log markers `BUILD START` and the outcome marker.
 fn finish_reembedding(
     config: &Config,
     data: &Path,
@@ -125,6 +144,10 @@ fn finish_reembedding(
     .map(|_| ())
 }
 
+/// The rebuild work itself. The caller holds the lock.
+///
+/// The old database is read and closed before anything is published. The stored vectors of
+/// reusable skills are copied into the new file as raw bytes, so they are not decoded again.
 fn reembed_locked(
     config: &Config,
     path: &Path,
@@ -194,15 +217,21 @@ fn reembed_locked(
     Ok(build)
 }
 
+/// Records re-read during a rebuild, split by what must happen to each.
 #[derive(Default)]
 struct RefreshedRecords {
+    /// Records that are still valid, with fresh text.
     records: Vec<SkillRecord>,
+    /// Positions in `records` that need a new vector.
     pending: Vec<usize>,
+    /// Source paths whose stored vector is kept.
     reused: Vec<String>,
+    /// Number of recorded skills dropped because their file is gone or no longer valid.
     removed: usize,
 }
 
 impl RefreshedRecords {
+    /// Load the stored vector bytes of every reused skill from the old database.
     fn read_reused_vectors(
         &self,
         connection: &rusqlite::Connection,
@@ -219,6 +248,11 @@ impl RefreshedRecords {
     }
 }
 
+/// Re-read every recorded skill and decide for each: drop it, reuse its vector, or embed it.
+///
+/// A vector is reused only when the model identity is the same and the change key of the new
+/// text equals the stored one. If no skill remains, the run fails, so a rebuild cannot publish
+/// an empty index.
 fn refresh_recorded(
     records: Vec<SkillRecord>,
     same_identity: bool,
@@ -243,6 +277,8 @@ fn refresh_recorded(
     Ok(refresh)
 }
 
+/// Re-read one recorded skill. Returns the updated record and whether its change key is the
+/// same. Returns `None` and logs a warning when the skill must be removed.
 fn refresh_one(
     mut record: SkillRecord,
     logger: &Logger,
@@ -284,6 +320,7 @@ fn scope_summary(records: &[SkillRecord]) -> Option<String> {
     })
 }
 
+/// One `scope: count` item of the summary.
 fn scope_entry(agent: Option<&str>, count: usize) -> String {
     let scope = agent.map_or_else(|| t!(msg::INDEXING_INDEX_SCOPE_GLOBAL), str::to_owned);
     t!(
@@ -293,6 +330,10 @@ fn scope_entry(agent: Option<&str>, count: usize) -> String {
     )
 }
 
+/// Take the lock, run the build, and always write the outcome to the log.
+///
+/// The lock guard `_lock` lives until this function ends, so it is held for the whole build.
+/// Rust releases it automatically when the guard goes out of scope, even after an error.
 fn run_build(
     config: &Config,
     embedder: &mut dyn Embedder,
@@ -307,6 +348,11 @@ fn run_build(
     finish_build(&logger, result)
 }
 
+/// Steps every writing command does first: take the lock, prepare the model, clear junk.
+///
+/// The order matters. The lock comes first, because the cleanup deletes files that a running
+/// build would still need. When another build holds the lock, a warning goes to the log and the
+/// command stops without changing anything.
 fn start_write(
     state: &Path,
     embedder: &mut dyn Embedder,
@@ -372,6 +418,7 @@ fn completion_warning(outcome: Result<(), String>, log: &Path) -> Option<String>
     })
 }
 
+/// The build work itself. The caller holds the lock.
 fn build_locked(
     config: &Config,
     embedder: &mut dyn Embedder,
@@ -387,6 +434,7 @@ fn build_locked(
     };
     let discovery = discover_skills(config, logger)?;
     let identity = config.identity();
+    // Old vectors are valid only if the model, vector size and text rules are the same.
     let reusable = old
         .as_ref()
         .filter(|(manifest, _)| manifest.embedding_parameters == identity);
@@ -412,7 +460,8 @@ fn build_locked(
     Ok(build_result(&discovery, manifest, pending.len(), scopes))
 }
 
-/// The description to publish: the invocation's, else the previous one, else the default for a first build.
+/// The description to publish: the invocation's, else the previous one, else the default for a
+/// first build.
 fn choose_description(config: &Config, previous: Option<&Manifest>) -> Option<String> {
     config
         .description
@@ -449,6 +498,7 @@ fn build_result(
     }
 }
 
+/// Run discovery, log every warning, and fail when there is no valid skill to index.
 fn discover_skills(config: &Config, logger: &Logger) -> Result<Discovery, String> {
     let discovery = discover(
         &config.skills.root,
@@ -501,6 +551,8 @@ fn embed_records(
 }
 
 /// Build one record per skill and identify which rows need new vectors.
+///
+/// `previous` is the old index. A record reuses an old vector when the change key matches.
 fn collect_records(
     skills: &[DiscoveredSkill],
     root: &Path,
@@ -530,13 +582,17 @@ fn collect_records(
     (records, pending)
 }
 
+/// Old records whose vectors may be reused, looked up in two ways.
 #[derive(Default)]
 struct ReusableVectors<'a> {
+    /// Old records whose source path is still wanted, by path.
     existing: HashMap<&'a str, &'a SkillRecord>,
+    /// Old records whose path is gone, by change key. A skill that moved keeps its vector.
     removed: HashMap<String, &'a SkillRecord>,
 }
 
 impl ReusableVectors<'_> {
+    /// The reusable vector for a current record, if its text has the same change key.
     fn get(&self, current: &SkillRecord) -> Option<&[f32]> {
         let key = preprocess::change_key(&current.embedding_text);
         let record = match self.existing.get(current.file.as_str()) {
@@ -609,6 +665,9 @@ fn embedding_failure(
     ))
 }
 
+/// Embed the records that need it, in batches, and collect `(path, error)` for each failure.
+///
+/// Failures are collected, not returned at the first one, so the log lists every failed skill.
 fn embed_pending(
     records: &mut [SkillRecord],
     pending: &[usize],
@@ -643,6 +702,10 @@ fn embed_pending(
     failures
 }
 
+/// Check every new vector: it must have the expected length and only finite numbers.
+///
+/// A bad vector would give wrong search results without any error later, so it fails the
+/// build here. Reused vectors were checked when they were first stored.
 fn validate_embedded(
     records: &[SkillRecord],
     reused: &BTreeMap<String, Vec<u8>>,
@@ -666,6 +729,10 @@ fn validate_embedded(
     failures
 }
 
+/// Write the new index to a working file, then swap it into place.
+///
+/// Building in a separate file means readers never see a half-written index. Records are
+/// sorted by path, so the same skills always give the same file order.
 fn publish_snapshot(
     data: &Path,
     records: Vec<SkillRecord>,
@@ -686,12 +753,14 @@ fn publish_snapshot(
     let working = publication::working_dir(data)?;
     let staged = working.path().join("index.sqlite");
     database::write_reusing(&staged, &manifest, &records, prior_ids, reused)?;
+    // A leftover journal file next to the index could be applied to the new file by SQLite.
     database::check_no_sidecars(data)?;
     publication::publish_file(data, &staged)?;
     debug("published standalone SQLite database");
     Ok(manifest)
 }
 
+/// The metadata and all records of one published index.
 type Snapshot = (Manifest, Vec<SkillRecord>);
 
 /// Read and validate the exact selected SQLite snapshot, if one exists.
@@ -702,12 +771,15 @@ pub fn read_snapshot(path: &Path) -> Result<Option<Snapshot>, String> {
     database::read(path).map(Some)
 }
 
-/// Read the selected index without making its encoder a condition of inspection.
+/// Read the selected index without making its model a condition of inspection.
+///
+/// Inspection commands such as `stats` work even when the model is not downloaded.
 pub fn read_selected(config: &Config) -> Result<Option<Snapshot>, String> {
     read_snapshot(&config.index_path())
 }
 
-/// A build can replace invalid data after validating discovery and embedding every skill.
+/// The old index to reuse vectors from. A damaged old index is logged and ignored, because a
+/// build can replace it. A file that cannot be accessed is still an error.
 fn snapshot_for_build(path: &Path, logger: &Logger) -> Result<Option<Snapshot>, String> {
     let snapshot = load_for_build(path)?;
     match snapshot {
@@ -724,9 +796,13 @@ fn snapshot_for_build(path: &Path, logger: &Logger) -> Result<Option<Snapshot>, 
     }
 }
 
+/// What a build finds at the index path.
 enum BuildInput {
+    /// No index file exists.
     Missing,
+    /// The file exists but cannot be read as an index; the text says why.
     Invalid(String),
+    /// A valid index.
     Ready(Snapshot),
 }
 
@@ -743,6 +819,7 @@ fn load_for_build(path: &Path) -> Result<BuildInput, String> {
     })
 }
 
+/// The stored form of a source path: absolute, with `/` on every system.
 fn absolute_slashes(root: &Path, relative: &str) -> String {
     root.join(relative).to_string_lossy().replace('\\', "/")
 }
@@ -786,6 +863,7 @@ pub(crate) fn preview_new_root(
     preview_wanted(path, &wanted)
 }
 
+/// Compare the skills a build would hold with the index on disk. Read-only.
 fn preview_wanted(
     path: &Path,
     wanted: &BTreeMap<String, WantedSkill>,
@@ -813,10 +891,13 @@ pub(crate) fn inspect_for_migrate(path: &Path) -> crate::migrate::plan::IndexPla
     index_availability(path, &input)
 }
 
+/// Like `load_for_build`, but an unreadable file becomes `Invalid`, because a preview must not
+/// fail on it.
 fn migrate_build_input(path: &Path) -> BuildInput {
     load_for_build(path).unwrap_or_else(BuildInput::Invalid)
 }
 
+/// The part of a preview that depends only on the file: missing, damaged, or from another model.
 fn index_availability(path: &Path, input: &BuildInput) -> crate::migrate::plan::IndexPlan {
     use crate::migrate::plan::{IndexPlan, IndexReason};
     match input {
@@ -842,6 +923,7 @@ fn index_availability(path: &Path, input: &BuildInput) -> crate::migrate::plan::
     }
 }
 
+/// With no usable index, every wanted skill counts as an addition.
 fn mark_all_added(
     plan: &mut crate::migrate::plan::IndexPlan,
     wanted: &BTreeMap<String, WantedSkill>,
@@ -905,6 +987,8 @@ impl WantedSkill {
     }
 }
 
+/// The skills the closing build would hold: those found on disk, plus the planned ones.
+/// A planned skill replaces a found one with the same path.
 fn wanted_skills(
     root: &Path,
     discovered: &[DiscoveredSkill],
@@ -937,12 +1021,14 @@ fn wanted_skills(
     wanted
 }
 
+/// The facts about an indexed skill that a preview compares.
 struct StoredSkill {
     name: String,
     agent: Option<String>,
     embedding_text: String,
 }
 
+/// Fill the plan's add, update and remove lists, each sorted so the output is stable.
 fn diff_index(
     plan: &mut crate::migrate::plan::IndexPlan,
     wanted: &BTreeMap<String, WantedSkill>,
@@ -972,7 +1058,7 @@ fn classify_wanted(
     }
 }
 
-/// Whether a stored skill must be rewritten: the encoder identity or prepared description changed.
+/// Whether a stored skill must be rewritten: the model identity or prepared description changed.
 fn needs_update(old: &StoredSkill, skill: &WantedSkill, same_model: bool) -> bool {
     !same_model
         || preprocess::change_key(&old.embedding_text)

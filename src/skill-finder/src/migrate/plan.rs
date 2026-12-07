@@ -1,4 +1,15 @@
 //! Plan and report types for named-agent and explicit-source migration.
+//!
+//! `migrate` first builds one `MigratePlan` and only then acts on it. A dry run prints the plan
+//! and stops. A real run executes the same plan. Because both paths use one value, the dry run
+//! cannot promise something that the real run does not do.
+//!
+//! The plan is also the public JSON report for external tools. Field names and enum spellings
+//! (see `serde` attributes) are therefore part of the contract: within one `report_version`
+//! a field is never removed or changed in meaning.
+//!
+//! This module only holds data and small text conversions. It must not read or write the
+//! filesystem. Building the plan is the job of `plan_build`; carrying it out is `execute`.
 
 use crate::i18n::{msg, t};
 use serde::{Deserialize, Serialize};
@@ -6,6 +17,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 /// The complete plan; a dry run prints it and a real run executes it.
+///
+/// It is the single source of truth for one `migrate` call: what is selected, what moves where,
+/// what is left alone and why, and what the closing index build will do.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct MigratePlan {
     /// 1 for named-agent selection, 2 for explicit-source selection.
@@ -41,7 +55,7 @@ pub struct MigratePlan {
     pub exit_code: i32,
 }
 
-/// One explicit source and its candidate counts.
+/// One explicit `--skill-source` folder and its candidate counts (report version 2 only).
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SourcePlan {
     /// Resolved physical skills directory.
@@ -54,7 +68,9 @@ pub struct SourcePlan {
     pub skipped: usize,
 }
 
-/// One agent's resolved folders and counts.
+/// One requested agent: where its skills were looked for, and how many were found.
+///
+/// The home folder can be moved by a redirect variable, so the plan records which one applied.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AgentPlan {
     /// Agent name.
@@ -77,7 +93,7 @@ pub struct AgentPlan {
     pub scope_folder: String,
 }
 
-/// Selection rule in use.
+/// The rule that chose which skills take part, as reported to the user.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Selection {
     /// `all`, `regex` or `regex_exclude`.
@@ -101,7 +117,9 @@ pub enum SelectionMode {
     RegexExclude,
 }
 
-/// Classification of a name group.
+/// Classification of a name group, found by comparing folder digests across holders.
+///
+/// The class decides the default destination: global root or per-agent scope folder.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillClass {
@@ -116,7 +134,9 @@ pub enum SkillClass {
     None,
 }
 
-/// What the plan does with one candidate.
+/// What the plan does with one candidate. Every candidate gets exactly one disposition.
+///
+/// The `Skip*` values exist so that a skill that is left in place is still reported with a reason.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Disposition {
@@ -127,11 +147,11 @@ pub enum Disposition {
     MoveScope,
     /// Remove an identical copy after a verified match.
     RemoveDuplicate,
-    /// Skipped: the root holds a different skill of this name.
+    /// Skipped: the root holds a different skill of this name. `migrate` never overwrites.
     SkipConflict,
-    /// Skipped: link, junction, or a folder that contains one.
+    /// Skipped: link, junction, or a folder that contains one. Its owner manages it.
     SkipLink,
-    /// Skipped: plugin-managed.
+    /// Skipped: plugin-managed. The agent and the plugin own its registration.
     SkipPlugin,
     /// Skipped: invalid skill.
     SkipInvalid,
@@ -166,12 +186,15 @@ pub struct SkillPlan {
 
 impl SkillPlan {
     /// Checklist and execution key for the holder, named by agent or directory.
+    ///
+    /// Explicit sources have no agent, so the source folder names the holder instead.
     pub(crate) fn holder(&self) -> &str {
         self.agent
             .as_deref()
             .unwrap_or_else(|| self.source_folder())
     }
 
+    /// The folder that holds the skill folder (the parent of `source`).
     pub(crate) fn source_folder(&self) -> &str {
         std::path::Path::new(&self.source)
             .parent()
@@ -187,6 +210,8 @@ impl SkillPlan {
             .unwrap_or_default()
     }
 
+    /// Key that ties a plan entry to its outcome in the run report. The same name can be held
+    /// by several agents, so the name alone is not unique.
     pub(crate) fn outcome_key(&self) -> String {
         format!("{}@{}", self.name, self.holder())
     }
@@ -194,6 +219,9 @@ impl SkillPlan {
 
 /// Why the plan treats a skill as it does. The persisted plan keeps one English text per
 /// reason; the text shown to a person comes from the catalogue.
+///
+/// The type is stored as a plain string in JSON (`serde(from, into)`). This keeps the report
+/// format simple for tools, while the program can still translate the text on screen.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(from = "String", into = "String")]
 pub enum SkillReason {
@@ -203,6 +231,8 @@ pub enum SkillReason {
     Differs(Vec<String>),
 }
 
+// The JSON text of a `Differs` reason is this prefix plus the file names. Reading a saved plan
+// recognises the prefix to get the typed value back.
 const DIFFERS_PREFIX: &str = "differs: ";
 const FILE_SEPARATOR: &str = ", ";
 
@@ -240,7 +270,8 @@ impl fmt::Display for SkillReason {
     }
 }
 
-/// Kind of filesystem action.
+/// Kind of filesystem action. A skill move is a copy, a verify, a rename and then a remove,
+/// so that the source is deleted only after the copy is proven equal.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FsOp {
@@ -263,7 +294,7 @@ pub enum FsOp {
     SeedConfig,
 }
 
-/// One ordered filesystem action.
+/// One ordered filesystem action. A tool can replay these in `seq` order to check a real run.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FsAction {
     /// Order in which a real run performs the action, starting at 1.
@@ -278,7 +309,8 @@ pub struct FsAction {
     pub digest: Option<String>,
 }
 
-/// What the closing build does.
+/// What the closing build does. Moving skills changes the folders that the index describes,
+/// so the index is brought up to date after the moves.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IndexAction {
@@ -323,6 +355,8 @@ pub struct IndexPlan {
 
 /// Why the planned build must recompute the index. The persisted plan keeps one English text per
 /// reason; the text shown to a person comes from the catalogue.
+///
+/// Like `SkillReason`, it is stored as a plain string in JSON.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(from = "String", into = "String")]
 pub enum IndexReason {
@@ -330,12 +364,14 @@ pub enum IndexReason {
     Missing(String),
     /// No index file exists and there is nothing to index.
     NoIndexOrSkills,
-    /// The index was made by a different encoder.
+    /// The index was made by a different model, so all skills must be embedded again.
     DifferentEncoder,
     /// The index file cannot be used, for the stated finished text.
     Other(String),
 }
 
+// These texts are the persisted form. Reading a saved plan matches them exactly, so changing
+// one would stop old plan files from being read back as the right variant.
 const MISSING_PREFIX: &str = "No index exists at ";
 const NO_INDEX_OR_SKILLS_TEXT: &str = "No index exists and there are no skills to index.";
 const DIFFERENT_ENCODER_TEXT: &str = "The index was made by a different encoder.";
@@ -390,6 +426,8 @@ impl fmt::Display for IndexReason {
 }
 
 /// Derive the file state from the report fields so persisted plans render the same text.
+///
+/// A plan read back from a file has only the report fields, so the state is rebuilt from them.
 impl IndexPlan {
     pub(super) fn availability(&self) -> IndexAvailability {
         match &self.reason {
@@ -403,13 +441,14 @@ impl IndexPlan {
     }
 }
 
+/// Whether the selected index file can be used as it is, is absent, or is unusable.
 pub(super) enum IndexAvailability {
     Ready,
     Missing,
     Unusable,
 }
 
-/// A warning in the plan.
+/// A warning in the plan. A warning never stops the run; it tells the user about a risk.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Warning {
     /// Stable code, for example `conflict`.
@@ -441,7 +480,7 @@ pub struct Totals {
     pub index_remove: usize,
 }
 
-/// What happened to one skill in a real run.
+/// What happened to one skill in a real run. One skill failing does not stop the others.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
@@ -455,7 +494,8 @@ pub enum Outcome {
     Failed,
 }
 
-/// What a note in the report is about.
+/// What a note in the report is about. Notes carry data, not text, so the report can be
+/// translated when it is shown.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum NoteKind {
     /// Creating a destination folder.
@@ -501,7 +541,8 @@ pub struct Note {
     pub status: NoteStatus,
 }
 
-/// Outcome of a real run.
+/// Outcome of a real run. It is the counterpart of the plan: the plan says what should happen
+/// and the report says what did happen.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct MigrateReport {
     /// Final outcome of each skill, by name and agent.

@@ -103,7 +103,7 @@ $response = & $finder search 'code review' --top-n 3
 if ($LASTEXITCODE -ne 0) { throw 'Search could not start; check its configuration and runtime dependencies.' }
 $result = $response | ConvertFrom-Json
 if ($result.error) { throw $result.error }
-$result.results | Format-Table skill_name, skill_file_location, query_skill_similarity_score
+$result.results | Format-Table skill_name, skill_file_location, skill_relevance_score
 ```
 
 Read the returned `skill_file_location` paths to load the best-fitting skills. Search uses the saved paths and the cached model. `stats` reports the selected database, count, build time and age, description, model, warnings, and diagnostics location.

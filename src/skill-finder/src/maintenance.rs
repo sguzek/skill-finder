@@ -1,4 +1,10 @@
 //! Human-facing index build and inspection operations.
+//!
+//! These are the functions behind the `build`, `rebuild` and `stats` commands. They connect
+//! the settings to the index code in the `indexing` module and print progress and reports for
+//! a person. The real work (discovery, embedding, publishing) is not done here. The model is
+//! loaded lazily, so a command that needs no vectors (such as `stats`) never touches it.
+//! Every printed text comes from the message catalogue.
 
 use crate::i18n::{msg, t};
 use crate::{
@@ -47,6 +53,9 @@ pub fn build(resolved: &Resolved, overrides: &Overrides, summary: bool) -> Resul
 }
 
 /// Refresh the selected current index from its recorded source files.
+///
+/// It embeds the recorded skills again with the current model. It does not discover new
+/// skills; that is the job of [`build`].
 pub fn rebuild(
     resolved: &Resolved,
     description: Option<&str>,
@@ -70,7 +79,8 @@ pub fn rebuild(
     Ok(i32::from(result.is_err()))
 }
 
-/// Report the selected index without loading the encoder or creating model state.
+/// Report the selected index without loading the model or creating model state.
+///
 pub fn stats(resolved: &Resolved, agent: Option<&str>) -> Result<i32, String> {
     let config = Config::for_inspection(resolved)?;
     print_index_location(&config)?;
@@ -201,6 +211,8 @@ pub fn scope_counts<'a>(
     vec![("global".to_owned(), global), (selected.to_owned(), count)]
 }
 
+/// Prints the index file name and its absolute folder, so the user can see which index a
+/// command used (the path may come from several settings).
 fn print_index_location(config: &Config) -> Result<(), String> {
     let path = config.index_path();
     let filename = path
@@ -231,6 +243,7 @@ fn print_index_location(config: &Config) -> Result<(), String> {
     Ok(())
 }
 
+/// A human-readable age such as "5 minutes ago", from a stored timestamp.
 fn age(timestamp: &str) -> String {
     let (amount, id) = age_unit(elapsed_seconds(timestamp));
     crate::i18n::render(id, &[("amount", crate::i18n::Arg::from(amount))])
@@ -248,7 +261,8 @@ fn elapsed_seconds(timestamp: &str) -> i64 {
         .unwrap_or(0)
 }
 
-/// The largest whole unit (second, minute, hour or day) that fits the elapsed seconds, with its message id.
+/// The largest whole unit (second, minute, hour or day) that fits the elapsed seconds,
+/// with its message id.
 fn age_unit(elapsed: i64) -> (i64, &'static str) {
     if elapsed < 60 {
         return (elapsed, msg::MAINTENANCE_AGE_SECONDS);
@@ -262,6 +276,11 @@ fn age_unit(elapsed: i64) -> (i64, &'static str) {
     (elapsed / 86_400, msg::MAINTENANCE_AGE_DAYS)
 }
 
+/// A model holder that loads the model only on first use.
+///
+/// A build with nothing new to embed should not pay for the download or the load of a large
+/// model. The first load result (success or failure) is kept, so a failure is not retried
+/// for every batch.
 struct LazyEmbedder {
     directory: PathBuf,
     cache: Option<embed::ModelCache>,
@@ -281,6 +300,7 @@ impl LazyEmbedder {
         }
     }
 
+    /// Loads the model on the first call and returns it on later calls.
     fn encoder(&mut self) -> Result<&mut (dyn Embedder + 'static), String> {
         // A failed model acquisition applies to all batches in this invocation.
         let encoder = self.encoder.get_or_insert_with(|| {

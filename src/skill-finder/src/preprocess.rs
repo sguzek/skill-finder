@@ -1,3 +1,12 @@
+//! Text normalization applied to a skill before it is embedded.
+//!
+//! Skill files are Markdown with front matter, tables, links and decoration. The model should
+//! see only the words. This file strips the markup and lowercases the rest, so the same
+//! description always gives the same text and the same vector. The rules are fixed: any change
+//! to the output changes the vectors, so it must raise [`PREPROCESSING_VERSION`]. The
+//! version is stored in the index, and a search refuses an index built with another one.
+//! This file must not read files or know about skills. It only maps text to text.
+
 use std::iter::Peekable;
 use std::str::Chars;
 use std::sync::LazyLock;
@@ -6,10 +15,15 @@ use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
 /// Version of the stable text normalization rules used for skill embeddings.
+/// Raise it whenever [`normalize`] could return different text for the same input.
 pub const PREPROCESSING_VERSION: u32 = 2;
 
 /// Compare prepared descriptions without punctuation, decoration, spaces or case.
+///
+/// Two texts with the same key count as "not changed", so a skill is not embedded again for
+/// a cosmetic edit. NFC first makes composed and decomposed accents compare equal.
 pub fn change_key(text: &str) -> String {
+    // `LazyLock` compiles the pattern once, on first use, and shares it afterwards.
     static NON_LETTER_OR_DIGIT: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[^\p{L}\p{Nd}]").expect("valid Unicode categories"));
     let normalized = text.nfc().collect::<String>().to_lowercase();
@@ -19,6 +33,10 @@ pub fn change_key(text: &str) -> String {
 }
 
 /// Normalizes Markdown and plain text into stable lowercase prose.
+///
+/// The result is the exact text that is embedded and stored with the record. The steps run
+/// line by line first (front matter, headings, emphasis, tables, fences), then on the joined
+/// text (links, URLs, box drawing), and last collapse all white space to single spaces.
 pub fn normalize(input: &str) -> String {
     let source = remove_frontmatter(input);
     let lines = source
@@ -37,6 +55,8 @@ pub fn normalize(input: &str) -> String {
         .to_lowercase()
 }
 
+/// Drops a leading `---` block (at most 49 lines of metadata). An unclosed block is not
+/// front matter, so the input is returned unchanged rather than losing the whole file.
 fn remove_frontmatter(input: &str) -> &str {
     let mut lines = input.split_inclusive('\n');
     if lines
@@ -56,6 +76,7 @@ fn remove_frontmatter(input: &str) -> &str {
     input
 }
 
+/// Drops lines that carry layout and no prose: tables, code fences and rules.
 fn filter_structural_line(line: String) -> Option<String> {
     if is_table_line(&line) || is_fence_or_decoration(&line) {
         return None;
@@ -74,6 +95,7 @@ fn is_fence_or_decoration(line: &str) -> bool {
     line.starts_with("```") || is_decoration(line.trim())
 }
 
+/// Tells whether a line is the `---|---` row under a table header.
 fn is_table_separator(line: &str) -> bool {
     let mut chars = line.chars().peekable();
     skip_char(&mut chars, '|');
@@ -104,6 +126,8 @@ fn skip_run(chars: &mut Peekable<Chars<'_>>, accepts: impl Fn(char) -> bool) -> 
     count
 }
 
+/// Tells whether a line is a horizontal rule (three or more of one rule character) or a line
+/// of box drawing characters.
 fn is_decoration(line: &str) -> bool {
     let mut chars = line.chars();
     let Some(first) = chars.next() else {
@@ -124,6 +148,7 @@ fn is_box_rule(first: char, mut rest: Chars<'_>) -> bool {
     is_box_drawing(first) && rest.all(is_box_drawing)
 }
 
+/// Removes the leading `#` marks of a heading but keeps its text and indentation.
 fn remove_heading_markers(line: &str) -> String {
     let indent = line.len() - line.trim_start().len();
     let heading = &line[indent..];
@@ -135,10 +160,13 @@ fn remove_heading_markers(line: &str) -> String {
     }
 }
 
+/// Removes `*` and `_` so bold and italic text reads as plain words.
 fn remove_emphasis_markers(line: &str) -> String {
     line.chars().filter(|&ch| ch != '*' && ch != '_').collect()
 }
 
+/// Turns `[text](target)` into `text`. The target is a path or address, not prose.
+/// A bracket without a full link is kept as written.
 fn remove_markdown_links(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
@@ -161,6 +189,7 @@ fn remove_markdown_links(input: &str) -> String {
     out
 }
 
+/// Removes `http://` and `https://` addresses up to the next white space.
 fn remove_urls(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
@@ -180,6 +209,8 @@ fn remove_urls(input: &str) -> String {
     out
 }
 
+/// Removes box drawing and invisible characters, and turns other control characters into
+/// spaces so that the words around them stay apart.
 fn remove_box_drawing(input: &str) -> String {
     input.chars().filter_map(keep_or_space).collect()
 }
@@ -200,9 +231,12 @@ fn is_removed_char(ch: char) -> bool {
     is_box_drawing(ch) || is_zero_width(ch) || (ch.is_control() && !ch.is_whitespace())
 }
 
+/// The Unicode box drawing block, used by text diagrams.
 fn is_box_drawing(c: char) -> bool {
     ('\u{2500}'..='\u{257F}').contains(&c)
 }
+/// Invisible characters (zero-width and direction marks) that would change the text
+/// without being readable.
 fn is_zero_width(c: char) -> bool {
     matches!(c, '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
 }

@@ -1,4 +1,13 @@
 //! `--persist-plan`: where the plan file goes, its format, and writing it safely.
+//!
+//! A saved plan lets a person or a tool review a plan later, even for a run that was cancelled
+//! or that failed. The rules for the location and the format are in the migrate contract,
+//! section "Saving the plan".
+//!
+//! The location is checked early, before the checklist and before planning, so that a bad
+//! path fails at once and not after the user has answered questions. The write is atomic, so
+//! a reader never sees a half-written file. This module must not create folders and must not
+//! change an existing plan file during the early check.
 
 use super::{MigrateError, MigratePlan, paths, render_text};
 use crate::i18n::{msg, t};
@@ -6,7 +15,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// File name used when the user gives no file name.
+/// File name used when the user gives no file name, or gives only a folder.
 pub const DEFAULT_NAME: &str = "skill-finder.plan.json";
 
 /// Format of a saved plan, chosen by the file extension.
@@ -19,6 +28,10 @@ pub enum Format {
 }
 
 /// A problem with the plan file location.
+///
+/// It has its own type because the two failures have different codes: a missing folder is a
+/// mistake in the arguments (2), and a location that cannot be written is a failure of the
+/// environment (1).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PersistError {
     /// Process exit code: 2 for a missing folder, 1 for a location that cannot be written.
@@ -27,12 +40,14 @@ pub struct PersistError {
     pub message: String,
 }
 
+/// Lets the caller use `?` and return the same error type as the rest of `migrate`.
 impl From<PersistError> for MigrateError {
     fn from(error: PersistError) -> Self {
         MigrateError::new(error.exit_code, error.message)
     }
 }
 
+/// The error for a folder that does not exist. `migrate` never creates it.
 fn missing_folder(folder: &Path) -> PersistError {
     PersistError {
         exit_code: 2,
@@ -43,6 +58,7 @@ fn missing_folder(folder: &Path) -> PersistError {
     }
 }
 
+/// The error for a location that cannot be written. It names the file, as the contract asks.
 fn not_writeable(file: &Path) -> PersistError {
     PersistError {
         exit_code: 1,
@@ -102,6 +118,7 @@ fn with_json_extension(full: PathBuf) -> PathBuf {
     }
 }
 
+/// The default file name inside an existing folder.
 fn in_folder(folder: &Path) -> Result<PathBuf, PersistError> {
     if !folder.is_dir() {
         return Err(missing_folder(folder));
@@ -153,6 +170,10 @@ pub fn format_for(file: &Path) -> Format {
 }
 
 /// Write the plan atomically: a temporary file in the same folder, then a rename.
+///
+/// The temporary file is in the same folder so that the rename stays on one disk and is atomic.
+/// An old plan file is replaced only when the new one is complete. A failure removes the
+/// temporary file and leaves the old file as it was.
 pub fn write(plan: &MigratePlan, file: &Path) -> Result<(), PersistError> {
     let content = match format_for(file) {
         Format::Text => render_text(plan),

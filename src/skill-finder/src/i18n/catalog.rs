@@ -1,4 +1,10 @@
 //! Fluent catalogues: embedded files, optional run-time overrides and fallbacks.
+//!
+//! This is the engine behind every text a person reads. The English catalogue is compiled into
+//! the executable, so the program always has a complete set of messages. Other languages can be
+//! compiled in, or added later as `*.<lang>.ftl` files next to the executable, with no rebuild.
+//! It must never fail: a missing or broken message degrades to English, then to the bare
+//! message identifier, and never to a panic or an empty line.
 
 use super::args::Arg;
 use fluent_bundle::concurrent::FluentBundle;
@@ -7,15 +13,21 @@ use std::fs;
 use std::path::Path;
 use unic_langid::LanguageIdentifier;
 
+// `build.rs` writes `catalogs.rs` into `OUT_DIR`. It lists every embedded `.ftl` file as
+// `(language, file name, text)`, so adding a catalogue file needs no code change.
 mod embedded {
     include!(concat!(env!("OUT_DIR"), "/catalogs.rs"));
 }
 
+/// The language that always exists and is the last stop before a bare message identifier.
 const ENGLISH: &str = "en";
 
+// The `concurrent` bundle can be shared between threads. The global localizer needs that.
 type Bundle = FluentBundle<FluentResource>;
 
 /// Messages for one language, with English as the fallback.
+///
+/// Both bundles are built once, so rendering a message does no file work.
 pub struct Localizer {
     primary: Bundle,
     english: Bundle,
@@ -61,6 +73,7 @@ pub(super) fn has_language(code: &str, override_dir: Option<&Path>) -> bool {
         || override_dir.is_some_and(|dir| has_override_file(code, dir))
 }
 
+/// Whether `dir` holds at least one file named `*.<code>.ftl`.
 fn has_override_file(code: &str, dir: &Path) -> bool {
     let suffix = format!(".{code}.ftl");
     let Ok(entries) = fs::read_dir(dir) else {
@@ -71,13 +84,17 @@ fn has_override_file(code: &str, dir: &Path) -> bool {
         .any(|entry| entry.file_name().to_string_lossy().ends_with(&suffix))
 }
 
+/// Parses a language code. An invalid code gives English so that building a bundle cannot fail.
 fn language_id(code: &str) -> LanguageIdentifier {
     code.parse()
         .unwrap_or_else(|_| ENGLISH.parse().expect("valid language"))
 }
 
+/// Loads the embedded messages for `code`, then the override files, which win on conflict.
 fn build_bundle(code: &str, override_dir: Option<&Path>) -> Bundle {
     let mut bundle = FluentBundle::new_concurrent(vec![language_id(code)]);
+    // Fluent would wrap each argument in invisible direction marks. They would show up as stray
+    // characters in a terminal and break plain-text comparisons, so they are turned off.
     bundle.set_use_isolating(false);
     for (_, _, text) in embedded::CATALOGS
         .iter()
@@ -93,6 +110,8 @@ fn build_bundle(code: &str, override_dir: Option<&Path>) -> Bundle {
 
 /// Adds the valid entries of `text`; broken entries are skipped.
 fn add_source(bundle: &mut Bundle, text: &str) {
+    // A resource with syntax errors still carries its valid entries. One bad line in a
+    // translation must not remove the whole file.
     let resource = match FluentResource::try_new(text.to_string()) {
         Ok(resource) => resource,
         Err((resource, _)) => resource,
@@ -100,6 +119,8 @@ fn add_source(bundle: &mut Bundle, text: &str) {
     bundle.add_resource_overriding(resource);
 }
 
+/// Adds every `*.<code>.ftl` file in `dir`, in name order so that the result is repeatable.
+/// Unreadable files are skipped.
 fn add_override_files(bundle: &mut Bundle, code: &str, dir: &Path) {
     let suffix = format!(".{code}.ftl");
     let Ok(entries) = fs::read_dir(dir) else {
@@ -115,6 +136,7 @@ fn add_override_files(bundle: &mut Bundle, code: &str, dir: &Path) {
     }
 }
 
+/// Converts the caller's named arguments to the type the Fluent library expects.
 fn fluent_args<'a>(args: &'a [(&'a str, Arg)]) -> FluentArgs<'a> {
     let mut fluent = FluentArgs::new();
     for (name, arg) in args {
@@ -130,6 +152,9 @@ fn fluent_value(arg: &Arg) -> FluentValue<'_> {
     }
 }
 
+/// Renders `id` from one bundle. `None` means the bundle has no such message, so the caller
+/// can try the next language. Formatting errors are ignored on purpose: the library still
+/// returns the best text it could build.
 fn format_in(bundle: &Bundle, id: &str, args: &FluentArgs<'_>) -> Option<String> {
     let pattern = bundle.get_message(id)?.value()?;
     let mut errors = Vec::new();

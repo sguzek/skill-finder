@@ -1,4 +1,17 @@
 //! Parses finder requests and formats protocol error responses.
+//!
+//! The finder is called by two kinds of caller: a program (an agent) that sends a JSON request
+//! on standard input, and a person who types the query on the command line. This module turns
+//! both forms into the same `Request` or `RequestBatch`, so the search code does not care
+//! where a request came from.
+//!
+//! It checks the input and nothing more. It does not read the index, load the model or search.
+//! Every failure is a `String` that is ready to show to the user, built in `errors` or the
+//! language catalogue. A plain `String` is used because the message is the only thing the
+//! caller needs. The caller puts it in the JSON `error` field.
+//!
+//! Rule: a request is rejected for a clear reason, never guessed. An unknown tool name, an
+//! out-of-range `top_n` or a wrong field type is an error and is never silently fixed.
 
 use serde_json::Value;
 
@@ -28,6 +41,8 @@ pub struct RequestBatch {
 }
 
 /// Parses one JSON search request, applying `default` when `top_n` is omitted.
+///
+/// `default` comes from the configuration, so this module does not hard-code a limit.
 pub fn parse_json(input: &str, default: usize) -> Result<Request, String> {
     let request: Value =
         serde_json::from_str(input).map_err(|error| errors::invalid_json(&error.to_string()))?;
@@ -38,6 +53,9 @@ pub fn parse_json(input: &str, default: usize) -> Result<Request, String> {
 }
 
 /// Parses one JSON object or a nonempty array of independent search requests.
+///
+/// The `batch` flag records which form the caller used, even for an array of one entry. The
+/// reply has a different shape for a batch, so the caller must be able to tell the two apart.
 pub fn parse_json_batch(input: &str, default: usize) -> Result<RequestBatch, String> {
     let value: Value =
         serde_json::from_str(input).map_err(|error| errors::invalid_json(&error.to_string()))?;
@@ -64,6 +82,10 @@ pub fn parse_json_batch(input: &str, default: usize) -> Result<RequestBatch, Str
     })
 }
 
+/// Checks every field of one JSON request object and builds the `Request`.
+///
+/// Unknown extra fields are ignored. The checks are in a fixed order, so the same bad request
+/// always gives the same first error.
 fn parse_object(
     fields: &serde_json::Map<String, Value>,
     default: usize,
@@ -94,6 +116,10 @@ fn required_query(fields: &serde_json::Map<String, Value>) -> Result<&str, Strin
     Ok(query)
 }
 
+/// Reads the optional `agent` field. A missing field or `null` means "no agent chosen".
+///
+/// Only the shape is checked here. Whether the agent exists is checked later against the
+/// index, which this module never reads.
 fn parse_agent(value: Option<&Value>) -> Result<Option<String>, String> {
     match value {
         None | Some(Value::Null) => Ok(None),
@@ -131,6 +157,8 @@ pub fn parse_command_batch(args: &[String], default: usize) -> Result<RequestBat
 }
 
 /// Drops one leading `search` word, which the command form may carry.
+///
+/// Only one word is dropped. A second `search` is a real query about searching.
 fn command_arguments(args: &[String]) -> &[String] {
     if args.first().is_some_and(|arg| arg == "search") {
         &args[1..]
@@ -139,7 +167,12 @@ fn command_arguments(args: &[String]) -> &[String] {
     }
 }
 
-/// Check formatting even when request validation fails before reaching the debug flag.
+/// Tells whether an error for these arguments must be printed as indented JSON.
+///
+/// A bad request can fail before the parser reaches `--debug`, but the error must still use
+/// the layout that the user asked for. So this scans the raw words on its own. A word right
+/// after `--top-n` is that option's value, so it is skipped even if it looks like `--debug`.
+/// Exactly one `--debug` selects indented output. A repeated flag is an error of its own.
 pub(crate) fn command_debug_output(args: &[String]) -> bool {
     let mut words = args.iter();
     let mut debug_flags = 0;
@@ -187,6 +220,10 @@ fn check_command_query(query: &str, index: usize, batch: bool) -> Result<(), Str
     })
 }
 
+/// Parses one entry of a JSON batch: a bare query string or a full request object.
+///
+/// A bare string takes the defaults. Any error names the one-based position of the entry, so
+/// the caller can find the bad entry in a long batch.
 fn parse_batch_entry(entry: &Value, position: usize, default: usize) -> Result<Request, String> {
     let result = match entry {
         Value::String(query) => validate_query(query).map(|()| Request {
@@ -212,11 +249,17 @@ pub fn error_response(message: &str) -> String {
     error_value(message).to_string()
 }
 
-/// The shared JSON shape for a search error.
+/// The shared JSON shape for a search error: an object with one `error` field.
+///
+/// It is returned as a value, not text, so the caller can print it compact or indented.
 pub(crate) fn error_value(message: &str) -> Value {
     serde_json::json!({ "error": message })
 }
 
+/// A query must hold at least one letter or digit after normalization.
+///
+/// Text such as `"  !!! "` has nothing to embed and would give a meaningless ranking, so it is
+/// refused. The query itself is kept exactly as sent. Only this check uses the normalized form.
 fn validate_query(query: &str) -> Result<(), String> {
     let normalized = preprocess::normalize(query);
     if normalized.chars().any(char::is_alphanumeric) {
@@ -226,6 +269,10 @@ fn validate_query(query: &str) -> Result<(), String> {
     }
 }
 
+/// The optional `tool` field may only name `skill_search`, the one tool this program offers.
+///
+/// A different name means the caller expects a feature that does not exist, so it is an error
+/// and is not ignored.
 fn validate_tool(tool: Option<&Value>) -> Result<(), String> {
     let Some(tool) = tool else {
         return Ok(());
@@ -240,6 +287,10 @@ fn validate_tool(tool: Option<&Value>) -> Result<(), String> {
     Err(errors::unknown_tool(&value))
 }
 
+/// Reads the result limit. An absent value gives `default`.
+///
+/// The limit must be a whole number from 1 to 100. This keeps one request from asking for an
+/// unbounded answer. Text such as `"5"` or a decimal such as `5.5` is an error.
 fn parse_top_n(value: Option<&Value>, default: usize) -> Result<usize, String> {
     let Some(value) = value else {
         return Ok(default);
@@ -250,6 +301,7 @@ fn parse_top_n(value: Option<&Value>, default: usize) -> Result<usize, String> {
     Ok(count as usize)
 }
 
+/// Reads the optional `debug` field. It must be a real boolean, not the text `"true"`.
 fn parse_json_debug(value: Option<&Value>) -> Result<bool, String> {
     let Some(value) = value else {
         return Ok(false);
@@ -335,6 +387,10 @@ impl CommandArguments {
     }
 }
 
+/// Reads the text after `--top-n` with the same rules as the JSON `top_n` field.
+///
+/// The word is first read as JSON, so `5` becomes a number. Anything else stays text and is
+/// rejected by `parse_top_n`. This way both entry forms give one set of rules and one error.
 fn parse_command_top_n(value: Option<&str>, default: usize) -> Result<usize, String> {
     let parsed = value
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
@@ -342,10 +398,12 @@ fn parse_command_top_n(value: Option<&str>, default: usize) -> Result<usize, Str
     parse_top_n(Some(&parsed), default)
 }
 
+/// The error for a dash-prefixed word that is not a known search option.
 fn unknown_argument(argument: &str) -> String {
     t!(msg::PROTOCOL_UNKNOWN_ARGUMENT, argument = argument)
 }
 
+/// The error for `--debug` given more than once.
 fn duplicate_debug_error() -> String {
     t!(msg::PROTOCOL_DUPLICATE_DEBUG)
 }

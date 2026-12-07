@@ -1,4 +1,15 @@
 //! Candidate discovery inside one agent skill folder, folder digests and skill validation.
+//!
+//! This is the first step of planning. It looks at each direct child of a source folder and
+//! decides what kind of thing it is: a skill that may move, or something that must stay where
+//! it is (an invalid skill, a link, a plugin skill, or the `skill-finder` bootstrap). The
+//! reasons are in the migrate contract, section "Candidate skills".
+//!
+//! It also computes the folder digest. Two skill copies are "identical" only if every file in
+//! the folder matches, not just `SKILL.md`. The digest is what makes that comparison cheap.
+//!
+//! It only reads. It must never move, copy, change or delete anything, because a dry run
+//! uses it and a dry run must leave the disk untouched.
 
 use super::paths;
 use crate::i18n::{msg, t};
@@ -9,6 +20,9 @@ use unicode_normalization::UnicodeNormalization;
 
 /// Why a skill folder or its `SKILL.md` is invalid. [`ValidationCode::as_str`] is the stable
 /// spelling that plans and discovery warnings print.
+///
+/// The rules match the discovery module, so that `migrate` never moves a skill that the
+/// indexer would reject.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ValidationCode {
     /// The folder cannot be read.
@@ -54,25 +68,33 @@ pub fn join_codes(codes: &[ValidationCode]) -> String {
     spelled.join("; ")
 }
 
-/// What kind of candidate a folder is.
+/// What kind of candidate a folder is. Only `Movable` can be moved or removed as a duplicate.
+///
+/// Every other status means "leave it where it is and say why". Such a skill stays
+/// advertised by its agent, so `migrate` must not take it away from the agent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Status {
     /// A valid skill that may move.
     Movable,
     /// An invalid skill, with its failure codes.
     Invalid(Vec<ValidationCode>),
-    /// A link or junction, or a folder that holds one.
+    /// A link or junction, or a folder that holds one. Its owner manages it, not `migrate`.
     Link {
+        /// Finished text that says why the link is left alone.
         reason: String,
+        /// The link target, or the inner link, when known.
         owner: Option<String>,
     },
-    /// A plugin-managed skill, with the plugin name when known.
+    /// A plugin-managed skill. `owner` is the plugin name from its manifest, when it gives one.
     Plugin { owner: Option<String> },
-    /// The `skill-finder` bootstrap.
+    /// The `skill-finder` bootstrap. `migrate` installs it itself and never moves it.
     Bootstrap,
 }
 
 /// One direct child of an agent skill folder that holds a `SKILL.md`.
+///
+/// Deeper folders are never candidates. The bootstrap folder and links are also kept here,
+/// so that the plan can report them.
 #[derive(Clone, Debug)]
 pub struct Candidate {
     /// Folder name, NFC normalised.
@@ -81,7 +103,8 @@ pub struct Candidate {
     pub agent: String,
     /// Absolute folder.
     pub source: PathBuf,
-    /// Relative path to MD5 of each file, when the folder was read.
+    /// Relative path (forward slashes) to MD5 of each file, when the folder was read.
+    /// Kept so that a report can name the files in which two copies differ.
     pub files: BTreeMap<String, String>,
     /// Folder digest, when computed.
     pub digest: Option<String>,
@@ -89,12 +112,16 @@ pub struct Candidate {
     pub status: Status,
 }
 
-/// Names that are never candidates and count as kept.
+/// Names that are never candidates and count as kept. They are agent-owned folders, such as
+/// `.system`, not user skills.
 fn is_kept_name(name: &str) -> bool {
     name.starts_with('.') || matches!(name, "plugins" | "commands" | "prompts")
 }
 
 /// Candidates of one agent skill folder, sorted by name, and the number of kept children.
+///
+/// A folder that cannot be read gives no candidates. The caller reports the missing folder.
+/// The sort keeps the plan, and so the dry run, the same on every run.
 pub fn scan(agent: &str, folder: &Path, root: &Path) -> (Vec<Candidate>, usize) {
     let mut names: Vec<(String, PathBuf)> = match fs::read_dir(folder) {
         Ok(entries) => entries
@@ -124,8 +151,12 @@ pub fn scan(agent: &str, folder: &Path, root: &Path) -> (Vec<Candidate>, usize) 
     (found, kept)
 }
 
+/// Facts that are the same for every child of one source folder, found once per scan.
 struct Context {
+    /// The skills root, used to tell a link that already points into it.
     root: PathBuf,
+    /// Set when the whole source folder belongs to a plugin. The inner `Option` is the plugin
+    /// name, if its manifest gives one.
     plugin_context: Option<Option<String>>,
 }
 
@@ -149,6 +180,11 @@ fn candidate(agent: &str, name: &str, path: &Path, status: Status) -> Candidate 
     }
 }
 
+/// Decide what one child of the source folder is. `None` means "not a candidate at all".
+///
+/// The order matters. The bootstrap name is tested first so that no later rule can make it
+/// movable. A link is tested before any read, so `migrate` never follows it into a folder
+/// that another owner manages.
 fn examine(agent: &str, name: &str, path: &Path, context: &Context) -> Option<Candidate> {
     if name.eq_ignore_ascii_case("skill-finder") {
         return Some(candidate(agent, name, path, Status::Bootstrap));
@@ -185,6 +221,9 @@ fn examine_skill(agent: &str, name: &str, path: &Path, context: &Context) -> Opt
     read_folder(agent, name, path)
 }
 
+/// Report a link or junction. The reason depends on whether its target is already in the root.
+///
+/// A link that points to a plain file is not a skill folder, so it is ignored.
 fn link_candidate(agent: &str, name: &str, path: &Path, root: &Path) -> Option<Candidate> {
     let target = path.canonicalize().ok().map(|t| paths::strip_verbatim(&t));
     if target.as_deref().is_some_and(Path::is_file) {
@@ -198,6 +237,9 @@ fn link_candidate(agent: &str, name: &str, path: &Path, root: &Path) -> Option<C
     Some(candidate(agent, name, path, Status::Link { reason, owner }))
 }
 
+/// Read a skill folder fully: find a nested link, hash every file and validate `SKILL.md`.
+///
+/// A folder that holds a link inside is not moved, because linked content belongs to its owner.
 fn read_folder(agent: &str, name: &str, path: &Path) -> Option<Candidate> {
     let mut files = BTreeMap::new();
     let mut link = None;
@@ -223,6 +265,9 @@ fn read_folder(agent: &str, name: &str, path: &Path) -> Option<Candidate> {
 }
 
 /// Walk a folder without following links. The first link found is returned in `link`.
+///
+/// It records the MD5 of each file under its relative path. The same walk is used for the
+/// source and for the verified copy, so both digests are made in the same way.
 pub fn walk(
     base: &Path,
     dir: &Path,
@@ -252,6 +297,9 @@ pub fn walk(
 }
 
 /// Folder digest: MD5 over the sorted (relative path, file MD5) list.
+///
+/// The map is sorted, so the same files always give the same digest. A changed script or
+/// reference file changes the digest, not only a changed `SKILL.md`.
 pub fn digest_of(files: &BTreeMap<String, String>) -> String {
     let mut text = String::new();
     for (path, md5) in files {
@@ -264,6 +312,8 @@ pub fn digest_of(files: &BTreeMap<String, String>) -> String {
 }
 
 /// Digest of a folder on disk; `None` when it cannot be read or holds a link.
+///
+/// The executor uses it to prove that a copy equals its source before the source is removed.
 pub fn digest_folder(path: &Path) -> Option<String> {
     let mut files = BTreeMap::new();
     let mut link = None;
@@ -341,6 +391,7 @@ fn name_mismatches(name: Option<&str>, folder: &str) -> bool {
     })
 }
 
+/// The text between the opening and closing `---` lines of a `SKILL.md`, or `None`.
 fn frontmatter(raw: &str) -> Option<&str> {
     let rest = raw
         .strip_prefix("---\r\n")
@@ -356,6 +407,7 @@ fn frontmatter(raw: &str) -> Option<&str> {
     None
 }
 
+/// A string value of a top-level key. Other value types count as absent.
 fn yaml_string(value: &serde_yaml_ng::Value, key: &str) -> Option<String> {
     value
         .as_mapping()?
@@ -364,6 +416,7 @@ fn yaml_string(value: &serde_yaml_ng::Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Where agents keep a plugin manifest. A folder that holds one is a plugin package.
 const MANIFESTS: [&str; 3] = [
     ".claude-plugin/plugin.json",
     ".codex-plugin/plugin.json",

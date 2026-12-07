@@ -1,6 +1,25 @@
 //! One executable for index maintenance, read-only search and standalone help.
+//!
+//! This is the only place where the program touches the outside world: it reads the
+//! command line, standard input and environment variables, prints to the terminal and sets the
+//! exit code. All the real work is in the library (`lib.rs`) and returns plain values, so
+//! it can be tested without a process.
+//!
+//! The flow is: pick a language, handle help, parse the arguments, load the settings, then run
+//! one of three paths (search, `migrate`, or index maintenance and listing).
+//!
+//! Exit codes: 0 for success and for handled search errors (the JSON `error` field carries the
+//! reason), 1 for a failure while running, 2 for bad arguments.
+//!
+//! Search prints JSON and must keep standard output clean for the program that reads it. The
+//! maintenance commands print text for a person. This is why there are two error styles below.
+
+// Clippy warns when a function has too many branches. It is off in tests, where long checks
+// are fine.
 #![cfg_attr(not(test), warn(clippy::cognitive_complexity))]
 
+// The interactive skill checklist for `migrate`. It needs a terminal, so it stays with the
+// binary and is not part of the testable library.
 mod checklist;
 
 use skill_finder::t;
@@ -18,18 +37,28 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// How a failure is shown to the caller.
+///
+/// A person who runs `build` wants a sentence. A program that calls `search` wants a JSON
+/// object with an `error` field. The style is chosen once, from the command, so every failure
+/// of that command looks the same, even a failure that happens very early.
 #[derive(Clone, Copy)]
 enum ErrorOutput {
+    /// A plain sentence, for the maintenance commands.
     Text,
+    /// Compact JSON, for search. This is the default for a program caller.
     Json,
+    /// Indented JSON, selected by one `--debug` flag on an interactive search.
     PrettyJson,
 }
 
 impl ErrorOutput {
+    /// Upgrades the style to indented JSON when the parsed command asked for it.
     fn after_cli_parse(self, invocation: &Invocation) -> Self {
         self.with_debug(invocation.pretty_output())
     }
 
+    /// Only JSON can become indented JSON. A text error never changes style.
     fn with_debug(self, pretty: bool) -> Self {
         match (self, pretty) {
             (Self::Json, true) => Self::PrettyJson,
@@ -37,10 +66,12 @@ impl ErrorOutput {
         }
     }
 
+    /// Whether the style is indented JSON. It is stored for the crash handler (see `catch_run`).
     fn is_pretty(self) -> bool {
         matches!(self, Self::PrettyJson)
     }
 
+    /// Builds the final output for a failure in this style.
     fn failure(self, message: &str, exit_code: i32) -> Outcome {
         match self {
             Self::Text => Outcome {
@@ -54,11 +85,20 @@ impl ErrorOutput {
 }
 
 fn main() {
+    // A panic (an unexpected crash inside a dependency) would normally print a stack trace to
+    // standard error. That text is not a stable answer for a caller, so it is silenced here and
+    // `catch_run` turns the crash into one clean error message instead.
     std::panic::set_hook(Box::new(|_| {}));
     let code = catch_run(run).unwrap_or_else(emit);
+    // `exit` is used, not a return from `main`, so that the exact code reaches the caller.
     std::process::exit(code);
 }
 
+/// Runs the program and turns a panic into a normal failure answer with exit code 1.
+///
+/// A caller that expects JSON must never get a crash dump instead. `pretty_errors` is a shared
+/// flag that `run` sets as soon as it knows the output style. An atomic is used because the
+/// closure may be unwound, and the flag has to survive that and stay readable afterwards.
 fn catch_run(
     execute: impl FnOnce(&AtomicBool) -> i32 + std::panic::UnwindSafe,
 ) -> Result<i32, Outcome> {
@@ -70,6 +110,11 @@ fn catch_run(
     })
 }
 
+/// The whole program, from argv to exit code.
+///
+/// The order matters. The language is chosen first, with a guess from the system alone, so
+/// that even the earliest error is in a language the user can read. Help is handled before
+/// parsing, so `--help` works even when the rest of the line is wrong.
 fn run(pretty_errors: &AtomicBool) -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The configuration is not read yet, so a failure before it is known is printed in the
@@ -84,10 +129,13 @@ fn run(pretty_errors: &AtomicBool) -> i32 {
         warn_unsupported_language(early.unsupported, false);
         return print_help(&args);
     }
+    // Any other first word is a search, so it gets the JSON style that program callers expect.
     let error_output = match command {
         Some("build" | "rebuild" | "list" | "stats" | "migrate") => ErrorOutput::Text,
         _ => ErrorOutput::Json,
     };
+    // Redirected input (not a terminal) is the signal that a program is calling and will
+    // send a JSON request. A person at a terminal types the query as arguments.
     let redirected = !io::stdin().is_terminal();
     let (invocation, error_output) = match invocation_and_output(args, redirected, error_output) {
         Ok(parsed) => parsed,
@@ -159,6 +207,7 @@ fn prepare(
     Ok((resolved, plan_file))
 }
 
+/// Chooses the output language from the configured value, if any, and the system language.
 fn detect_language(config: Option<&str>) -> detect::Detected {
     detect::detect(config, detect::os_locale().as_deref())
 }
@@ -215,6 +264,7 @@ fn plan_file(invocation: &Invocation) -> Result<Option<PathBuf>, persist::Persis
     Ok(Some(file))
 }
 
+/// Sends the parsed command to its path: search, `migrate`, or maintenance and listing.
 fn execute(
     invocation: &Invocation,
     resolved: &settings::Resolved,
@@ -237,6 +287,8 @@ fn execute(
     }
 }
 
+/// Runs `build`, `rebuild`, `list` or `stats`. These are the commands for a person, so a
+/// failure is printed as text. The `Ok` value is the exit code.
 fn execute_maintenance(
     invocation: &Invocation,
     resolved: &settings::Resolved,
@@ -272,6 +324,8 @@ fn execute_maintenance(
             unreachable!("search and migrate are dispatched before maintenance")
         }
     };
+    // The agent registry is seeded only after a build that fully succeeded, so a failed first
+    // build leaves no half-set-up files behind.
     if let Ok(0) = result {
         seed_agents(invocation, resolved);
     }
@@ -300,10 +354,14 @@ fn is_real_migrate(invocation: &Invocation) -> bool {
     invocation.operation == Operation::Migrate && !invocation.dry_run && !invocation.dry_run_json
 }
 
+/// Whether a person is at the keyboard: both input and output are a terminal. A question can
+/// only be asked when this is true.
 fn interactive() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 
+/// Runs `migrate`, which moves skill folders and so is the only command besides the build
+/// commands that changes files. A dry run only plans. A real run asks the user first.
 fn execute_migrate(
     invocation: &Invocation,
     resolved: &settings::Resolved,
@@ -325,6 +383,8 @@ fn execute_migrate(
     }
 }
 
+/// Copies the parsed options into the request type of the `migrate` library. A JSON dry run
+/// is also a dry run, so no option combination can move files by accident.
 fn migrate_request(invocation: &Invocation) -> MigrateRequest {
     MigrateRequest {
         agents: invocation.agents.clone(),
@@ -341,6 +401,7 @@ fn migrate_request(invocation: &Invocation) -> MigrateRequest {
     }
 }
 
+/// Shows what `migrate` would do and changes nothing. It never asks a question.
 fn dry_run(
     invocation: &Invocation,
     request: &MigrateRequest,
@@ -361,6 +422,10 @@ fn dry_run(
     Ok(0)
 }
 
+/// Runs `migrate` for real: choose skills, plan, confirm, then execute.
+///
+/// The user can cancel at the checklist or at a question. A cancel changes nothing and exits
+/// with 0. `request` is mutable because the checklist records the skills the user left out.
 fn real_run(
     request: &mut MigrateRequest,
     resolved: &settings::Resolved,
@@ -388,6 +453,12 @@ fn cancel() -> i32 {
     0
 }
 
+/// Asks the questions that stand between the plan and the first change to a file.
+///
+/// `ask` is passed in, not called directly, so that tests can give answers without a terminal.
+/// The rebuild question comes before the move question, because a rebuild is needed first.
+/// `--no-confirm` skips only the move question. It does not skip the rebuild question, unless
+/// `--force-rebuild` also answers that one.
 fn confirm_migration(
     request: &MigrateRequest,
     plan: &MigratePlan,
@@ -403,6 +474,11 @@ fn confirm_migration(
     confirm_moves(plan, terminal, ask)
 }
 
+/// Asks whether to rebuild the index first, when the index was made by a different model.
+///
+/// The default is yes, because Enter normally means "go on" and a rebuild is safe. An empty
+/// answer from a closed input (no newline) is a no, so a pipe that ends cannot approve it.
+/// Without a terminal there is nobody to ask, so this is an argument error.
 fn confirm_rebuild(
     request: &MigrateRequest,
     plan: &MigratePlan,
@@ -460,6 +536,9 @@ fn choose_skills(
 }
 
 /// Ask the final question. Without a terminal it is an argument error.
+///
+/// The default here is no (only a yes word confirms). Moving files cannot be undone easily, so
+/// a stray Enter must not start it.
 fn confirm_moves(
     plan: &MigratePlan,
     terminal: bool,
@@ -487,6 +566,10 @@ fn confirm_moves(
     Ok(is_yes(&answer))
 }
 
+/// Prints a question and reads one line of the answer from the terminal.
+///
+/// Output is flushed by hand because a question has no newline, and a line-buffered terminal
+/// would otherwise hold it back until after the user answers.
 fn ask_confirmation(question: &str) -> Result<String, MigrateError> {
     print!("{question} ");
     let _ = io::stdout().flush();
@@ -522,6 +605,10 @@ fn is_yes(answer: &str) -> bool {
 }
 
 /// The real process environment for `migrate`.
+///
+/// `migrate` reads the environment through the `MigrateEnv` trait (a list of required
+/// methods), not directly. Tests then supply a fake environment, and the real one lives here
+/// in the binary, next to the other process access.
 struct ProcessEnv {
     installation: PathBuf,
 }
@@ -553,6 +640,9 @@ impl MigrateEnv for ProcessEnv {
     }
 
     fn run_id(&self) -> String {
+        // The id names one `migrate` run and is safe in a folder name. The time makes it
+        // sortable. The random part keeps two runs in the same second apart. `RandomState`
+        // gives a random number from the standard library, so no extra crate is needed.
         use std::hash::{BuildHasher, Hasher};
         let random = std::collections::hash_map::RandomState::new()
             .build_hasher()
@@ -565,6 +655,11 @@ impl MigrateEnv for ProcessEnv {
     }
 }
 
+/// Runs a search. This path is read-only.
+///
+/// With a terminal, the query comes from the arguments. With redirected input, the query is
+/// the JSON request on standard input. A search error is a JSON answer with exit code 0 (see
+/// `app`), so the calling program can read the reason.
 fn execute_search(
     invocation: &Invocation,
     resolved: &settings::Resolved,
@@ -588,6 +683,10 @@ fn execute_search(
     emit(app::execute_config(&config, Input::Json(&request)))
 }
 
+/// Builds the word list for the search request parser.
+///
+/// The parser drops one leading `search` word. A first word is always added, so a query that
+/// is itself the word `search` is not lost.
 fn search_arguments(queries: &[String]) -> Vec<String> {
     // The request parser consumes an optional keyword; retain a literal first query named search.
     std::iter::once("search".to_owned())
@@ -595,6 +694,10 @@ fn search_arguments(queries: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Prints a finished answer to standard output and returns the exit code to use.
+///
+/// If the output cannot be written (for example the reader closed the pipe), the exit code is
+/// 1, so the failure is not hidden behind a success code.
 fn emit(outcome: Outcome) -> i32 {
     match writeln!(io::stdout().lock(), "{}", outcome.line) {
         Ok(()) => outcome.exit_code,
@@ -602,6 +705,7 @@ fn emit(outcome: Outcome) -> i32 {
     }
 }
 
+/// Prints a failure in the chosen style and returns its exit code.
 fn fail(message: &str, code: i32, output: ErrorOutput) -> i32 {
     emit(output.failure(message, code))
 }

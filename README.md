@@ -157,7 +157,7 @@ Search accepts JSON input for agents:
 printf '%s\n' '{"query":"review Rust code","top_n":3}' | skill-finder search
 ```
 
-Successful responses contain `results`. Each entry starts with `skill_name` and includes `skill_description_and_activation`, `skill_file_location`, and `query_skill_similarity_score`. Use the description to decide when the skill fits, then read the file at `skill_file_location` for its instructions. Handled request failures contain `error`, so callers should check that field even when the process exits successfully.
+Successful responses contain `results`. Each entry starts with `skill_name` and includes `skill_description_and_activation`, `skill_file_location`, and `skill_relevance_score`. Use the description to decide when the skill fits, then read the file at `skill_file_location` for its instructions. Handled request failures contain `error`, so callers should check that field even when the process exits successfully.
 
 `--top-n` accepts 1–100 results per query; the default is 5 unless configured otherwise. `--debug` adds query and match diagnostics. Each quoted positional query is searched separately; a JSON array can supply per-query settings. Batch results are merged by file, so the combined result count can exceed one query's limit.
 

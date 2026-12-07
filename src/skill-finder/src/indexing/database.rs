@@ -1,4 +1,16 @@
-//! SQLite snapshot serialization and validation for the indexer.
+//! Writes and reads the index file: one self-contained SQLite database.
+//!
+//! The database holds the skill rows, one vector per skill (in a `sqlite-vec` table) and a small
+//! metadata table. The search side reads the same file, so the layout here is a contract. It is
+//! described in the shared data contract and the SQLite storage contract of the specification.
+//!
+//! The reader is strict on purpose. It checks the header, the schema, the metadata and every row,
+//! and it rejects the file at the first doubt. A damaged or foreign file then never reaches
+//! search, and a build never reuses vectors from a file it cannot trust. The writer uses the
+//! rollback journal and one transaction, so the finished file stands alone with no `-wal` or
+//! `-shm` side files.
+//!
+//! This module must not decide which skills to index or how to embed them. It stores and checks.
 
 use crate::granite;
 use crate::i18n::{msg, t};
@@ -10,7 +22,10 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+/// Pinned version of the vector extension. The file records it, and a reader with another
+/// version rejects the file, because the stored vector format could differ.
 const EXTENSION_VERSION: &str = "0.1.9";
+/// Metadata keys every valid index must have.
 const MANDATORY: [&str; 6] = [
     "embedding_parameters",
     "built_at",
@@ -20,6 +35,7 @@ const MANDATORY: [&str; 6] = [
     "retrieval_profile",
 ];
 
+/// Wrap a reason into the standard database error, with the path and the usual remedy.
 fn fail(path: &Path, message: &str) -> String {
     t!(
         msg::INDEXING_DATABASE_FAILURE,
@@ -40,10 +56,14 @@ pub(crate) fn build_remedy(path: &Path, error: &str) -> String {
     )
 }
 
+/// The "retrieval profile" stored in the metadata. It tells a reader how to compare vectors
+/// (cosine distance on one dense `f32` vector per skill), so search never has to guess.
 fn profile(dimensions: usize, preprocessing: u64) -> Value {
     json!({"version":1,"representation":"dense_f32","dimensions":dimensions,"metric":"cosine","aggregation":"single_vector","preprocessing_version":preprocessing})
 }
 
+/// Vector as bytes, 4 per number, little-endian. The byte order is fixed so that the file reads
+/// the same on every computer.
 fn vector_bytes(vector: &[f32]) -> Vec<u8> {
     vector
         .iter()
@@ -68,6 +88,9 @@ const MANDATORY_DESCRIPTIONS: [(&str, &str); 6] = [
 ];
 
 /// Create a complete schema-1 SQLite snapshot at the caller's working path.
+///
+/// The path is the temporary working file, never the published file. The caller swaps it into
+/// place only after this function has written it and read it back successfully.
 pub fn write(
     path: &Path,
     manifest: &Manifest,
@@ -77,7 +100,10 @@ pub fn write(
     write_reusing(path, manifest, records, prior_ids, &BTreeMap::new())
 }
 
-/// Publish current vectors and byte-for-byte copies of explicitly reusable vectors.
+/// Write the snapshot: new vectors from the records, and reused vectors copied byte for byte.
+///
+/// The last step reads the finished file back with the full reader. A file the reader would
+/// reject is therefore never published.
 pub(crate) fn write_reusing(
     path: &Path,
     manifest: &Manifest,
@@ -85,10 +111,12 @@ pub(crate) fn write_reusing(
     prior_ids: &BTreeMap<String, i64>,
     reused: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(), String> {
+    // The vector extension must be loaded before any `vec0` table can be created or read.
     crate::database::register_vec(path)?;
     let dimensions = check_input(path, manifest, records, reused)?;
     let connection = open_writer(path)?;
     create_schema(&connection, path, dimensions)?;
+    // One transaction: either every row is written, or none is.
     let tx = begin_transaction(&connection, path)?;
     insert_skills(&tx, path, records, prior_ids, reused)?;
     insert_dictionary(&tx, path, manifest)?;
@@ -167,6 +195,9 @@ fn valid_vector_bytes(bytes: &[u8], dimensions: usize) -> bool {
 }
 
 /// Create the SQLite file and switch it to the rollback journal mode.
+///
+/// The default write-ahead mode would leave `-wal` and `-shm` files beside the index. The
+/// published index must be one file that can be copied or replaced alone.
 fn open_writer(path: &Path) -> Result<Connection, String> {
     let connection = Connection::open(path).map_err(|error| {
         fail(
@@ -192,6 +223,9 @@ fn open_writer(path: &Path) -> Result<Connection, String> {
 }
 
 /// Create the fixed tables and the vector table sized to the embedding dimension.
+///
+/// The checks in the schema (`CHECK`, `UNIQUE`) stop bad rows even if the code has a bug.
+/// `file` is unique because the absolute source path identifies a skill.
 fn create_schema(connection: &Connection, path: &Path, dimensions: usize) -> Result<(), String> {
     connection.execute_batch("PRAGMA foreign_keys=ON;
         CREATE TABLE metadata(key TEXT PRIMARY KEY REFERENCES metadata_keys(key),value TEXT NOT NULL);
@@ -218,6 +252,8 @@ fn begin_transaction<'a>(
 }
 
 /// Insert every record with its stable ID and vector.
+///
+/// A skill that was in the old index keeps its numeric ID. New skills get the next free ones.
 fn insert_skills(
     tx: &Connection,
     path: &Path,
@@ -231,6 +267,7 @@ fn insert_skills(
         let id = stable_id(prior_ids, &record.file, &mut next_id);
         claim_id(&mut used, id, path)?;
         insert_skill(tx, path, id, record)?;
+        // Reused vectors are copied as bytes. This keeps them identical and avoids decoding.
         let blob = match reused.get(&record.file) {
             Some(bytes) => std::borrow::Cow::Borrowed(bytes.as_slice()),
             None => std::borrow::Cow::Owned(vector_bytes(&record.embedding)),
@@ -309,6 +346,9 @@ fn insert_vector(tx: &Connection, path: &Path, id: i64, embedding: &[u8]) -> Res
 }
 
 /// Insert the dictionary rows: the mandatory keys, then the optional description key.
+///
+/// The dictionary documents every metadata key in the file itself. A reader rejects a value
+/// that has no dictionary row.
 fn insert_dictionary(tx: &Connection, path: &Path, manifest: &Manifest) -> Result<(), String> {
     insert_mandatory_keys(tx, path)?;
     insert_description_key(tx, path, manifest)
@@ -396,6 +436,8 @@ fn insert_description_value(
 }
 
 /// Record the schema version in the database header.
+///
+/// A reader can then reject a file of another version before it reads any table.
 fn set_user_version(tx: &Connection, path: &Path) -> Result<(), String> {
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|error| fail(path, &error.to_string()))
@@ -428,18 +470,27 @@ fn close_writer(connection: Connection, path: &Path) -> Result<(), String> {
 }
 
 /// Read and validate a self-contained schema-1 SQLite snapshot.
+///
+/// Any problem gives an error that names the file and says how to rebuild it.
 pub fn read(path: &Path) -> Result<(Manifest, Vec<SkillRecord>), String> {
     let (_, manifest, records) = read_snapshot(path, true)?;
     Ok((manifest, records))
 }
 
 /// Read recorded metadata and skill fields without decoding any old vectors.
+///
+/// A rebuild reuses most vectors unchanged, so it needs no decoded copy of them. The open
+/// connection is returned so that the caller can read single vectors as bytes later.
 pub(crate) fn read_for_rebuild(
     path: &Path,
 ) -> Result<(Connection, Manifest, Vec<SkillRecord>), String> {
     read_snapshot(path, false)
 }
 
+/// The shared reader. It runs every check in a fixed order, cheap file checks first, and
+/// returns the open connection with the manifest and records.
+///
+/// With `with_vectors` false, vectors are not read.
 fn read_snapshot(
     path: &Path,
     with_vectors: bool,
@@ -468,6 +519,8 @@ fn read_snapshot(
 }
 
 /// Reject a path that is not a regular file, has a sidecar, or has a bad header.
+///
+/// These checks run before SQLite opens the file, so SQLite never touches a suspect file.
 fn check_snapshot_file(path: &Path) -> Result<(), String> {
     check_is_file(path)?;
     check_no_sidecars(path)?;
@@ -497,6 +550,10 @@ pub(crate) fn check_readable_file(path: &Path) -> Result<(), String> {
 }
 
 /// A snapshot with SQLite sidecars cannot be read or safely replaced.
+///
+/// A `-wal` or `-journal` file may hold changes that the main file does not have yet, so the
+/// main file alone could show old data. Replacing the main file under it could mix old and
+/// new data.
 pub(crate) fn check_no_sidecars(path: &Path) -> Result<(), String> {
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut full_path = path.as_os_str().to_owned();
@@ -509,6 +566,9 @@ pub(crate) fn check_no_sidecars(path: &Path) -> Result<(), String> {
 }
 
 /// Reject a file whose header does not mark a standalone rollback-journal database.
+///
+/// Bytes 18 and 19 of a SQLite file are the write and read format versions. Value 1 means
+/// rollback journal. Value 2 means write-ahead log, which needs side files.
 fn check_header(path: &Path) -> Result<(), String> {
     let mut header = [0; 20];
     let mut file = File::open(path).map_err(|error| fail(path, &error.to_string()))?;
@@ -522,6 +582,9 @@ fn check_header(path: &Path) -> Result<(), String> {
 }
 
 /// Open the snapshot read-only and start a consistent read transaction.
+///
+/// Read-only means a check can never change the index. The transaction means all reads see one
+/// state of the file.
 fn open_snapshot(path: &Path) -> Result<Connection, String> {
     let connection =
         Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|error| {
@@ -584,7 +647,7 @@ fn check_extension_version(connection: &Connection, path: &Path) -> Result<(), S
     Ok(())
 }
 
-/// Reject a snapshot that fails SQLite's structural integrity check.
+/// Reject a snapshot that fails SQLite's structural integrity check (a damaged file).
 fn check_integrity(connection: &Connection, path: &Path) -> Result<(), String> {
     let integrity: String = connection
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
@@ -684,6 +747,7 @@ fn check_storage_profile(
     Ok(())
 }
 
+/// Version of the text preparation rules recorded in the identity. Zero when it is missing.
 fn preprocessing(identity: &Value) -> u64 {
     identity["preprocessing_version"]
         .as_u64()
@@ -691,6 +755,8 @@ fn preprocessing(identity: &Value) -> u64 {
 }
 
 /// One skill row as read from SQLite, before validation.
+///
+/// The two flags stay as raw numbers here, so a value that is not 0 or 1 can be detected.
 struct RawSkill {
     skill_id: i64,
     record: SkillRecord,
@@ -699,6 +765,8 @@ struct RawSkill {
 }
 
 /// Read every validated skill row, optionally decoding its vector.
+///
+/// Rows come in `file` order, so the result is stable.
 fn read_records(
     connection: &Connection,
     path: &Path,
@@ -740,6 +808,7 @@ pub(crate) fn read_vector_bytes(
         .map_err(|error| fail(path, &error.to_string()))
 }
 
+/// Turn one SQL row into a `RawSkill`.
 fn raw_skill(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawSkill> {
     let skill_id: i64 = row.get(0)?;
     let record = SkillRecord {
@@ -777,7 +846,7 @@ fn decode_embedding(bytes: &[u8]) -> rusqlite::Result<Vec<f32>> {
         .collect())
 }
 
-/// Run the per-row checks in their original order.
+/// Run the per-row checks. The first failure stops the read.
 fn check_raw_skill(raw: &RawSkill, dimensions: Option<usize>, path: &Path) -> Result<(), String> {
     check_skill_id(raw.skill_id, path)?;
     check_flags(raw.nested, raw.duplicate, path)?;
@@ -900,8 +969,13 @@ fn check_db_metadata(manifest: &Manifest, dimensions: usize, path: &Path) -> Res
     ))
 }
 
+/// The expected text of the `skills` table definition, with spaces and quotes removed and in
+/// lower case. It must match what `create_schema` writes.
+///
+/// A file with another table layout is rejected, because search would read the wrong columns.
 const SKILLS_DDL: &str = "createtableskills(skill_idintegerprimarykey,nametextnotnull,descriptiontextnotnull,filetextnotnullunique,embedding_texttextnotnull,nestedintegernotnullcheck(nestedin(0,1)),duplicateintegernotnullcheck(duplicatein(0,1)),agenttext)";
 
+/// Check that the table definitions are exactly the expected ones, including the vector size.
 fn validate_tables(connection: &Connection, path: &Path, dimensions: usize) -> Result<(), String> {
     let skills = table_sql(connection, "skills", path)?;
     if normalize_sql(&skills) != SKILLS_DDL {
@@ -918,6 +992,7 @@ fn validate_tables(connection: &Connection, path: &Path, dimensions: usize) -> R
     Ok(())
 }
 
+/// The stored `CREATE` text of a table. A missing table is an error.
 fn table_sql(connection: &Connection, name: &str, path: &Path) -> Result<String, String> {
     connection
         .query_row(
@@ -937,6 +1012,8 @@ fn table_sql(connection: &Connection, name: &str, path: &Path) -> Result<String,
         })
 }
 
+/// Remove spaces, quotes and letter case, so that a harmless difference in formatting is not
+/// taken as a different schema.
 fn normalize_sql(sql: &str) -> String {
     sql.chars()
         .filter(|character| !character.is_whitespace() && *character != '"' && *character != '`')
@@ -944,6 +1021,7 @@ fn normalize_sql(sql: &str) -> String {
         .collect()
 }
 
+/// Check the metadata dictionary: every row is well formed and documents the stored values.
 fn validate_dictionary(
     connection: &Connection,
     values: &BTreeMap<String, Value>,
@@ -1019,6 +1097,9 @@ fn valid_build_time(built_at: &str) -> bool {
         .is_ok_and(|time| time.offset().local_minus_utc() == 0)
 }
 
+/// Whether a stored source path is absolute, uses `/` only, ends with `/SKILL.md` and has no
+/// empty, `.` or `..` part. Search returns these paths to its caller, so a path that is
+/// relative or climbs out of a folder is rejected.
 fn valid_skill_path(path: &str) -> bool {
     if path.contains('\\') || !path.ends_with("/SKILL.md") {
         return false;
@@ -1050,6 +1131,8 @@ fn valid_part(part: &str) -> bool {
 }
 
 /// Return stable skill IDs keyed by absolute skill file path.
+///
+/// A new build passes these to the writer so that a skill keeps its ID across builds.
 pub fn skill_ids(path: &Path) -> Result<BTreeMap<String, i64>, String> {
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|error| fail(path, &error.to_string()))?;

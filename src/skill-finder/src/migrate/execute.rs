@@ -1,4 +1,13 @@
 //! Execution of a plan: runs exactly the plan's filesystem actions, in order.
+//!
+//! This is the only place in `migrate` that changes the disk. It makes no decisions of its own.
+//! Every choice (what moves, where, what is a conflict) was made by `plan_build`, so a dry run
+//! that printed the plan told the truth about this run.
+//!
+//! The safety rule is copy, verify, rename, then remove. The original is deleted last and only
+//! when the digest of the copy equals the digest of the original. A failure on one skill is
+//! recorded and the other skills carry on. The original of a failed skill stays where it was.
+//! There is no journal and no undo, so nothing may be removed before it is proven safe.
 
 use super::plan::*;
 use super::{MigrateEnv, MigrateError, classify, paths, plan_build, registry};
@@ -9,6 +18,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Recursively copy a folder, skipping links.
+///
+/// Links are skipped because a skill that holds one is never moved (see `classify`). The same
+/// function copies the bootstrap skill into agent folders.
 pub fn copy_dir(source: &Path, dest: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dest)?;
     for entry in fs::read_dir(source)? {
@@ -28,6 +40,9 @@ pub fn copy_dir(source: &Path, dest: &Path) -> std::io::Result<()> {
 }
 
 /// Remove a folder, clearing read-only flags when the first try fails.
+///
+/// On Windows a read-only file blocks a removal. A failed removal would leave the skill in two
+/// places.
 pub fn remove_dir(path: &Path) -> std::io::Result<()> {
     if fs::remove_dir_all(path).is_ok() {
         return Ok(());
@@ -36,6 +51,7 @@ pub fn remove_dir(path: &Path) -> std::io::Result<()> {
     fs::remove_dir_all(path)
 }
 
+/// Clear the read-only flag on everything below `path`.
 fn clear_readonly(path: &Path) {
     let Ok(entries) = fs::read_dir(path) else {
         return;
@@ -54,18 +70,33 @@ fn clear_readonly(path: &Path) {
     }
 }
 
+/// What a run knows while it applies the actions one by one.
+///
+/// The plan lists actions, not skills, so this state links each action back to its skill and
+/// remembers which skills failed. A skill that failed or conflicted gets no further actions.
+/// Skills are identified by their position in `plan.skills`.
 struct State<'a> {
     plan: &'a MigratePlan,
     env: &'a dyn MigrateEnv,
+    /// Source folder to skill position, for skills that change the disk.
     by_source: HashMap<String, usize>,
+    /// Temporary folder to the skill that this run copied into it. It proves that the run
+    /// created the folder, so only such a folder may be deleted after a failed check.
     tmp_owner: HashMap<String, usize>,
+    /// Skills that failed. Their originals stay in place.
     failed: HashSet<usize>,
+    /// Skills whose destination appeared during the run. They are skipped, not failed.
     conflicted: HashSet<usize>,
+    /// Skills whose source folder was removed, so the move or removal is complete.
     done: HashSet<usize>,
+    /// Failed steps and failure reasons for the report.
     notes: Vec<Note>,
 }
 
 /// True when the copy and the original both have the expected digest.
+///
+/// The expected digest comes from the plan, so a source that changed after planning is also
+/// caught. This check is what allows the source to be deleted safely.
 fn copy_verified(source: &str, dest: &str, expected: &Option<String>) -> bool {
     let copy = classify::digest_folder(Path::new(dest));
     let original = classify::digest_folder(Path::new(source));
@@ -73,13 +104,16 @@ fn copy_verified(source: &str, dest: &str, expected: &Option<String>) -> bool {
 }
 
 /// Removes a copy folder that this run created and that failed verification.
+///
+/// For a duplicate, the folder in the root was not created by this run. It is never deleted.
 fn discard_failed_copy(owners: &HashMap<String, usize>, dest: &str) {
     if owners.contains_key(dest) {
         let _ = remove_dir(Path::new(dest));
     }
 }
 
-/// Copies the bootstrap to a temporary folder, clears the destination and renames the copy into place.
+/// Copies the bootstrap to a temporary folder, clears the destination and renames the copy into
+/// place. The full copy exists before the old one goes, so a failure cannot leave a half install.
 fn replace_with_copy(source: &str, tmp: &Path, dest: &str) -> std::io::Result<()> {
     copy_dir(Path::new(source), tmp)?;
     clear_destination(dest)?;
@@ -94,6 +128,7 @@ fn clear_destination(dest: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// True for dispositions that change the disk. The same rule as in `plan_build`.
 fn is_change(d: Disposition) -> bool {
     matches!(
         d,
@@ -122,6 +157,7 @@ impl<'a> State<'a> {
         }
     }
 
+    /// The skill that an action belongs to, found by its source folder.
     fn skill_of(&self, action: &FsAction) -> Option<usize> {
         action
             .source
@@ -135,12 +171,15 @@ impl<'a> State<'a> {
         record_note(&mut self.notes, Note { kind, status });
     }
 
+    /// True when an earlier action failed or conflicted, so later actions must not run.
     fn blocked(&self, index: usize) -> bool {
         self.failed.contains(&index) || self.conflicted.contains(&index)
     }
 
+    /// Run one planned action.
     fn apply(&mut self, action: &FsAction) {
-        // Flat dispatch: one arm per kind of file action, each arm a single call, so it is not split.
+        // Flat dispatch: one arm per kind of file action, each arm a single call, so it is
+        // not split.
         match action.op {
             FsOp::CreateDir => self.create_dir(action),
             FsOp::SeedConfig => self.seed(action),
@@ -153,6 +192,7 @@ impl<'a> State<'a> {
         }
     }
 
+    /// Create a folder. A failure is only noted. Moves into it then fail with their own reason.
     fn create_dir(&mut self, action: &FsAction) {
         let Some(dest) = &action.destination else {
             return;
@@ -165,6 +205,8 @@ impl<'a> State<'a> {
         }
     }
 
+    /// Write the default agent list to the configuration file. Its failure is a warning and does
+    /// not make the exit code 1 (see `any_failed`), because no skill depends on it.
     fn seed(&mut self, action: &FsAction) {
         let Some(dest) = &action.destination else {
             return;
@@ -174,6 +216,7 @@ impl<'a> State<'a> {
         }
     }
 
+    /// Copy the skill to its temporary folder beside the destination.
     fn copy(&mut self, action: &FsAction) {
         let (Some(index), Some(source), Some(tmp)) =
             (self.skill_of(action), &action.source, &action.destination)
@@ -190,6 +233,7 @@ impl<'a> State<'a> {
         }
     }
 
+    /// Mark a skill as failed and keep the reason for the report.
     fn fail(&mut self, index: usize, why: &str) {
         self.failed.insert(index);
         let key = self.plan.skills[index].outcome_key();
@@ -199,6 +243,7 @@ impl<'a> State<'a> {
         );
     }
 
+    /// Check the copy against the original. A mismatch fails the skill and drops the bad copy.
     fn verify(&mut self, action: &FsAction) {
         let Some(index) = self.skill_of(action) else {
             return;
@@ -216,6 +261,7 @@ impl<'a> State<'a> {
         self.fail(index, &t!(msg::MIGRATE_EXECUTE_DIGEST_MISMATCH));
     }
 
+    /// Move the verified temporary folder to its final name.
     fn rename(&mut self, action: &FsAction) {
         let (Some(source), Some(dest)) = (&action.source, &action.destination) else {
             return;
@@ -230,6 +276,9 @@ impl<'a> State<'a> {
     }
 
     /// Moves a verified copy into place. An existing destination makes the skill a conflict.
+    ///
+    /// The plan checked the destination, but time has passed. If something appeared there since,
+    /// the new folder is left alone and the copy is dropped. `migrate` never overwrites.
     fn move_copy(&mut self, index: usize, source: &str, dest: &str) {
         if fs::symlink_metadata(dest).is_ok() {
             let _ = remove_dir(Path::new(source));
@@ -248,6 +297,8 @@ impl<'a> State<'a> {
         }
     }
 
+    /// Remove the source folder. This is the last step of a move and runs only for a skill that
+    /// has not failed. Without a skill, the folder is a leftover of an interrupted run.
     fn remove(&mut self, action: &FsAction) {
         let Some(source) = &action.source else { return };
         let Some(index) = self.skill_of(action) else {
@@ -290,6 +341,8 @@ impl<'a> State<'a> {
         })
     }
 
+    /// Copy the existing bootstrap to the backup folder before it is replaced.
+    /// It runs only when this run changed that source, as the plan assumed.
     fn backup(&mut self, action: &FsAction) {
         let (Some(source), Some(dest)) = (&action.source, &action.destination) else {
             return;
@@ -305,6 +358,7 @@ impl<'a> State<'a> {
         }
     }
 
+    /// Install the bootstrap in a source folder that this run changed.
     fn install(&mut self, action: &FsAction) {
         let (Some(source), Some(dest)) = (&action.source, &action.destination) else {
             return;
@@ -323,6 +377,7 @@ impl<'a> State<'a> {
         }
     }
 
+    /// The final result of one skill, from what the run recorded.
     fn outcome(&self, index: usize) -> Outcome {
         let skill = &self.plan.skills[index];
         match skill.disposition {
@@ -334,6 +389,8 @@ impl<'a> State<'a> {
         }
     }
 
+    /// A skill is done only when its source was removed. A conflict is a skip. Any other case
+    /// is a failure.
     fn change_outcome(&self, index: usize, done: Outcome) -> Outcome {
         if self.done.contains(&index) {
             return done;
@@ -345,6 +402,7 @@ impl<'a> State<'a> {
     }
 }
 
+/// Add a note, or replace an earlier note about the same subject, so one subject shows once.
 fn record_note(notes: &mut Vec<Note>, note: Note) {
     match notes.iter_mut().find(|existing| existing.kind == note.kind) {
         Some(slot) => *slot = note,
@@ -352,6 +410,7 @@ fn record_note(notes: &mut Vec<Note>, note: Note) {
     }
 }
 
+/// Bring the index up to date with the same root and index that the plan used.
 fn closing_build(plan: &MigratePlan, resolved: &Resolved) -> Result<i32, String> {
     let root = Path::new(&plan.skills_root);
     let index = Path::new(&plan.index_path);
@@ -361,6 +420,9 @@ fn closing_build(plan: &MigratePlan, resolved: &Resolved) -> Result<i32, String>
 }
 
 /// Run the plan. Source folders of failed skills stay in place.
+///
+/// Checks that can stop the run (bootstrap source, index rebuild) come first, before the first
+/// move, so that a refusal leaves everything as it was.
 pub fn run(
     plan: &MigratePlan,
     resolved: &Resolved,
@@ -382,6 +444,9 @@ pub fn run(
     Ok(report)
 }
 
+/// Rebuild an index made by a different model before anything moves. The user agreed to this
+/// earlier. If it fails the run stops here, because the closing build would fail for the same
+/// reason after the skills had already moved.
 fn rebuild_before_moves(plan: &MigratePlan, resolved: &Resolved) -> Result<(), MigrateError> {
     if !plan.index.rebuild_first {
         return Ok(());
@@ -419,6 +484,9 @@ fn check_bootstrap_source(plan: &MigratePlan, env: &dyn MigrateEnv) -> Result<()
 }
 
 /// Records the outcome of every skill in the report and returns the totals.
+///
+/// The totals count what happened, not what was planned, so a failed skill is not counted as
+/// moved.
 fn tally_outcomes(plan: &MigratePlan, state: &State<'_>, report: &mut MigrateReport) -> Totals {
     let mut totals = Totals::default();
     for (index, skill) in plan.skills.iter().enumerate() {
@@ -443,6 +511,8 @@ fn any_failed(state: &State<'_>, report: &MigrateReport) -> bool {
     notes_failed || report.outcomes.values().any(|o| *o == Outcome::Failed)
 }
 
+/// Run the closing index build, but only when something was really moved or removed.
+/// Returns true when the build failed. A failed build does not undo any move.
 fn finish_build(
     plan: &MigratePlan,
     resolved: &Resolved,

@@ -763,7 +763,7 @@ fn successful_debug_searches_preserve_results_and_batch_limits() {
         "skill_name",
         "skill_description_and_activation",
         "skill_file_location",
-        "query_skill_similarity_score",
+        "skill_relevance_score",
     ] {
         assert_eq!(debug["results"][0][key], normal["results"][0][key]);
     }

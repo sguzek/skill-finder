@@ -73,7 +73,7 @@ The finder constructs response records from the selected index's skill and vecto
 | `skill_name` | string | Registered skill name, returned unchanged from the index. |
 | `skill_description_and_activation` | string | The stored `SKILL.md` frontmatter description, including any guidance it provides on when to use the skill. |
 | `skill_file_location` | string | Full absolute path to `SKILL.md`, returned unchanged from the index. Read this file for the skill's instructions. |
-| `query_skill_similarity_score` | float | Cosine similarity between the query and skill embeddings, clamped to `[0, 1]`. A combined batch result carries the highest similarity among its returned occurrences under the [merge rules](skill-finder-search.md#combined-batch-results). |
+| `skill_relevance_score` | float | Cosine similarity between the query and skill embeddings, clamped to `[0, 1]`. A combined batch result carries the highest similarity among its returned occurrences under the [merge rules](skill-finder-search.md#combined-batch-results). |
 
 A record from an agent scope additionally has `agent`, the agent name. Global records omit `agent`.
 

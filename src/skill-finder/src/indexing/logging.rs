@@ -1,4 +1,11 @@
-//! Append-only diagnostics and build warning counts for the skill indexer.
+//! The indexer's log file: one place where a build records what went wrong and why.
+//!
+//! The console shows only short messages. Details for each broken or failed skill go to
+//! `index.log` in the index's state folder, so the user can read them later. The log is append-only
+//! and has a size limit, so it cannot fill the disk. The `stats` command reads the same file to
+//! report the warnings of the last completed build.
+//!
+//! This module only writes and reads log text. It must not decide what counts as a warning.
 
 use crate::i18n::{msg, t};
 use chrono::{SecondsFormat, Utc};
@@ -7,7 +14,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Size at which the current log moves to an archive. About 10 MiB.
 const MAX_LOG_BYTES: u64 = 10_485_760;
+/// Archive names, newest first. With the current log, at most four files exist.
 const ROTATIONS: [&str; 3] = ["index.log.1", "index.log.2", "index.log.3"];
 
 /// Writes timestamped indexer diagnostics and reads warnings from the last completed build.
@@ -45,10 +54,14 @@ impl Logger {
     }
 
     /// Append the contention warning without rotating a log another writer owns.
+    ///
+    /// A build that lost the lock race must not rename the log: the winning build is writing it.
+    /// A failed write is ignored because the caller is already stopping with a clearer error.
     pub(crate) fn write_lock_warning(&self, message: &str) {
         let _ = self.append("WARN", None, message);
     }
 
+    /// Write one line at the end of the log, creating the file if needed.
     fn append(&self, severity: &str, path: Option<&str>, message: &str) -> Result<(), String> {
         let timestamp = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         let record = match path {
@@ -66,6 +79,10 @@ impl Logger {
     }
 
     /// Counts WARN records in the most recent build bracketed by BUILD START and BUILD COMPLETE.
+    ///
+    /// A build that failed or is still running does not count, because the published index
+    /// comes from the last build that completed. Archives are read oldest first so that a build
+    /// split by a rotation is still counted whole.
     pub fn completed_warnings(&self) -> Result<usize, String> {
         let mut scan = BuildScan::default();
         for path in self.log_paths() {
@@ -79,6 +96,7 @@ impl Logger {
         Ok(scan.completed.unwrap_or(0))
     }
 
+    /// The four log files, oldest first, so lines are read in the order they were written.
     fn log_paths(&self) -> [PathBuf; 4] {
         [
             self.path.with_file_name("index.log.3"),
@@ -88,6 +106,7 @@ impl Logger {
         ]
     }
 
+    /// Start a new log file when the current one is over the size limit.
     fn rotate_if_needed(&self) -> Result<(), String> {
         let Some(size) = self.current_size()? else {
             return Ok(());
@@ -111,7 +130,8 @@ impl Logger {
         }
     }
 
-    /// Drops the oldest archive, moves each newer archive one slot older, and moves the current log to the first slot.
+    /// Drops the oldest archive, moves each newer archive one slot older, and moves the current
+    /// log to the first slot.
     fn rotate(&self) -> Result<(), String> {
         let oldest = self.path.with_file_name(ROTATIONS[2]);
         remove_if_exists(&oldest)?;
@@ -184,6 +204,8 @@ impl BuildScan {
     }
 }
 
+// Debug text goes to the console only when the user asks for it. It must contain nothing
+// sensitive.
 /// Prints non-sensitive debug output only when `SKILL_INDEXER_DEBUG=1`.
 pub fn debug(message: &str) {
     if std::env::var("SKILL_INDEXER_DEBUG").as_deref() == Ok("1") {
@@ -191,6 +213,7 @@ pub fn debug(message: &str) {
     }
 }
 
+/// Delete a file. A file that is already gone is not an error, because the aim is "not there".
 fn remove_if_exists(path: &Path) -> Result<(), String> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),

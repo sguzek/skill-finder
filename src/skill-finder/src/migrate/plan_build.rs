@@ -1,4 +1,15 @@
 //! The one planner: reads agent folders and the root and produces a `MigratePlan`.
+//!
+//! Planning is split from doing on purpose. A move deletes the original, and there is no undo.
+//! So `migrate` first works out every action, shows it (dry run), and only then runs the same
+//! list (`execute`). The dry run and the real run cannot disagree, because both use this plan.
+//!
+//! Work happens in two steps. `prepare` checks the arguments and reads the agent folders.
+//! `build` classifies the skills, chooses a destination for each, orders the filesystem actions
+//! and previews the closing index build.
+//!
+//! It must only read. It must not create, move, copy or delete anything, write configuration,
+//! take a lock or load a model, because a dry run calls it and must change nothing.
 
 use super::classify::{self, Candidate, Status};
 use super::plan::*;
@@ -10,9 +21,13 @@ use fancy_regex::RegexBuilder;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// Upper bound on regex work per name, the same limit as `list --regex`. It stops a pattern
+/// that backtracks without end from hanging the command.
 const BACKTRACK_LIMIT: usize = 1_000_000;
 
 /// Name selection by `--regex` and `--exclude`.
+///
+/// It is built once, so a bad pattern is an argument error before any folder is read.
 pub struct Selector {
     regex: Option<fancy_regex::Regex>,
     exclude: bool,
@@ -55,6 +70,7 @@ impl Selector {
         Ok(matched != self.exclude)
     }
 
+    /// The mode as reported in the plan.
     fn mode(&self) -> SelectionMode {
         match (&self.regex, self.exclude) {
             (None, _) => SelectionMode::All,
@@ -64,7 +80,9 @@ impl Selector {
     }
 }
 
-/// Everything read before planning.
+/// Everything read before planning: resolved root, index, sources and their candidates.
+///
+/// The checklist uses the same value, so it shows exactly what the planner will see.
 pub struct Prepared {
     /// Effective skills root.
     pub root: PathBuf,
@@ -81,6 +99,9 @@ pub struct Prepared {
 }
 
 /// Fail when no root was given and none can be inferred from an existing index.
+///
+/// The executable folder is not a safe default. Moving the skills of a user there by accident
+/// is hard to undo, so a fresh run must name the root.
 fn check_established(request: &MigrateRequest, resolved: &Resolved) -> Result<(), MigrateError> {
     let established =
         request.skills_root.is_some() || !resolved.inferred_root || resolved.index_path.exists();
@@ -91,6 +112,7 @@ fn check_established(request: &MigrateRequest, resolved: &Resolved) -> Result<()
 }
 
 /// True when only the root was given, so the index belongs inside that root.
+/// This is the one case where `--skills-root` also picks the index.
 fn index_in_root(request: &MigrateRequest, resolved: &Resolved) -> bool {
     request.skills_root.is_some() && resolved.inferred_root && !resolved.explicit_index
 }
@@ -117,6 +139,8 @@ fn establish(
     Ok((root, index))
 }
 
+/// Fail when an agent folder is, lies in, or contains the root. Source and destination must be
+/// separate, or a move could copy a folder into itself or delete the destination.
 fn check_overlap(agents: &[AgentFolder], root: &Path) -> Result<(), MigrateError> {
     for agent in agents.iter().filter(|a| a.state == AgentState::Found) {
         let folder = &agent.skill_folder;
@@ -136,6 +160,9 @@ fn check_overlap(agents: &[AgentFolder], root: &Path) -> Result<(), MigrateError
 }
 
 /// Validate arguments, resolve root and agents, and read every agent folder.
+///
+/// All argument checks run here, before any folder is read, so a mistake exits with code 2
+/// and nothing has been touched.
 pub fn prepare(
     request: &MigrateRequest,
     resolved: &Resolved,
@@ -183,6 +210,7 @@ fn reject_missing_folders(agents: &[AgentFolder]) -> Result<(), MigrateError> {
     Err(MigrateError::new(2, lines.join(" ")))
 }
 
+/// The `--skill-source` variant of `prepare`. Explicit sources need no agent registry lookup.
 fn prepare_explicit(
     request: &MigrateRequest,
     root: PathBuf,
@@ -205,13 +233,20 @@ fn prepare_explicit(
     })
 }
 
+/// What already exists at a destination path.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Dest {
+    /// Nothing there, so a move is safe.
     Absent,
+    /// A folder with the same digest is there, so the source is a duplicate.
     Same,
+    /// Something else is there. `migrate` never overwrites it.
     Different,
 }
 
+/// Compare a destination with the digest of the skill that would go there.
+///
+/// A link at the destination counts as `Different`, because the plan must not write through it.
 fn dest_state(dest: &Path, digest: &str) -> Dest {
     if std::fs::symlink_metadata(dest).is_err() {
         return Dest::Absent;
@@ -225,6 +260,8 @@ fn dest_state(dest: &Path, digest: &str) -> Dest {
     }
 }
 
+/// One plan entry per candidate. Entries that cannot move get their skip reason here.
+/// Movable ones are decided later, per name group.
 fn base_plans(prepared: &Prepared) -> Vec<SkillPlan> {
     let mut plans = Vec::new();
     for scan in &prepared.scans {
@@ -235,6 +272,9 @@ fn base_plans(prepared: &Prepared) -> Vec<SkillPlan> {
     plans
 }
 
+/// Turn one scanned candidate into its first plan entry.
+///
+/// `named` is true for agent sources. Explicit sources carry no agent name.
 fn skill_plan(c: &Candidate, named: bool) -> SkillPlan {
     let mut plan = SkillPlan {
         name: c.name.clone(),
@@ -267,6 +307,8 @@ fn skill_plan(c: &Candidate, named: bool) -> SkillPlan {
     plan
 }
 
+/// Why a folder is treated as the bootstrap. A different spelling of the name needs a longer
+/// explanation, because the user may not expect the match.
 fn bootstrap_reason(name: &str) -> String {
     if name == "skill-finder" {
         return t!(msg::MIGRATE_PLAN_BUILD_BOOTSTRAP_NAME);
@@ -274,8 +316,11 @@ fn bootstrap_reason(name: &str) -> String {
     t!(msg::MIGRATE_PLAN_BUILD_BOOTSTRAP_CASE, name = name)
 }
 
+/// Movable candidates that share one skill name, found in one or more sources.
 struct Group {
+    /// The shared NFC name.
     name: String,
+    /// Positions of the copies in the flat list of plan entries.
     members: Vec<usize>,
 }
 
@@ -300,6 +345,7 @@ fn groups(prepared: &Prepared) -> Vec<Group> {
         .collect()
 }
 
+/// Unique, identical or differing, from the folder digests of the group members.
 fn class_of(plans: &[SkillPlan], members: &[usize]) -> SkillClass {
     if members.len() == 1 {
         return SkillClass::Unique;
@@ -332,11 +378,14 @@ fn differing_files(prepared: &Prepared, members: &[usize]) -> Vec<String> {
     out
 }
 
+/// The inputs that every deciding step needs. Borrowed, so planning cannot change them.
 struct Ctx<'a> {
     request: &'a MigrateRequest,
     prepared: &'a Prepared,
 }
 
+/// The folder name to use at the destination. The folder name wins over the NFC name, so the
+/// moved folder keeps the spelling that the agent folder used.
 fn destination_name(plans: &[SkillPlan], member: usize) -> String {
     Path::new(&plans[member].source)
         .file_name()
@@ -344,6 +393,7 @@ fn destination_name(plans: &[SkillPlan], member: usize) -> String {
         .unwrap_or_else(|| plans[member].name.clone())
 }
 
+/// Leave a copy in place because the user or the pattern did not select it.
 fn mark_unselected(plans: &mut [SkillPlan], member: usize, reason: &str) {
     plans[member].disposition = Disposition::SkipUnselected;
     plans[member].reason = Some(reason.to_owned().into());
@@ -392,6 +442,8 @@ fn decide_ticked(ctx: &Ctx<'_>, class: SkillClass, ticked: &[usize], plans: &mut
     }
 }
 
+/// Several differing copies are ticked. Named agents get one scope folder each. Explicit
+/// sources have no agent scopes, so the copies conflict and every one stays in place.
 fn decide_differing(ctx: &Ctx<'_>, ticked: &[usize], plans: &mut [SkillPlan]) {
     if ctx.prepared.sources.is_empty() {
         decide_scopes(ctx, ticked, plans);
@@ -404,6 +456,7 @@ fn decide_differing(ctx: &Ctx<'_>, ticked: &[usize], plans: &mut [SkillPlan]) {
     }
 }
 
+/// Decide the disposition of every copy of one skill name.
 fn decide_group(ctx: &Ctx<'_>, group: &Group, plans: &mut [SkillPlan]) -> Result<(), MigrateError> {
     let class = class_of(plans, &group.members);
     let files = group_files(ctx, class, group);
@@ -419,12 +472,14 @@ fn decide_group(ctx: &Ctx<'_>, group: &Group, plans: &mut [SkillPlan]) -> Result
     Ok(())
 }
 
+/// Mark a copy as a conflict: the destination holds something different. The copy stays put.
 fn conflict(plan: &mut SkillPlan) {
     plan.disposition = Disposition::SkipConflict;
     plan.reason = Some(t!(msg::MIGRATE_PLAN_BUILD_ROOT_DIFFERS).into());
     plan.destination = None;
 }
 
+/// Place each ticked differing copy in its own agent's scope folder.
 fn decide_scopes(ctx: &Ctx<'_>, ticked: &[usize], plans: &mut [SkillPlan]) {
     for member in ticked {
         let dest = ctx
@@ -445,17 +500,23 @@ fn decide_scopes(ctx: &Ctx<'_>, ticked: &[usize], plans: &mut [SkillPlan]) {
     }
 }
 
+/// Record that the copy moves to `dest`.
 fn set_move(plan: &mut SkillPlan, disposition: Disposition, dest: &Path) {
     plan.disposition = disposition;
     plan.destination = Some(paths::display(dest));
 }
 
+/// Record that the copy is already present at `dest` and only its source is removed.
 fn set_duplicate(plan: &mut SkillPlan, dest: &Path, reason: &str) {
     plan.disposition = Disposition::RemoveDuplicate;
     plan.destination = Some(paths::display(dest));
     plan.reason = Some(reason.to_owned().into());
 }
 
+/// Move one ticked copy to the global root and remove the other identical copies.
+///
+/// If the root already holds the same skill, every copy is only removed. If it holds a different
+/// skill, every copy conflicts and nothing is overwritten.
 fn decide_global(ctx: &Ctx<'_>, ticked: &[usize], plans: &mut [SkillPlan]) {
     let dest = ctx.prepared.root.join(destination_name(plans, ticked[0]));
     let digest = plans[ticked[0]].digest.clone().unwrap_or_default();
@@ -475,6 +536,7 @@ fn decide_global(ctx: &Ctx<'_>, ticked: &[usize], plans: &mut [SkillPlan]) {
     }
 }
 
+/// True for dispositions that change the disk.
 fn is_change(d: Disposition) -> bool {
     matches!(
         d,
@@ -482,6 +544,7 @@ fn is_change(d: Disposition) -> bool {
     )
 }
 
+/// True for dispositions that leave the skill where it is.
 fn is_skip(d: Disposition) -> bool {
     !matches!(
         d,
@@ -489,6 +552,10 @@ fn is_skip(d: Disposition) -> bool {
     )
 }
 
+/// The temporary folder name beside the destination, `<name>.migrating-<id>`.
+///
+/// The copy goes to a temporary name first, so a half-copied skill never looks like a finished
+/// one. A later run can find and clear such leftovers by the `.migrating-` marker.
 fn temp_name(dest: &Path, run_id: &str) -> PathBuf {
     let name = dest
         .file_name()
@@ -497,11 +564,13 @@ fn temp_name(dest: &Path, run_id: &str) -> PathBuf {
     dest.with_file_name(format!("{name}.migrating-{run_id}"))
 }
 
+/// The ordered list of filesystem actions under construction.
 struct Actions {
     list: Vec<FsAction>,
 }
 
 impl Actions {
+    /// Add an action. The sequence number is its position, so the order cannot be lost.
     fn push(
         &mut self,
         op: FsOp,
@@ -519,6 +588,9 @@ impl Actions {
     }
 }
 
+/// The steps for one skill: copy, verify, rename, remove. The source is removed last, only
+/// after the copy is proven equal. A duplicate has nothing to copy, so it is verified against
+/// the copy that already exists and then removed.
 fn skill_actions(actions: &mut Actions, plan: &SkillPlan, run_id: &str) {
     let source = PathBuf::from(&plan.source);
     let dest = PathBuf::from(plan.destination.clone().unwrap_or_default());
@@ -556,6 +628,8 @@ fn leftovers(root: &Path, agents: &[&AgentFolder]) -> Vec<PathBuf> {
 }
 
 /// Path of the configuration file the seed is written to.
+///
+/// The seed goes only to the selected file. The local overlay file is never written.
 pub fn selected_config(resolved: &Resolved, explicit: Option<&Path>) -> PathBuf {
     explicit.map_or_else(
         || resolved.binary_dir.join("skill-finder.toml"),
@@ -564,6 +638,9 @@ pub fn selected_config(resolved: &Resolved, explicit: Option<&Path>) -> PathBuf 
 }
 
 /// True when the selected configuration file lacks `[agents.home]`.
+///
+/// A file that cannot be parsed is left alone: `migrate` must not overwrite a file that the
+/// user may have edited by hand.
 pub fn needs_seed(resolved: &Resolved, explicit: Option<&Path>) -> bool {
     let path = selected_config(resolved, explicit);
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -575,8 +652,11 @@ pub fn needs_seed(resolved: &Resolved, explicit: Option<&Path>) -> bool {
     }
 }
 
+/// The `skill-finder` bootstrap skill that is installed into each changed source.
 struct Bootstrap {
+    /// Folder to copy from.
     source: PathBuf,
+    /// Its digest, or `None` when the folder is missing or unreadable.
     digest: Option<String>,
 }
 
@@ -585,6 +665,10 @@ fn bootstrap_current(dest: &Path, exists: bool, boot: &Bootstrap) -> bool {
     exists && boot.digest.is_some() && classify::digest_folder(dest) == boot.digest
 }
 
+/// Plan the bootstrap install for one source. Returns true when an install is planned.
+///
+/// An identical copy is left alone. A different copy is backed up before it is replaced, so
+/// the user can get it back. A mixed-case folder such as `Skill-Finder` is never replaced.
 fn bootstrap_actions(
     actions: &mut Actions,
     folder: &Path,
@@ -610,6 +694,7 @@ fn bootstrap_actions(
     true
 }
 
+/// True when the install target is a folder that was skipped as a mixed-case bootstrap name.
 fn mixed_case_bootstrap(dest: &Path, plans: &[SkillPlan]) -> bool {
     plans.iter().any(|plan| {
         plan.disposition == Disposition::SkipBootstrap
@@ -654,6 +739,8 @@ fn agent_actions(
     )
 }
 
+/// Actions for one source folder: its moves, then the bootstrap install when something changed.
+/// Returns true when the bootstrap source is needed.
 fn source_actions(
     actions: &mut Actions,
     folder: &Path,
@@ -674,6 +761,7 @@ fn source_actions(
     changed && bootstrap_actions(actions, folder, plans, boot, backup)
 }
 
+/// Locate the bootstrap source and compute its digest.
 fn bootstrap(env: &dyn MigrateEnv) -> Bootstrap {
     let source = super::bootstrap_source(env);
     Bootstrap {
@@ -682,6 +770,8 @@ fn bootstrap(env: &dyn MigrateEnv) -> Bootstrap {
     }
 }
 
+/// The action list for explicit sources. There are no agent scopes and no configuration seed.
+/// The second value is true when the bootstrap source is needed but missing.
 fn explicit_actions(
     prepared: &Prepared,
     plans: &[SkillPlan],
@@ -702,6 +792,11 @@ fn explicit_actions(
     (actions.list, needs_source && !boot.source.is_dir())
 }
 
+/// The ordered filesystem actions for the whole plan. The second value is true when the
+/// bootstrap source is needed but missing.
+///
+/// Order: configuration seed, cleanup of old temporary folders or root creation, then per
+/// agent its scope folder, its moves and its bootstrap.
 fn build_actions(
     ctx: &Ctx<'_>,
     plans: &[SkillPlan],
@@ -734,6 +829,10 @@ fn build_actions(
     (actions.list, needs_source && !boot.source.is_dir())
 }
 
+/// Preview of the closing build. It uses no model, so a dry run stays cheap and offline.
+///
+/// If nothing changes on disk, no build runs. If the preview itself fails, the plan carries a
+/// warning and the plain state of the index file instead of stopping.
 fn index_plan(
     ctx: &Ctx<'_>,
     plans: &[SkillPlan],
@@ -766,6 +865,7 @@ fn index_plan(
     index
 }
 
+/// The index section for a run that moves nothing: the index state is shown, no work is planned.
 fn index_without_build(ctx: &Ctx<'_>, resolved: &Resolved) -> IndexPlan {
     let preview = preview(ctx, &[], resolved)
         .unwrap_or_else(|_| crate::indexing::index::inspect_for_migrate(&ctx.prepared.index));
@@ -779,6 +879,9 @@ fn index_without_build(ctx: &Ctx<'_>, resolved: &Resolved) -> IndexPlan {
     }
 }
 
+/// A skill as it will appear in the index after the move, at its destination path.
+///
+/// Only a scope move carries an agent name. A global skill belongs to no agent.
 fn planned_skill(plan: &SkillPlan) -> Option<crate::indexing::index::PlannedSkill> {
     let dest = PathBuf::from(plan.destination.as_ref()?);
     let embedding_text =
@@ -796,6 +899,9 @@ fn planned_skill(plan: &SkillPlan) -> Option<crate::indexing::index::PlannedSkil
 }
 
 /// A copy of the resolution whose root and index match the plan.
+///
+/// The closing build must use the root and index that the plan chose, not what the settings
+/// alone would give.
 pub fn resolved_for(resolved: &Resolved, root: &Path, index: &Path) -> Resolved {
     let mut copy = resolved.clone();
     copy.root = root.to_path_buf();
@@ -819,6 +925,9 @@ pub fn build_overrides(
     }
 }
 
+/// Ask the index code what a build would do for these skills, without writing or embedding.
+///
+/// A root that does not exist yet has no index to compare with, so it takes a shortcut.
 fn preview(
     ctx: &Ctx<'_>,
     planned: &[crate::indexing::index::PlannedSkill],
@@ -841,6 +950,7 @@ fn preview(
     crate::indexing::index::preview(&config, planned)
 }
 
+/// The per-agent section of the plan: folders, found state and counts.
 fn agent_plans(prepared: &Prepared, plans: &[SkillPlan]) -> Vec<AgentPlan> {
     prepared
         .agents
@@ -866,6 +976,7 @@ fn agent_plans(prepared: &Prepared, plans: &[SkillPlan]) -> Vec<AgentPlan> {
         .collect()
 }
 
+/// The per-source section of the plan for explicit sources.
 fn source_plans(prepared: &Prepared, plans: &[SkillPlan]) -> Vec<SourcePlan> {
     prepared
         .sources
@@ -962,6 +1073,7 @@ fn agent_warnings(prepared: &Prepared, env: &dyn MigrateEnv) -> Vec<Warning> {
         .collect()
 }
 
+/// Text for an agent that was found automatically, not listed in configuration.
 fn discovered_message(agent: &AgentFolder, env: &dyn MigrateEnv) -> String {
     let relative = env
         .profile_dir()
@@ -980,6 +1092,7 @@ fn discovered_message(agent: &AgentFolder, env: &dyn MigrateEnv) -> String {
     )
 }
 
+/// Quote a value for a printed command line when it holds characters a shell would split on.
 fn quote(text: &str) -> String {
     if text.is_empty() || text.contains([' ', '"', '\'', '|', '&', '(', ')']) {
         format!("\"{}\"", text.replace('"', "\\\""))
@@ -1031,6 +1144,10 @@ fn push_flag(text: &mut String, on: bool, flag: &str) {
 }
 
 /// The invocation as parsed, and the command that runs the plan.
+///
+/// The second command is what a person or a tool can run to do the plan for real. It adds
+/// `--no-confirm` and, for a dry run without a pattern, `--regex ".*"` to repeat the same
+/// all-skills selection without the checklist.
 fn commands(
     request: &MigrateRequest,
     sources: &[PathBuf],
@@ -1056,6 +1173,8 @@ fn commands(
     (command, real_command)
 }
 
+/// A warning for each temporary folder that an interrupted run left behind.
+/// A dry run only lists them. A real run removes them.
 fn leftover_warnings(actions: &[FsAction]) -> Vec<Warning> {
     actions
         .iter()
@@ -1079,6 +1198,7 @@ fn leftover_warnings(actions: &[FsAction]) -> Vec<Warning> {
         .collect()
 }
 
+/// A warning for each copy left in place because of a conflict, so it is not missed.
 fn conflict_warnings(plans: &[SkillPlan]) -> Vec<Warning> {
     plans
         .iter()
@@ -1097,6 +1217,7 @@ fn conflict_warnings(plans: &[SkillPlan]) -> Vec<Warning> {
         .collect()
 }
 
+/// Counts per stage for the summary. They come from the same entries as the lists.
 fn totals(plans: &[SkillPlan], index: &IndexPlan) -> Totals {
     let count = |d: Disposition| plans.iter().filter(|p| p.disposition == d).count();
     Totals {
@@ -1111,6 +1232,9 @@ fn totals(plans: &[SkillPlan], index: &IndexPlan) -> Totals {
 }
 
 /// Build the plan from what was read. Writes nothing.
+///
+/// This is the single place where the plan is made. The dry run prints its result and the real
+/// run executes it. The exit code is 1 only when the bootstrap source is missing.
 pub fn build(
     request: &MigrateRequest,
     resolved: &Resolved,

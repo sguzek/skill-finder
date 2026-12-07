@@ -1,4 +1,17 @@
 //! Request orchestration without process I/O or index mutation.
+//!
+//! This module runs one search from start to end: parse the request, load the published
+//! index, check that the index fits the configured model, embed the query, rank the skills
+//! and build the JSON answer. It is the glue between `protocol` (input), `snapshot` and
+//! `search` (data) and `embed` (the model).
+//!
+//! It must not read from standard input, print, or exit. It returns an `Outcome` (text plus
+//! an exit code) and the binary in `main.rs` does the printing. That keeps this code easy to
+//! test. It must also never write to the index. Search is read-only.
+//!
+//! Errors are `String` values that are shown to the user as they are. A handled problem, such
+//! as a bad query, gives exit code 0 and a JSON `error` field, because the caller is a
+//! program that reads the JSON. Only a failure to start (bad settings) uses a non-zero code.
 
 use crate::i18n::{msg, t};
 use crate::{config::Config, embed, errors, preprocess, protocol, search, settings, snapshot};
@@ -21,8 +34,14 @@ pub struct Outcome {
     pub exit_code: i32,
 }
 
+/// The JSON answer to a search. Only `results` is always present.
+///
+/// The other fields appear only in debug output. Fields that are skipped when empty keep the
+/// normal answer small and stable for programs that read it.
 #[derive(Default, Serialize)]
 struct SearchResponse {
+    // The outer `Option` means "show the field at all". The inner one is the description,
+    // which can itself be absent in the index and is then shown as `null`.
     #[serde(rename = "index-description", skip_serializing_if = "Option::is_none")]
     index_description: Option<Option<String>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -34,6 +53,7 @@ struct SearchResponse {
     results: Vec<ResultRecord>,
 }
 
+/// Debug detail for one query of a batch: its position, text and embedding vector.
 #[derive(Serialize)]
 struct QueryDiagnostic {
     request_index: usize,
@@ -41,9 +61,11 @@ struct QueryDiagnostic {
     query_embedding_vector: Vec<f32>,
 }
 
+/// One ranked skill, plus its stored vector when debug output is on.
 #[derive(Serialize)]
 struct ResultRecord {
-    // Direct serialization preserves the field order of SearchResult.
+    // `flatten` puts the skill's own fields at the top level of this object. Direct
+    // serialization preserves the field order of SearchResult.
     #[serde(flatten)]
     skill: search::SearchResult,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -62,6 +84,9 @@ pub struct StartupArgs {
 }
 
 /// Resolve startup settings, then handle one search request.
+///
+/// Errors before the settings are known use exit code 2 (bad arguments) or 1 (bad settings).
+/// Once a request reaches the handler, errors use exit code 0 (see `execute_at`).
 pub fn execute(binary: &Path, env_root: Option<&str>, input: Input<'_>) -> Outcome {
     if requests_help(&input) {
         return help_outcome();
@@ -85,6 +110,8 @@ pub fn execute(binary: &Path, env_root: Option<&str>, input: Input<'_>) -> Outco
 }
 
 /// Return whether the input is a command that asks for help.
+///
+/// A JSON request can never ask for help, so a stray `--help` text inside it is not special.
 fn requests_help(input: &Input<'_>) -> bool {
     match input {
         Input::Command(args) => help_requested(args),
@@ -100,7 +127,8 @@ fn startup_for(input: &Input<'_>) -> Result<StartupArgs, String> {
     }
 }
 
-/// The input for the request handler: the JSON text, or the command arguments left after startup selectors.
+/// The input for the request handler: the JSON text, or the command arguments left after
+/// startup selectors.
 fn request_input<'a>(input: Input<'a>, startup: &'a StartupArgs) -> Input<'a> {
     match input {
         Input::Json(text) => Input::Json(text),
@@ -127,6 +155,10 @@ pub fn execute_config(config: &Config, input: Input<'_>) -> Outcome {
 }
 
 /// Handle a request against an optional explicit index file.
+///
+/// Every failure here becomes a JSON `error` answer with exit code 0. The caller is usually an
+/// agent that parses the JSON, and it must be able to read the reason. A non-zero code would
+/// make many callers drop the output.
 pub fn execute_at(config: &Config, input: Input<'_>, index: Option<&Path>) -> Outcome {
     let command = matches!(input, Input::Command(_));
     let format_error = error_formatter(&input);
@@ -142,6 +174,9 @@ pub fn execute_at(config: &Config, input: Input<'_>, index: Option<&Path>) -> Ou
 }
 
 /// Choose a formatter before request parsing can return an error.
+///
+/// The choice must come first, because the very error that we want to print may come from
+/// parsing. It returns a plain function pointer, so the two formatters can be swapped.
 fn error_formatter(input: &Input<'_>) -> fn(&str, i32) -> Outcome {
     match input {
         Input::Command(args) if protocol::command_debug_output(args) => pretty_failure,
@@ -165,6 +200,11 @@ pub fn pretty_failure(message: &str, exit_code: i32) -> Outcome {
     }
 }
 
+/// Runs the checks and the search for one parsed request and returns the JSON text.
+///
+/// The order is deliberate. The cheap checks come first (index loads, the index matches the
+/// configured model, the agent names are known). The costly model load only happens after
+/// they pass.
 fn search_request(
     config: &Config,
     batch: protocol::RequestBatch,
@@ -172,6 +212,8 @@ fn search_request(
     pretty: bool,
 ) -> Result<String, String> {
     let snapshot = load_snapshot(config, index)?;
+    // Vectors made by two different models are not comparable. A mismatch would give a
+    // ranking that looks valid but is wrong, so it is a hard error with a rebuild remedy.
     if snapshot.embedding_parameters != config.identity() {
         return Err(errors::identity_mismatch(&snapshot.index_path));
     }
@@ -185,6 +227,7 @@ fn search_request(
     json.map_err(|_| t!(msg::APP_RESULTS_NOT_SERIALIZABLE))
 }
 
+/// Turns the raw input into a validated batch. Both input forms give the same type.
 fn parse_input(config: &Config, input: Input<'_>) -> Result<protocol::RequestBatch, String> {
     match input {
         Input::Json(text) => protocol::parse_json_batch(text, config.max_results_default),
@@ -192,6 +235,8 @@ fn parse_input(config: &Config, input: Input<'_>) -> Result<protocol::RequestBat
     }
 }
 
+/// Loads the published index. An explicit file wins over the configured file, which wins over
+/// the default location under the skills root.
 fn load_snapshot(config: &Config, index: Option<&Path>) -> Result<snapshot::Snapshot, String> {
     match index.or(config.index_path.as_deref()) {
         Some(path) => snapshot::load_file(path),
@@ -199,6 +244,8 @@ fn load_snapshot(config: &Config, index: Option<&Path>) -> Result<snapshot::Snap
     }
 }
 
+/// Whether any request in the batch asks for debug output. One such request is enough to
+/// turn on the extra fields and the indented layout for the whole answer.
 fn debug_requested(batch: &protocol::RequestBatch) -> bool {
     batch.requests.iter().any(|request| request.debug)
 }
@@ -208,7 +255,10 @@ fn effective_agent<'a>(config: &'a Config, request: &'a protocol::Request) -> Op
     request.agent.as_deref().or(config.agent.as_deref())
 }
 
-/// Check all agent selections before activating the encoder.
+/// Check all agent selections before loading the embedding model.
+///
+/// Loading the model is slow. A typo in an agent name should fail fast and cheaply, and it
+/// should name the bad batch entry.
 fn validate_agents(
     config: &Config,
     batch: &protocol::RequestBatch,
@@ -223,12 +273,15 @@ fn validate_agents(
     Ok(())
 }
 
+/// Builds the answer for a whole batch or a single request.
 fn search_response(
     config: &Config,
     batch: protocol::RequestBatch,
     snapshot: &snapshot::Snapshot,
 ) -> Result<SearchResponse, String> {
     let debug = debug_requested(&batch);
+    // An empty index has nothing to rank, so skip the slow model load. Debug output is the
+    // exception, because it must still show the query vector.
     if snapshot.records.is_empty() && !debug {
         return Ok(SearchResponse::default());
     }
@@ -254,6 +307,7 @@ fn search_response(
     Ok(response)
 }
 
+/// Searches for one request and builds its answer.
 fn execute_search(
     config: &Config,
     request: protocol::Request,
@@ -306,6 +360,9 @@ fn rank_vector(
     )
 }
 
+/// Runs every request of a batch and merges all results into one list.
+///
+/// One failing entry stops the whole batch. A partial answer could be mistaken for a full one.
 fn execute_batch(
     config: &Config,
     requests: Vec<protocol::Request>,
@@ -357,6 +414,8 @@ fn run_batch_entry(
     Ok((request.query, results))
 }
 
+/// Adds the one-based entry number to an error, but only for a batch. A single request has no
+/// position to name.
 fn request_error(batch: bool, position: usize, error: String) -> String {
     if batch {
         t!(
@@ -369,6 +428,7 @@ fn request_error(batch: bool, position: usize, error: String) -> String {
     }
 }
 
+/// Wraps each ranked skill for output. Only debug output adds the stored skill vector.
 fn render_results(
     results: Vec<search::SearchResult>,
     debug: bool,
@@ -388,6 +448,8 @@ fn render_results(
         .collect()
 }
 
+/// Finds the stored vector of a ranked skill by its file. A miss means the ranking and the
+/// index disagree, which is an internal fault and is reported as an error.
 fn result_embedding(
     result: &search::SearchResult,
     snapshot: &snapshot::Snapshot,
@@ -401,6 +463,10 @@ fn result_embedding(
 }
 
 /// Extract startup selectors wherever they appear in the argument list.
+///
+/// The selectors `--config` and `--index-path` decide which settings and index to load, so
+/// they must be read before the request is parsed. All other words, including `--top-n` and
+/// its value, are kept in order for the request parser.
 pub fn startup_options(args: Vec<String>) -> Result<StartupArgs, String> {
     let mut options = StartupArgs::default();
     let mut args = args.into_iter().peekable();
@@ -420,6 +486,8 @@ pub fn startup_options(args: Vec<String>) -> Result<StartupArgs, String> {
 }
 
 /// Keep --top-n and the argument after it with the request arguments.
+///
+/// The value is taken blindly so that a value such as a path is not read as a selector.
 fn push_top_n(
     options: &mut StartupArgs,
     arg: String,
@@ -461,6 +529,7 @@ fn apply_selection(options: &mut StartupArgs, name: &str, value: String) -> Resu
     set_selection(slot, path, name)
 }
 
+/// Recognizes `--config` or `--index-path`, including a unique prefix and an `=value` part.
 fn startup_option(arg: &str) -> Option<(&'static str, Option<&str>)> {
     let (name, value) = arg
         .split_once('=')
@@ -478,6 +547,8 @@ fn required_path(option: &str) -> String {
     t!(msg::APP_PATH_REQUIRED, option = option)
 }
 
+/// Stores a selected path. Giving the same path twice is fine. Two different paths for one
+/// selector are an error, because the program cannot know which one the user meant.
 fn set_selection(
     slot: &mut Option<std::path::PathBuf>,
     path: std::path::PathBuf,

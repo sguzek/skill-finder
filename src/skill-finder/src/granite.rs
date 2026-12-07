@@ -1,4 +1,10 @@
 //! Shared inference and cache handling for the application-owned Granite export.
+//!
+//! Granite is the one built-in model that turns text into vectors. Both the index build
+//! (many skills) and search (one query) use this file, so they get vectors from the same
+//! model, in the same space. It owns the model identity, the local model cache, and the
+//! ONNX runtime start-up. It must not download anything while a search runs: only
+//! [`acquire`], called by the index build, uses the network.
 
 use crate::i18n::{msg, t};
 use std::{
@@ -13,17 +19,21 @@ use fastembed::{
 use hf_hub::{Repo, RepoType, api::sync::ApiBuilder};
 use serde_json::{Value, json};
 
-/// Published identity of the built-in local encoder.
+/// Published name of the built-in local model.
 pub(crate) const MODEL: &str = "ibm-granite/granite-embedding-small-english-r2";
 /// Repository containing the unquantized ONNX export.
 pub(crate) const REPOSITORY: &str = "onnx-community/granite-embedding-small-english-r2-ONNX";
 /// Number of elements in each sentence vector.
 pub(crate) const DIMENSIONS: usize = 384;
+/// How many texts are embedded in one model call. It bounds memory use during an index build.
 pub(crate) const BATCH_SIZE: usize = 32;
 
 // Pin the benchmarked export so rebuilding with the same identity cannot change embedding spaces.
 const REVISION: &str = "1dc7835ba0cb9c76a3618d0bf0c427c97671b3c8";
+/// Longest text, in tokens, that the model reads. Longer text is cut by the tokenizer.
 const MAX_TOKENS: usize = 8192;
+// File names inside the pinned repository. The model weights are stored in a second file
+// (`EXTERNAL_DATA`) next to the graph.
 const GRAPH: &str = "onnx/model.onnx";
 const EXTERNAL_DATA: &str = "onnx/model.onnx_data";
 const TOKENIZER: &str = "tokenizer.json";
@@ -40,7 +50,9 @@ pub(crate) fn identity() -> Value {
     })
 }
 
-/// Validate recorded identity independently of which encoder produced the vectors.
+/// Checks that a stored identity has the right shape. It does not compare values with the
+/// current model: an older index may be valid but built with another model, and the caller
+/// decides what that means.
 pub(crate) fn valid_identity(identity: &Value) -> bool {
     identity.as_object().is_some_and(|fields| fields.len() == 3)
         && identity["model"]
@@ -52,7 +64,8 @@ pub(crate) fn valid_identity(identity: &Value) -> bool {
             .is_some_and(|version| version > 0)
 }
 
-/// Resolve the built-in encoder's cache folder beside the selected index.
+/// Resolve the model cache folder beside the selected index, so a copied index brings its
+/// model. The name is reduced to safe characters because it becomes a folder name.
 pub(crate) fn model_folder(index_directory: &Path) -> PathBuf {
     let name: String = MODEL
         .replace(['/', '\\'], "_")
@@ -62,6 +75,9 @@ pub(crate) fn model_folder(index_directory: &Path) -> PathBuf {
     extended_path(&index_directory.join("models").join(name))
 }
 
+/// Windows rejects paths longer than about 260 characters unless they start with `\\?\`.
+/// Paths above 180 are rewritten (with margin for file names added later). Other systems
+/// have no such limit.
 #[cfg(windows)]
 fn extended_path(path: &Path) -> PathBuf {
     let value = path.to_string_lossy();
@@ -130,11 +146,16 @@ pub(crate) fn load(folder: &Path) -> Result<TextEmbedding, String> {
 }
 
 /// Initialize the linked runtime once, keeping its diagnostics off protocol streams.
+///
+/// `OnceLock` runs the set-up a single time even if several threads ask, and every caller
+/// gets the same stored result (success or the same error text).
 pub(crate) fn initialize_runtime() -> Result<(), String> {
     static INITIALIZED: OnceLock<Result<(), String>> = OnceLock::new();
     INITIALIZED.get_or_init(initialize_runtime_once).clone()
 }
 
+/// The GNU Windows build loads `onnxruntime.dll` at run time: from `ORT_DYLIB_PATH` if set,
+/// else from beside the executable. Other builds link the runtime in.
 #[cfg(all(windows, target_env = "gnu"))]
 fn initialize_runtime_once() -> Result<(), String> {
     let path = std::env::var_os("ORT_DYLIB_PATH")
@@ -163,14 +184,18 @@ fn initialize_runtime_once() -> Result<(), String> {
     Ok(())
 }
 
+/// A logger that drops all messages. The runtime would otherwise print to the terminal and
+/// corrupt the output that other programs read.
 fn silent_logger() -> ort::logging::LoggerFunction {
     Arc::new(|_level, _category, _id, _location, _message| {})
 }
 
+/// The repository at the pinned revision, so that every build downloads identical files.
 fn export_repo() -> Repo {
     Repo::with_revision(REPOSITORY.into(), RepoType::Model, REVISION.into())
 }
 
+/// Reads the cached model files into memory. Fails if any file is missing.
 fn load_artifacts(folder: &Path) -> std::io::Result<UserDefinedEmbeddingModel> {
     let repository = folder.join(export_repo().folder_name()).canonicalize()?;
     let snapshot = repository.join("snapshots").join(REVISION);
@@ -186,6 +211,8 @@ fn load_artifacts(folder: &Path) -> std::io::Result<UserDefinedEmbeddingModel> {
         .with_external_initializer("model.onnx_data".into(), load(EXTERNAL_DATA)?))
 }
 
+/// Reads one cached file. The path must stay inside the cache (symbolic links that point
+/// outside are refused) and must be a regular file.
 fn read_cached_file(repository: &Path, snapshot: &Path, name: &str) -> std::io::Result<Vec<u8>> {
     let path = snapshot.join(name).canonicalize()?;
     if !path.starts_with(repository) || !path.is_file() {
@@ -195,6 +222,10 @@ fn read_cached_file(repository: &Path, snapshot: &Path, name: &str) -> std::io::
 }
 
 /// Return the graph's pooled vectors without FastEmbed's default L2 normalization.
+///
+/// The model graph already produces the vectors that were benchmarked, so they are used
+/// as they are. Any wrong shape or non-finite number is an error: bad vectors must never be
+/// stored in the index. The error carries no detail; callers show their own message.
 pub(crate) fn embed(
     model: &mut TextEmbedding,
     texts: &[impl AsRef<str> + Send + Sync],

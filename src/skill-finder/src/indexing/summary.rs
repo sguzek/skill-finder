@@ -1,4 +1,8 @@
-//! Current-run embedding measurements; never persisted in the published index.
+//! Numbers about one index build, shown to the user at the end of the build.
+//!
+//! The build code fills in `RebuildStats` while it works, and this module turns it into text.
+//! The numbers describe only the current run. They must never be stored in the published
+//! index. The specification treats them as diagnostic output only.
 use crate::i18n::{msg, t};
 use std::time::Duration;
 
@@ -17,7 +21,11 @@ pub struct RebuildStats {
 }
 
 impl RebuildStats {
-    /// Assign a batch's wall time evenly to its inputs, retaining a weighted mean.
+    /// Add one embedding batch to the totals.
+    ///
+    /// The model embeds many skills per call, so only the batch time is known. The time is
+    /// shared evenly between the skills. The totals keep the sum, not the average of batch
+    /// averages, so the final mean is correct when the batches have different sizes.
     pub fn record_batch(&mut self, elapsed: Duration, inputs: usize) {
         if inputs == 0 {
             return;
@@ -29,7 +37,7 @@ impl RebuildStats {
         self.maximum_ms = Some(self.maximum_ms.map_or(per_skill, |old| old.max(per_skill)));
     }
 
-    /// Render the encoder and timings for this run.
+    /// Render the model name, vector size, counts and timings as text for the user.
     pub fn render(&self) -> String {
         let dimension = self.vector_length.map_or_else(
             || t!(msg::INDEXING_SUMMARY_NOT_AVAILABLE),
@@ -45,6 +53,7 @@ impl RebuildStats {
         )
     }
 
+    /// Text for the per-skill timing. It says so when no skill was embedded (all were reused).
     fn timing(&self) -> String {
         match (self.minimum_ms, self.maximum_ms) {
             (Some(minimum), Some(maximum)) => t!(

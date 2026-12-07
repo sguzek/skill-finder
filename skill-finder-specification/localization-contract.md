@@ -13,7 +13,7 @@ The utility chooses one language for each invocation. Apply the following source
 | Priority | Source | Notes |
 | --- | --- | --- |
 | 1 | `language` in the `[output]` section of the configuration | A language code or `auto`. |
-| 2 | Operating-system locale | `LC_ALL`, `LC_MESSAGES`, then `LANG`; on Windows, the default locale of the user. |
+| 2 | Operating-system locale | The default locale of the user on Windows. Other systems give no answer, because the utility reads no locale environment variable (`LC_ALL`, `LC_MESSAGES`, `LANG`). |
 | 3 | `en` | English. |
 
 There is no command-line option and no dedicated environment variable for the language.

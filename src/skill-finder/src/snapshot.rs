@@ -1,4 +1,11 @@
 //! Read and validate one immutable published skill-index snapshot.
+//!
+//! A snapshot is the content of the index file as it was when the command started. The index
+//! is published as a whole and never edited in place, so a search sees one consistent state
+//! even while a new index is being built. This file holds the in-memory types and the
+//! validation rules that the stored data must meet. The SQLite reading itself is in
+//! `database.rs`. Loading never writes and never falls back to another file: a wrong index
+//! must be an error, not a silent wrong answer.
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -21,7 +28,7 @@ pub struct SkillRecord {
     pub file: String,
     /// Exact normalized text that was embedded during indexing.
     pub embedding_text: String,
-    /// Semantic embedding produced by the index encoder.
+    /// Semantic embedding produced by the built-in model at index time.
     pub embedding: Vec<f32>,
     /// Whether the skill is nested below the skills root.
     pub nested: bool,
@@ -39,11 +46,13 @@ pub struct Snapshot {
     pub index_path: PathBuf,
     /// All valid records, including nested and duplicate skills.
     pub records: Vec<SkillRecord>,
-    /// Embedding-space identity from the validated publication.
+    /// Embedding-space identity from the validated publication: model, vector size and
+    /// preprocessing version. Search compares it with the current model.
     pub embedding_parameters: Value,
     /// Optional description published as SQLite index metadata.
     pub description: Option<String>,
-    /// Kept open to preserve the selected SQLite snapshot for this invocation.
+    /// Kept open to preserve the selected SQLite snapshot for this invocation. `Rc` (not
+    /// `Arc`) because the program uses it from one thread only.
     pub database: Rc<Connection>,
 }
 
@@ -71,6 +80,10 @@ pub fn load_file(path: &Path) -> Result<Snapshot, String> {
 }
 
 /// Check that the stored timestamp is a valid UTC date and time.
+///
+/// The pattern checks the shape; the day-of-month check below it needs the leap-year rule,
+/// which a pattern cannot express. Seconds may be 60 (a leap second). Only UTC is accepted
+/// so that stored times compare the same on every machine.
 pub(crate) fn valid_timestamp(value: &str) -> bool {
     static TIMESTAMP: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let pattern = TIMESTAMP.get_or_init(|| regex::Regex::new(r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\.[0-9]+)?(Z|\+00:00)$").expect("static timestamp pattern"));
@@ -99,6 +112,9 @@ pub(crate) fn valid_timestamp(value: &str) -> bool {
 }
 
 /// Checks that paths are unique, vectors are non-empty and finite, and all lengths agree.
+///
+/// A failure carries no detail because the caller reports one "index is invalid" message.
+/// Equal lengths matter: cosine ranking compares the query with every vector.
 pub(crate) fn validate_records(records: &[SkillRecord]) -> Result<(), ()> {
     let mut paths = HashSet::with_capacity(records.len());
     let mut dimensions = None;
@@ -136,6 +152,9 @@ fn check_dimension(dimensions: &mut Option<usize>, length: usize) -> Result<(), 
 }
 
 /// True for an absolute POSIX or drive-letter path that uses forward slashes and clean segments.
+///
+/// The index stores paths in one portable form. Backslashes and `.` or `..` segments are
+/// refused so that a path always names exactly one file.
 pub(crate) fn valid_absolute_path(path: &str) -> bool {
     if has_forbidden_character(path) {
         return false;

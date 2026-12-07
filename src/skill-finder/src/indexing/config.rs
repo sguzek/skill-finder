@@ -1,4 +1,11 @@
-//! Configuration loading and validation for the skill indexer.
+//! The indexer's settings: where the skills are, which folders to skip, and where the index goes.
+//!
+//! The shared `settings` module finds the config files and decides the paths. This module takes
+//! that result and adds what only the indexer needs: the discovery depth, the include and
+//! exclude globs, and the checks on them. A bad value stops the command before any index is
+//! built or published, so a typo cannot silently produce a wrong index.
+//!
+//! This module must not read skill files or touch the index. It only produces `Config`.
 
 use crate::i18n::{msg, t};
 use globset::Glob;
@@ -7,6 +14,8 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Folders no skill should be read from: archives, tool state, version control and the index
+/// folder itself. They are used only when the user has set no exclusions of their own.
 const DEFAULT_EXCLUDES: &[&str] = &[
     "**/.archive/**",
     "**/.system/**",
@@ -58,6 +67,8 @@ pub struct Overrides {
     pub description: Option<String>,
 }
 
+/// The parts of the TOML config file that the indexer reads. Other sections are ignored.
+// `serde(default)` fills every missing setting with its default, so a short file is valid.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct FileConfig {
@@ -80,6 +91,7 @@ struct FileSkills {
     include_dirs: Vec<String>,
 }
 
+// The default depth is 1: only folders directly under the root are searched. Zero means no limit.
 impl Default for FileSkills {
     fn default() -> Self {
         Self {
@@ -92,6 +104,7 @@ impl Default for FileSkills {
 }
 
 impl FileSkills {
+    /// Turn the file values into the final settings once the root has been resolved.
     fn with_root(self, root: PathBuf) -> SkillsConfig {
         SkillsConfig {
             root,
@@ -119,6 +132,8 @@ impl Config {
     }
 
     /// Parse build settings from the canonical shared resolution.
+    ///
+    /// Every setting is validated here, so the build stops early on bad input.
     pub fn from_settings(
         resolved: &crate::settings::Resolved,
         overrides: &Overrides,
@@ -127,6 +142,9 @@ impl Config {
     }
 
     /// Select the index to re-embed without checking discovery settings or the skills root.
+    ///
+    /// A rebuild works from the skills already recorded in the index. It does not discover
+    /// skills, so discovery settings do not apply and a missing root is not an error.
     pub fn for_rebuild(resolved: &crate::settings::Resolved, description: Option<&str>) -> Self {
         Self {
             output: Some(resolved.index_path.clone()),
@@ -137,10 +155,13 @@ impl Config {
     }
 
     /// Resolve paths and defaults for inspection without validating unused build settings.
+    ///
+    /// Read-only commands such as `stats` must still work when the build settings are broken.
     pub fn for_inspection(resolved: &crate::settings::Resolved) -> Result<Self, String> {
         Self::parse_settings(resolved, &Overrides::default(), false)
     }
 
+    /// Shared worker. `build` is true when the settings will be used to build an index.
     fn parse_settings(
         resolved: &crate::settings::Resolved,
         overrides: &Overrides,
@@ -165,11 +186,14 @@ impl Config {
     }
 
     /// Return stable embedding identity fields for index compatibility checks.
+    ///
+    /// A vector is reusable only when the index was made by the same model and text rules.
     pub fn identity(&self) -> Value {
         crate::granite::identity()
     }
 }
 
+/// A command-line depth wins over the file value.
 fn apply_depth_override(skills: &mut FileSkills, overrides: &Overrides) {
     if let Some(depth) = overrides.discovery_depth {
         skills.discovery_depth = depth;
@@ -208,7 +232,8 @@ fn parse_file_config(values: toml::Value) -> Result<FileConfig, String> {
         .map_err(|_| t!(msg::INDEXING_CONFIG_INVALID_SETTING))
 }
 
-/// Resolves the skills root; a command-line root is always checked, and the configured root is checked when building.
+/// Resolves the skills root.
+/// A command-line root is always checked. The configured root is checked only when building.
 fn resolve_root(
     resolved: &crate::settings::Resolved,
     overrides: &Overrides,
@@ -227,7 +252,8 @@ fn resolve_root(
     Ok(root)
 }
 
-/// Checks the settings that only a build uses, then applies the build defaults and command-line exclusions.
+/// Checks the settings that only a build uses, then applies the build defaults and
+/// command-line exclusions.
 fn validate_build_settings(file: &mut FileConfig, overrides: &Overrides) -> Result<(), String> {
     validate_patterns("skills.exclude_paths", &file.skills.exclude_paths)?;
     validate_patterns("skills.include_dirs", &file.skills.include_dirs)?;
@@ -257,7 +283,8 @@ fn fill_default_excludes(skills: &mut FileSkills) {
     }
 }
 
-/// Adds the exclusions for the model folders, the executable folder, and the index and its state folder.
+/// Adds the exclusions for the model folders, the executable folder, and the index and its
+/// state folder.
 fn add_generated_exclusions(
     excludes: &mut Vec<String>,
     resolved: &crate::settings::Resolved,
@@ -290,6 +317,8 @@ fn exclude_index_parent(excludes: &mut Vec<String>, root: &Path, index_path: &Pa
     }
 }
 
+/// The root must be an absolute path to a folder that can be listed.
+/// A missing and an unreadable folder give the same message, because the fix is the same.
 fn validate_root(root: &Path) -> Result<(), String> {
     if !root.is_absolute() {
         return Err(t!(msg::INDEXING_CONFIG_ROOT_RELATIVE, path = root));
@@ -322,7 +351,8 @@ fn is_absolute_pattern(pattern: &str) -> bool {
         || pattern.as_bytes().get(1) == Some(&b':')
 }
 
-/// Include patterns may not contain `..` anywhere; other patterns may not use `..` as a path component.
+/// Include patterns may not contain `..` anywhere.
+/// Other patterns may not use `..` as a path component.
 fn escapes_root(setting: &str, pattern: &str) -> bool {
     if setting == "skills.include_dirs" {
         return pattern.contains("..");
@@ -344,6 +374,8 @@ fn check_glob_syntax(setting: &str, pattern: &str) -> Result<(), String> {
     Glob::new(pattern).map_err(|_| t!(msg::INDEXING_CONFIG_INVALID_GLOB, setting = setting))?;
     Ok(())
 }
+/// Check the types of the file values the indexer uses. This gives a clear message that names
+/// the setting. Plain deserialization would only say that something is wrong.
 fn validate_file_value(value: &toml::Value) -> Result<(), String> {
     let Some(table) = value.as_table() else {
         return Err(t!(msg::INDEXING_CONFIG_ROOT_NOT_TABLE));
@@ -361,7 +393,8 @@ fn validate_file_value(value: &toml::Value) -> Result<(), String> {
     check_discovery_depth(table)
 }
 
-/// Checks one section: it must be a table, its text settings must be strings, and its list settings must be string arrays.
+/// Checks one section: it must be a table, its text settings must be strings, and its list
+/// settings must be string arrays.
 fn validate_section(
     table: &toml::map::Map<String, toml::Value>,
     section_name: &str,
@@ -455,6 +488,10 @@ impl Config {
     }
 }
 
+/// Add a glob for `path` to the exclusions, relative to the root. Nothing is added when the path
+/// is outside the root, is the root itself, or is already listed.
+///
+/// The indexer's own files (model cache, index, logs) must never be read as skills.
 fn add_path_exclusion(excludes: &mut Vec<String>, root: &Path, path: &Path, directory: bool) {
     let resolved_root = resolve_existing_path(root);
     let resolved_path = resolve_existing_path(path);
@@ -473,6 +510,8 @@ fn add_path_exclusion(excludes: &mut Vec<String>, root: &Path, path: &Path, dire
     }
 }
 
+/// Make a path comparable with the root: follow links and `..` when the path exists.
+/// When it does not exist yet (a new index file), resolve its folder and add the name.
 fn resolve_existing_path(path: &Path) -> PathBuf {
     if let Ok(resolved) = path.canonicalize() {
         return resolved;

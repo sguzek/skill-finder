@@ -260,7 +260,7 @@ fn debug_uses_the_selected_index_description_for_single_and_batch_search() {
             "skill_name",
             "skill_description_and_activation",
             "skill_file_location",
-            "query_skill_similarity_score",
+            "skill_relevance_score",
         ] {
             assert_eq!(debug["results"][0][key], normal["results"][0][key]);
         }

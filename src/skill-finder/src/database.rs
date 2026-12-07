@@ -1,9 +1,16 @@
 //! Read and validate the current SQLite publication format.
+//!
+//! The index is one SQLite file. A search trusts it completely once it is loaded, so this file
+//! is the gate: it checks the file header, the schema version, the table layout, the metadata
+//! dictionary, the integrity of the data and every skill row and vector. Any doubt gives an
+//! error that tells the user to rebuild the index. It must open the file read-only and must
+//! never repair, migrate or write to it. Writing the index is the job of the `indexing` module.
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 use std::{path::Path, rc::Rc};
 
-/// Metadata keys that every current publication must contain.
+/// Metadata keys that every current publication must contain. The same keys must be marked
+/// mandatory in the dictionary table, and no other key may be.
 const REQUIRED_KEYS: [&str; 6] = [
     "embedding_parameters",
     "built_at",
@@ -13,7 +20,8 @@ const REQUIRED_KEYS: [&str; 6] = [
     "retrieval_profile",
 ];
 
-/// One skill row, as read from the database.
+/// One skill row, as read from the database: id, name, description, file, embedding text,
+/// nested flag, duplicate flag and agent. Flags are stored as 0 or 1.
 type SkillRow = (
     i64,
     String,
@@ -29,9 +37,16 @@ type SkillRow = (
 type DictionaryRow = (String, i64, bool, String);
 
 /// Opens a published database without granting SQLite any write capability.
+///
+/// The checks run from cheap to expensive and stop at the first failure: file shape, schema
+/// version, structure, dictionary, integrity, identity metadata, vector extension, retrieval
+/// profile, vector table, then the records. The open connection is returned so that the
+/// snapshot keeps reading one consistent state of the file.
 pub fn open(
     path: &Path,
 ) -> Result<(Vec<super::snapshot::SkillRecord>, Value, Rc<Connection>), String> {
+    // The file is checked before SQLite opens it, because opening could create or replay
+    // journal files and change what the user published.
     reject_sidecars_or_wal(path)?;
     register_vec(path)?;
     let connection = open_read_only(path)?;
@@ -87,6 +102,10 @@ pub fn read_description(connection: &Connection, path: &Path) -> Result<Option<S
 }
 
 /// Opens the file read-only and turns on query-only mode.
+///
+/// The open transaction is deferred and kept, so every later read sees the same state even
+/// if another program replaces the file. Two safeguards (open flag and pragma) are used on
+/// purpose: a search must not be able to change the index.
 fn open_read_only(path: &Path) -> Result<Connection, String> {
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|_| crate::errors::selected_missing(path))?;
@@ -96,7 +115,7 @@ fn open_read_only(path: &Path) -> Result<Connection, String> {
     Ok(connection)
 }
 
-/// Reads the application schema version stored in the file header.
+/// Reads the application schema version stored in the file header (`user_version`).
 fn read_schema_version(connection: &Connection, path: &Path) -> Result<i64, String> {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -154,6 +173,8 @@ fn read_required_extension(connection: &Connection, path: &Path) -> Result<Strin
 }
 
 /// Reads the sqlite-vec version that this finder provides.
+/// The extension does the vector storage. A different version could read the table in a
+/// different way, so the versions must match.
 fn read_available_extension(connection: &Connection, path: &Path) -> Result<String, String> {
     connection
         .query_row("SELECT vec_version()", [], |r| r.get(0))
@@ -183,6 +204,9 @@ fn profile_dimensions(profile: &Value, path: &Path) -> Result<u64, String> {
 }
 
 /// Checks the retrieval profile and the parameters that must agree with it.
+///
+/// The profile says how vectors were made and compared (dense, one vector per skill, cosine).
+/// Search implements exactly that, so any other profile is refused.
 fn check_profile(
     profile: &Value,
     parameters: &Value,
@@ -238,12 +262,17 @@ fn check_vector_table(connection: &Connection, path: &Path, dims: u64) -> Result
 }
 
 /// Rejects a file that is not a plain SQLite database, or that has companion files.
+///
+/// A journal, write-ahead log or shared-memory file means that a build was interrupted or is
+/// running. The main file alone may then be incomplete, so the user must recover first.
 fn reject_sidecars_or_wal(path: &Path) -> Result<(), String> {
     check_plain_header(path)?;
     check_no_sidecars(path)
 }
 
 /// Checks the SQLite header bytes that show a rollback-journal database.
+/// Bytes 18 and 19 are the file format versions. Value 1 means rollback journal. Value 2
+/// means write-ahead log mode, which needs companion files that a published index must not have.
 fn check_plain_header(path: &Path) -> Result<(), String> {
     use std::io::Read;
     let mut file = std::fs::File::open(path).map_err(|_| crate::errors::selected_missing(path))?;
@@ -276,9 +305,16 @@ fn check_no_sidecars(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Registers the bundled sqlite-vec extension once per process; shared by the reader and the indexer.
+/// Registers the bundled sqlite-vec extension once per process. Both the reader and the
+/// indexer use it.
+///
+/// `OnceLock` makes the registration happen one time only, and keeps its result.
 pub(crate) fn register_vec(path: &Path) -> Result<(), String> {
     // Register the bundled trusted implementation before opening this connection.
+    // `unsafe` is needed because SQLite's registration function takes a raw C function
+    // pointer. The `sqlite_vec` crate exports its entry point with a plain pointer type, so a
+    // cast to the expected C signature is required. It is safe here because that entry point
+    // really has this signature and is compiled into this program, not loaded from outside.
     static REGISTERED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let ok = *REGISTERED.get_or_init(|| unsafe {
         type ExtensionInit = unsafe extern "C" fn(
@@ -297,6 +333,7 @@ pub(crate) fn register_vec(path: &Path) -> Result<(), String> {
 }
 
 /// Checks that each required table exists with the expected storage declaration.
+/// The `LIMIT 0` queries read no rows. They only prove that the expected columns exist.
 fn validate_structure(c: &Connection, p: &Path) -> Result<(), String> {
     for (name, sql) in [
         ("metadata", "SELECT key,value FROM metadata LIMIT 0"),
@@ -447,6 +484,9 @@ fn check_metadata_is_json(c: &Connection, p: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Runs SQLite's own quick integrity check, then checks that every skill row has exactly one
+/// vector row and every vector row has a skill row. The two tables are separate, so only
+/// this check ties them together.
 fn validate_integrity(c: &Connection, p: &Path) -> Result<(), String> {
     let check: String = c
         .query_row("PRAGMA quick_check", [], |r| r.get(0))
@@ -536,6 +576,7 @@ fn build_record(
 }
 
 /// Reads one stored vector and checks its byte length and its values.
+/// A vector is stored as little-endian 32-bit floats, so its length must be `dims` times 4.
 fn read_embedding(c: &Connection, p: &Path, id: i64, dims: usize) -> Result<Vec<f32>, String> {
     let blob: Vec<u8> = c
         .query_row(
@@ -558,6 +599,7 @@ fn read_embedding(c: &Connection, p: &Path, id: i64, dims: usize) -> Result<Vec<
     Ok(embedding)
 }
 
+/// A stored file path must follow the portable path rule of the snapshot.
 fn valid_path(s: &str) -> bool {
     super::snapshot::valid_absolute_path(s)
 }
@@ -566,6 +608,7 @@ fn valid_texts(name: &str, description: &str, file: &str) -> bool {
     !name.trim().is_empty() && !description.trim().is_empty() && valid_path(file)
 }
 
+/// Checks one skill row: positive id, non-blank texts, 0 or 1 flags and a valid agent name.
 #[allow(clippy::too_many_arguments)]
 fn valid_row(
     id: i64,

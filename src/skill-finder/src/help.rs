@@ -1,25 +1,50 @@
 //! Pure plain-text command help and help-flag recognition.
+//!
+//! Help is built from data, not written as one long text. The `OPTIONS` table below is the
+//! single list of every option: its name, whether it takes a value and which commands accept
+//! it. Both the help page and the argument parser in `cli` read this table. If the two used
+//! separate lists, the help could promise an option that the parser rejects.
+//!
+//! The words of the help come from the language catalogue (`i18n`), looked up by message id.
+//! This module only chooses, orders and wraps them.
+//!
+//! "Pure" means that it prints nothing, reads no files and does not touch the network. It
+//! returns a `String`, and `main.rs` prints it. Help must work with no index, no model and no
+//! configuration, so it can never depend on them.
 
 use crate::i18n::{msg, t};
 
+/// The command names, in the order shown in help. `cli` has its own table that maps each name
+/// to an operation. Both lists must change together when a command is added.
 const COMMANDS: [&str; 6] = ["build", "rebuild", "search", "list", "stats", "migrate"];
+/// The widest line of help text, in characters. It keeps the help readable in a narrow
+/// terminal.
 const HELP_WIDTH: usize = 70;
+/// The value option that help detection skips over when no command word is given.
 const CONFIG_OPTION: [&str; 1] = ["--config"];
 
 /// One documented option: its help line, the commands that accept it and whether it takes a value.
 struct OptionSpec {
+    /// The long option name as typed, for example `--top-n`.
     name: &'static str,
+    /// How the option is shown in help, with its value placeholder, for example `--top-n N`.
     usage: &'static str,
+    /// Whether the option consumes the next word as its value.
     value: bool,
+    /// The commands that accept the option.
     commands: &'static [&'static str],
+    /// The message id of the option's help sentence in the language catalogue.
     text_id: &'static str,
 }
 
+// Shared command lists, so that many options can name the same group without repeating it.
 const ALL: &[&str] = &["build", "rebuild", "search", "list", "stats", "migrate"];
 const INDEXING: &[&str] = &["build", "rebuild"];
 const BUILD: &[&str] = &["build"];
 const AGENT_COMMANDS: &[&str] = &["search", "list", "stats", "migrate"];
 
+/// Every option of every command. The array length is part of the type, so adding or removing
+/// an option without updating the count is a compile error. The order is the help order.
 const OPTIONS: [OptionSpec; 22] = [
     OptionSpec {
         name: "--config",
@@ -143,6 +168,8 @@ const OPTIONS: [OptionSpec; 22] = [
     OptionSpec {
         name: "--persist-plan",
         usage: "--persist-plan [PATH]",
+        // The value is optional, so the generic "takes a value" rule does not fit. `cli` reads
+        // this option with its own function and takes the next word only if it is not an option.
         value: false,
         commands: &["migrate"],
         text_id: msg::HELP_OPT_PERSIST_PLAN,
@@ -178,6 +205,9 @@ const OPTIONS: [OptionSpec; 22] = [
 ];
 
 /// The long option names that a command accepts, in help order.
+///
+/// `--help` is left out. Every command accepts it, and the parser handles it before any
+/// option is read.
 pub fn options_for(command: &str) -> Vec<&'static str> {
     OPTIONS
         .iter()
@@ -192,6 +222,9 @@ pub fn option_takes_value(option: &str) -> bool {
 }
 
 /// Detect a help flag without treating recognized option values as flags.
+///
+/// The value of an option such as `--description` may be any text, even `--help`. Such a value
+/// must not open the help page, so a word that follows a value option is skipped.
 pub fn requested(args: &[String]) -> bool {
     let names = value_options(topic(args));
     let names = names.as_slice();
@@ -209,6 +242,8 @@ pub fn requested(args: &[String]) -> bool {
     false
 }
 
+/// The options whose next word is a value, for the given command. With no command only
+/// `--config` counts, because only it can come before a command word is known.
 fn value_options(command: Option<&str>) -> Vec<&'static str> {
     match command {
         Some(command) => options_for(command),
@@ -217,6 +252,11 @@ fn value_options(command: Option<&str>) -> Vec<&'static str> {
 }
 
 /// Resolve an exact command or unique prefix, retaining literal unknown words for search.
+///
+/// The three outcomes: `Ok(Some(name))` is a command, `Ok(None)` is "not a command, so treat
+/// the word as the start of a query", and `Err` is a prefix that fits several commands (for
+/// example `s` fits both `search` and `stats`). A guess is never made when the word is
+/// ambiguous.
 pub fn resolve_command(word: &str) -> Result<Option<&'static str>, String> {
     if word.is_empty() {
         return Ok(None);
@@ -251,14 +291,22 @@ fn shortcut_command(word: &str) -> Result<Option<&'static str>, String> {
 }
 
 /// Return the canonical help topic selected by a leading command or unique shortcut.
+///
+/// `None` selects the global help. An ambiguous word also gives `None` here. Its error is
+/// reported by the command parser, not by help.
 pub fn topic(args: &[String]) -> Option<&str> {
     args.first()
         .and_then(|word| resolve_command(word).ok().flatten())
 }
 
 /// Render global or command-focused plain-text help without external access.
+///
+/// The page is the header, the command text, the option list, the common text and, for global
+/// help and `migrate`, the agent folder list and examples. The text is assembled first and
+/// wrapped once at the end, so every line obeys one width rule.
 pub fn render(command: Option<&str>) -> String {
-    // Flat dispatch: the match below only picks the help text of the command; there is no other logic.
+    // Flat dispatch: the match below only picks the help text of the command; there is no
+    // other logic.
     let mut output = t!(msg::HELP_HEADER);
     output.push_str("\n\n");
     output.push_str(&t!(command_help_id(command)));
@@ -286,6 +334,8 @@ fn command_help_id(command: Option<&str>) -> &'static str {
     }
 }
 
+/// The examples block. Only global help and `migrate` have one. Other pages are short enough
+/// without it.
 fn examples_section(command: Option<&str>) -> String {
     let id = match command {
         None => msg::HELP_EXAMPLES,
@@ -295,6 +345,8 @@ fn examples_section(command: Option<&str>) -> String {
     format!("{}\n", t!(id))
 }
 
+/// Lists the default skills folder of each known agent, taken from the same seed list that
+/// `migrate` uses. The help can then never name a folder that `migrate` does not know.
 fn agent_paths_section() -> String {
     let mut section = format!("{}\n", t!(msg::HELP_AGENT_PATHS_HEADING));
     for (agent, home, _) in crate::migrate::registry::SEED {
@@ -306,6 +358,7 @@ fn agent_paths_section() -> String {
     section
 }
 
+/// The option list. Global help shows every option. A command page shows only its own.
 fn options_section(command: Option<&str>) -> String {
     let mut section = format!("{}\n", t!(msg::HELP_OPTIONS_HEADING));
     for option in &OPTIONS {
@@ -317,11 +370,17 @@ fn options_section(command: Option<&str>) -> String {
     section
 }
 
+/// Wraps the whole help text to `HELP_WIDTH` and ends it with one newline.
+///
+/// The catalogue texts are written as long lines. Wrapping here, and not in the catalogue,
+/// means that translators do not have to count characters.
 fn format_help(text: &str) -> String {
     let lines = text.lines().flat_map(format_line).collect::<Vec<_>>();
     format!("{}\n", lines.join("\n"))
 }
 
+/// Wraps one line. A line with a two-space gap is a definition (a term, then its text). The
+/// text is wrapped under itself, or under an option name, so the term stays easy to see.
 fn format_line(line: &str) -> Vec<String> {
     if line.trim().is_empty() {
         return vec![String::new()];
@@ -339,12 +398,16 @@ fn format_line(line: &str) -> Vec<String> {
     wrap_words(line.trim_start(), indent, indent)
 }
 
+/// Splits a definition line into its prefix (indent and term, with the gap) and its body.
+/// Returns `None` for a line that has no two-space gap.
 fn definition(line: &str) -> Option<(&str, &str)> {
     let (_, body) = line.trim_start().split_once("  ")?;
     let body = body.trim_start();
     Some((&line[..line.len() - body.len()], body))
 }
 
+/// Breaks text into lines no wider than `HELP_WIDTH`, with a first-line and a later-line indent.
+/// A single word longer than the width is kept whole and is not split.
 fn wrap_words(text: &str, first: &str, continuation: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let mut current = first.to_owned();
@@ -355,6 +418,7 @@ fn wrap_words(text: &str, first: &str, continuation: &str) -> Vec<String> {
     lines
 }
 
+/// Adds one word to the current line, or starts a new line first if the word would not fit.
 fn append_word(lines: &mut Vec<String>, current: &mut String, word: &str, indent: &str) {
     let length = current.chars().count() + usize::from(needs_space(current)) + word.chars().count();
     if length > HELP_WIDTH && !current.trim().is_empty() {

@@ -1,12 +1,22 @@
 //! Read-only enumeration and name filtering for published skill records.
+//!
+//! Implements the command that prints the skills in the index, optionally filtered by a
+//! wildcard or a regular expression on the name. It reads only the index. It must not scan
+//! the skills folder, guess missing data or change any file: the list shows what is
+//! published, nothing else. The output is plain text that other programs may parse (one line
+//! per skill, tab-separated columns in verbose mode).
 
 use crate::i18n::{msg, t};
 use crate::{settings::Resolved, snapshot};
 use fancy_regex::{Regex, RegexBuilder};
 use globset::{GlobBuilder, GlobMatcher};
 
+/// Upper bound on matching work for one name. A user-written regex can take exponential time
+/// on some input; the limit turns that into an error (`LISTING_REGEX_LIMIT`) instead of a hang.
 const REGEX_BACKTRACK_LIMIT: usize = 1_000_000;
 
+/// The name filter chosen by the user. A wildcard and a regex are exclusive, and both ignore
+/// case, because skill names are compared by people who do not know the exact case.
 enum NameFilter {
     Any,
     Wildcard(GlobMatcher),
@@ -14,6 +24,7 @@ enum NameFilter {
 }
 
 impl NameFilter {
+    /// Builds the filter and so checks the patterns. At most one of the two may be given.
     fn new(pattern: Option<&str>, regex: Option<&str>) -> Result<Self, String> {
         match (pattern, regex) {
             (Some(_), Some(_)) => Err(t!(msg::LISTING_TWO_FILTERS)),
@@ -32,6 +43,8 @@ impl NameFilter {
         }
     }
 
+    /// Whether `name` passes the filter. An error (not `false`) is returned when the regex
+    /// hits its limit, so that a name is never left out of the list without telling the user.
     fn matches(&self, name: &str) -> Result<bool, String> {
         match self {
             Self::Any => Ok(true),
@@ -43,7 +56,8 @@ impl NameFilter {
     }
 }
 
-/// Validate name filters before configuration or index access.
+/// Validate name filters before configuration or index access, so a typing mistake in a
+/// pattern is reported first and quickly.
 pub fn validate_filter(pattern: Option<&str>, regex: Option<&str>) -> Result<(), String> {
     NameFilter::new(pattern, regex).map(|_| ())
 }
@@ -62,6 +76,8 @@ pub fn list(
     if snapshot.embedding_parameters != crate::granite::identity() {
         return Err(crate::errors::identity_mismatch(&snapshot.index_path));
     }
+    // The index is only used when it was built with the current model identity. Otherwise the
+    // printed list could not be trusted to match what a search would use.
     let known = crate::config::configured_agents(&resolved.values);
     let text = render(
         &snapshot.records,
@@ -92,6 +108,8 @@ pub fn render_list(
 /// The agent selection and the configured agent names it is checked against.
 type AgentSelection<'a> = (Option<&'a str>, &'a [String]);
 
+/// Builds the full output text. Sorting by name, then file, keeps the output stable between
+/// runs. The first line of the verbose output is a header.
 fn render(
     records: &[snapshot::SkillRecord],
     root_only: bool,
@@ -117,6 +135,7 @@ fn render(
     Ok(out)
 }
 
+/// The records that pass the scope rules and then the name filter.
 fn selected_records<'a>(
     records: &'a [snapshot::SkillRecord],
     root_only: bool,
@@ -132,6 +151,8 @@ fn selected_records<'a>(
     Ok(selected)
 }
 
+/// An explicitly selected index file is used as given. Otherwise the default index inside the
+/// skills root is used.
 fn load_snapshot(resolved: &Resolved) -> Result<snapshot::Snapshot, String> {
     if resolved.explicit_index {
         return snapshot::load_file(&resolved.index_path);
@@ -139,6 +160,7 @@ fn load_snapshot(resolved: &Resolved) -> Result<snapshot::Snapshot, String> {
     snapshot::load_default(&resolved.root)
 }
 
+/// One output line. The tab-separated columns are the published format of verbose output.
 fn record_line(record: &snapshot::SkillRecord, verbose: bool) -> String {
     let name = field(&record.name);
     if !verbose {
@@ -157,6 +179,8 @@ fn record_line(record: &snapshot::SkillRecord, verbose: bool) -> String {
     )
 }
 
+/// Escapes backslash, tab and line breaks so that one record is always exactly one line and
+/// the columns cannot be confused by text inside a field.
 fn field(value: &str) -> String {
     value
         .replace('\\', "\\\\")

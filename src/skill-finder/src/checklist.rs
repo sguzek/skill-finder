@@ -1,4 +1,10 @@
 //! Interactive checklist of `migrate`: a pure state machine plus a thin terminal layer.
+//!
+//! The user sees one row per skill and unticks the rows to leave out. The logic (cursor,
+//! ticks, scrolling window, screen lines) is kept free of terminal calls, so tests can check
+//! it with plain key events. Only [`run`], `interact` and `draw` touch the terminal. This file
+//! must not decide what a row means or what happens after confirmation. The `migrate` module
+//! does that and only receives the list of unticked pairs.
 
 use console::Term;
 use skill_finder::i18n::{msg, t};
@@ -6,7 +12,7 @@ use skill_finder::migrate::ChecklistRow;
 use std::io;
 use std::ops::Range;
 
-/// A key event that the state machine understands.
+/// A key event that the state machine understands. The terminal layer maps raw keys to these.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Key {
     Up,
@@ -34,6 +40,7 @@ pub struct Checklist {
 }
 
 impl Checklist {
+    /// Creates a checklist with every row ticked, so confirming at once keeps the default.
     pub fn new(rows: Vec<ChecklistRow>) -> Self {
         let ticked = vec![true; rows.len()];
         Self {
@@ -66,6 +73,7 @@ impl Checklist {
         Step::Continue
     }
 
+    /// Moves the cursor one row and wraps at both ends. An empty list has no cursor to move.
     fn step_cursor(&mut self, forward: bool) {
         let count = self.rows.len();
         if count == 0 {
@@ -78,6 +86,7 @@ impl Checklist {
         };
     }
 
+    /// Flips the tick of the row under the cursor.
     fn toggle_current(&mut self) {
         if let Some(box_) = self.ticked.get_mut(self.cursor) {
             *box_ = !*box_;
@@ -107,6 +116,7 @@ impl Checklist {
     }
 
     /// The rows that fit in `height` lines while keeping the cursor visible.
+    /// The window scrolls only when the cursor would leave it, so the list does not jump.
     pub fn window(&self, height: usize) -> Range<usize> {
         let height = height.max(1);
         let start = if self.cursor < height {
@@ -151,6 +161,7 @@ pub fn map_key(key: console::Key) -> Option<Key> {
 }
 
 /// Run the checklist on the terminal. `None` means the user cancelled.
+/// The cursor is hidden while the list is shown and always shown again, even after an error.
 pub fn run(rows: Vec<ChecklistRow>) -> io::Result<Option<Vec<(String, String)>>> {
     let term = Term::stdout();
     let mut list = Checklist::new(rows);
@@ -164,6 +175,8 @@ pub fn run(rows: Vec<ChecklistRow>) -> io::Result<Option<Vec<(String, String)>>>
     })
 }
 
+/// The input loop: draw, read one key, apply it, until the user confirms or cancels.
+/// An interrupted read (for example `Ctrl+C`) counts as cancel, so the terminal is still restored.
 fn interact(term: &Term, list: &mut Checklist, drawn: &mut usize) -> io::Result<Step> {
     loop {
         draw(term, list, drawn)?;
@@ -179,6 +192,8 @@ fn interact(term: &Term, list: &mut Checklist, drawn: &mut usize) -> io::Result<
     }
 }
 
+/// Redraws the checklist in place. The previous lines are erased first. Long lines are cut
+/// to the terminal width so that they do not wrap and break the line count.
 fn draw(term: &Term, list: &Checklist, drawn: &mut usize) -> io::Result<()> {
     let (rows, columns) = term.size();
     let height = usize::from(rows).saturating_sub(3).max(3);

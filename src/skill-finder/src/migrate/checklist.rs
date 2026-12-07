@@ -1,4 +1,11 @@
 //! Rows of the interactive checklist.
+//!
+//! Without `--regex` or `--dry-run`, the user chooses which skills move. This module decides how
+//! the boxes look: one box for a skill that is unique or identical in every agent, and one box
+//! per agent when the copies differ. A differing group needs one box per agent because the
+//! number of ticked boxes decides the destination (see the migrate contract, "Selection").
+//!
+//! It only builds rows from what the scan found. It does not draw them, ask questions or write.
 
 use super::classify::Status;
 use super::plan::SkillClass;
@@ -8,6 +15,9 @@ use crate::i18n::{msg, t};
 use std::collections::BTreeMap;
 
 /// One row per unique or identical group, one row per holder of a differing group.
+///
+/// Only skills that may move are listed. A link, a plugin skill or an invalid skill has no box,
+/// because the user cannot choose to move it.
 pub fn rows(prepared: &Prepared) -> Result<Vec<ChecklistRow>, MigrateError> {
     let mut by_name: BTreeMap<String, Vec<(String, Option<String>)>> = BTreeMap::new();
     for candidate in prepared.scans.iter().flatten() {
@@ -25,6 +35,10 @@ pub fn rows(prepared: &Prepared) -> Result<Vec<ChecklistRow>, MigrateError> {
     Ok(rows)
 }
 
+/// The rows of one skill name. The shape depends on how the copies compare.
+///
+/// `explicit` is true for `--skill-source` runs, where a holder is a folder and not an agent,
+/// so the label must say so.
 fn group_rows(
     name: &str,
     holders: &[(String, Option<String>)],
@@ -65,6 +79,7 @@ fn group_rows(
         .collect()
 }
 
+/// Build one row.
 fn row(name: &str, agents: Vec<String>, class: SkillClass, label: String) -> ChecklistRow {
     ChecklistRow {
         name: name.to_owned(),

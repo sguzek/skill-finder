@@ -1,4 +1,16 @@
 //! Agent registry: default seed, configuration reading, redirects, discovery and resolution.
+//!
+//! `migrate --agent NAME` must know where each agent keeps its user skills. This module turns an
+//! agent name into folders. The rules are in the agent registry contract.
+//!
+//! A name comes from one of three places, in this order of trust. First, `[agents.home]` in the
+//! configuration. Second, the built-in seed, which is used when that section is missing.
+//! Third, discovery of unlisted agents in the user profile. An environment variable can move
+//! the home folder of an agent. The registry follows it and never falls back silently to the
+//! default folder, because that would move skills from the wrong place.
+//!
+//! Reading and discovery only read. The one write is the seed (`write_seed`), and the executor
+//! calls it as a planned action, never a dry run.
 
 use super::{MigrateEnv, MigrateError, classify, paths};
 use crate::i18n::{msg, t};
@@ -8,6 +20,10 @@ use std::path::{Path, PathBuf};
 const NEWLINE: char = '\n';
 
 /// Default seed: (name, home folder relative to the profile, redirect).
+///
+/// It is written into the configuration the first time, so a user can see the list and edit it.
+/// The folders are the vendor-documented user skill folders. A redirect is the environment
+/// variable that the agent itself reads to move its home folder, optionally with a sub folder.
 pub const SEED: &[(&str, &str, Option<&str>)] = &[
     ("claude", ".claude", Some("CLAUDE_CONFIG_DIR")),
     ("codex", ".codex", Some("CODEX_HOME")),
@@ -40,7 +56,7 @@ pub const SEED: &[(&str, &str, Option<&str>)] = &[
     ("agents", ".agents", None),
 ];
 
-/// One configured agent.
+/// One configured agent, as read from the configuration or the seed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentSpec {
     /// Agent name.
@@ -52,6 +68,9 @@ pub struct AgentSpec {
 }
 
 /// Why an agent folder is or is not processed.
+///
+/// Only `Found` is read. The other states are kept, instead of being dropped, so that the plan
+/// can tell the user why an agent was skipped.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AgentState {
     /// The skill folder exists and was read.
@@ -66,7 +85,7 @@ pub enum AgentState {
     SameFolder(String),
 }
 
-/// An agent resolved to folders.
+/// An agent resolved to folders. The state says whether those folders can be used.
 #[derive(Clone, Debug)]
 pub struct AgentFolder {
     /// Agent name.
@@ -85,7 +104,7 @@ pub struct AgentFolder {
     pub state: AgentState,
 }
 
-/// The default seed as specs.
+/// The default seed as specs. Used when the configuration has no `[agents.home]`.
 pub fn default_seed() -> Vec<AgentSpec> {
     SEED.iter()
         .map(|(name, home, redirect)| AgentSpec {
@@ -97,6 +116,8 @@ pub fn default_seed() -> Vec<AgentSpec> {
 }
 
 /// TOML text of the whole seed, as written to configuration.
+///
+/// It holds both tables, so the redirects are visible to the user and can be changed.
 pub fn seed_text() -> String {
     let mut text = String::from("[agents.home]\n");
     for (name, home, _) in SEED.iter() {
@@ -111,7 +132,8 @@ pub fn seed_text() -> String {
     text
 }
 
-/// True when the settings define `[agents.home]`.
+/// True when the settings define `[agents.home]`. An empty table counts as defined, because the
+/// user chose to list no agents. Only a missing table triggers the seed.
 pub fn has_agents_home(values: &toml::Value) -> bool {
     values
         .get("agents")
@@ -119,6 +141,8 @@ pub fn has_agents_home(values: &toml::Value) -> bool {
         .is_some_and(toml::Value::is_table)
 }
 
+/// A home folder must stay inside the profile: relative, not empty, no drive letter, no `..`.
+/// Otherwise a configuration entry could point `migrate` at an arbitrary folder.
 fn valid_home(home: &str) -> bool {
     let relative =
         !home.is_empty() && !Path::new(home).is_absolute() && !home.starts_with(['/', '\\']);
@@ -126,6 +150,9 @@ fn valid_home(home: &str) -> bool {
 }
 
 /// Agents from `[agents.home]` and `[agents.redirect]`; the seed when `[agents.home]` is absent.
+///
+/// A configuration error stops the run with a message. The program never rewrites or drops an
+/// entry of the user.
 pub fn configured(values: &toml::Value) -> Result<Vec<AgentSpec>, String> {
     let agents = values.get("agents");
     let Some(home) = agents.and_then(|a| a.get("home")) else {
@@ -161,6 +188,8 @@ fn home_spec(name: &str, value: &toml::Value) -> Result<AgentSpec, String> {
     })
 }
 
+/// An error text when `[agents.redirect]` exists but `[agents.home]` does not.
+/// A redirect has no meaning without the home entry that it moves.
 fn redirect_without_home(agents: Option<&toml::Value>) -> Option<String> {
     let redirect = agents?.get("redirect")?.as_table()?;
     let key = redirect.keys().next()?;
@@ -170,6 +199,7 @@ fn redirect_without_home(agents: Option<&toml::Value>) -> Option<String> {
     ))
 }
 
+/// Attach each redirect to the agent with the same name.
 fn apply_redirects(specs: &mut [AgentSpec], redirect: Option<&toml::Value>) -> Result<(), String> {
     let Some(redirect) = redirect else {
         return Ok(());
@@ -190,6 +220,9 @@ fn apply_redirects(specs: &mut [AgentSpec], redirect: Option<&toml::Value>) -> R
 }
 
 /// Effective home for a redirect: `Some` only for a set, nonempty, absolute value.
+///
+/// A relative value is ignored on purpose. It would depend on the folder the command was run
+/// from, so it could name a different place each time.
 fn redirected_home(redirect: &str, env: &dyn MigrateEnv) -> Option<(String, PathBuf)> {
     let (variable, relative) = redirect.split_once('/').unwrap_or((redirect, ""));
     let value = env
@@ -202,6 +235,7 @@ fn redirected_home(redirect: &str, env: &dyn MigrateEnv) -> Option<(String, Path
     Some((variable.to_owned(), path))
 }
 
+/// Resolve one configured agent. A usable redirect wins over the default home.
 fn resolve_one(spec: &AgentSpec, env: &dyn MigrateEnv) -> Result<AgentFolder, MigrateError> {
     if let Some((variable, given)) = spec
         .redirect
@@ -215,6 +249,9 @@ fn resolve_one(spec: &AgentSpec, env: &dyn MigrateEnv) -> Result<AgentFolder, Mi
 }
 
 /// The folder of an agent whose redirect variable is set to an absolute value.
+///
+/// When the value is a link, its target is the home, and the given path is kept for the report.
+/// A missing redirected folder is reported as such. The default folder is not used instead.
 fn resolve_redirected(spec: &AgentSpec, variable: String, given: PathBuf) -> AgentFolder {
     let linked = paths::is_link(&given);
     let home = if linked {
@@ -236,6 +273,7 @@ fn profile_dir(env: &dyn MigrateEnv) -> Result<PathBuf, MigrateError> {
         .ok_or_else(|| MigrateError::new(1, t!(msg::MIGRATE_REGISTRY_NO_PROFILE)))
 }
 
+/// Complete an `AgentFolder`: derive the skill folder and check that it can be read.
 fn finish(
     spec: &AgentSpec,
     home: PathBuf,
@@ -259,6 +297,7 @@ fn finish(
     }
 }
 
+/// `Found` when the skill folder can be listed, else `Missing` or `Unreadable` with the cause.
 fn readable_state(skill_folder: &Path) -> AgentState {
     match fs::read_dir(skill_folder) {
         Ok(_) => AgentState::Found,
@@ -267,6 +306,8 @@ fn readable_state(skill_folder: &Path) -> AgentState {
     }
 }
 
+/// Dot folders of tools that are not agents (editors, package managers, cloud tools). They are
+/// never examined. This second guard also avoids reading large folders during discovery.
 const IGNORED: &[&str] = &[
     ".git",
     ".ssh",
@@ -315,6 +356,8 @@ const IGNORED: &[&str] = &[
     ".gitkraken",
 ];
 
+/// True for a name on the ignore list, compared without regard to case, or one of the
+/// shell and editor families that share a prefix.
 fn ignored(name: &str) -> bool {
     let lowered = name.to_lowercase();
     IGNORED.iter().any(|item| *item == lowered)
@@ -323,11 +366,15 @@ fn ignored(name: &str) -> bool {
             .any(|prefix| lowered.starts_with(prefix))
 }
 
+/// True for a real folder. A link is not one, so discovery never follows a link out of the profile.
 fn real_dir(path: &Path) -> bool {
     !paths::is_link(path) && fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
 /// Agents found in the profile that `[agents.home]` does not list. Reads only.
+///
+/// Discovery lets a user migrate from an agent that the seed does not know. It never writes the
+/// configuration.
 /// The second value holds names that two folders gave, which neither is used.
 pub fn discover(profile: &Path, configured: &[String]) -> (Vec<(String, PathBuf)>, Vec<String>) {
     let mut found = collect_found(profile, configured);
@@ -372,6 +419,7 @@ fn ambiguous_names(found: &[(String, PathBuf)]) -> Vec<String> {
     ambiguous
 }
 
+/// Dot folders of the profile, and the folders one level inside `.config`, that may be agents.
 fn profile_candidates(profile: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(profile) else {
         return Vec::new();
@@ -398,6 +446,7 @@ fn candidates_for_entry(entry: &fs::DirEntry) -> Vec<PathBuf> {
     vec![path]
 }
 
+/// The folders inside `~/.config` that may be agents. `.config` itself is not an agent.
 fn config_children(config: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(config) else {
         return Vec::new();
@@ -410,6 +459,8 @@ fn config_children(config: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// True when the folder has a `skills` folder with at least one valid skill.
+/// This proof keeps ordinary dot folders from being taken for agents.
 fn has_valid_skill(dir: &Path) -> bool {
     let skills = dir.join("skills");
     if !real_dir(&skills) {
@@ -424,6 +475,8 @@ fn has_valid_skill(dir: &Path) -> bool {
 }
 
 /// Resolve the requested agent names to folders. Same physical folders are merged.
+///
+/// The profile is read only when a name is not configured. A configured name needs no scan.
 pub fn resolve(
     names: &[String],
     values: &toml::Value,
@@ -449,6 +502,7 @@ pub fn resolve(
     Ok(folders)
 }
 
+/// The folders of an agent found by discovery. It has no redirect.
 fn discovered_folder(name: &str, discovered: &[(String, PathBuf)]) -> AgentFolder {
     let skill_folder = discovered
         .iter()
@@ -469,6 +523,8 @@ fn discovered_folder(name: &str, discovered: &[(String, PathBuf)]) -> AgentFolde
     }
 }
 
+/// Run discovery for names that are not configured. An unknown name is an argument error that
+/// lists the names that are known, so the user can see the spelling that works.
 fn discover_for(
     specs: &[AgentSpec],
     env: &dyn MigrateEnv,
@@ -501,6 +557,7 @@ fn discover_for(
     Err(MigrateError::new(2, parts.join(" ")))
 }
 
+/// Names joined by commas, or the text for "none" when the list is empty.
 fn join_or_none(names: &[String]) -> String {
     if names.is_empty() {
         return t!(msg::MIGRATE_REGISTRY_NONE);
@@ -508,6 +565,10 @@ fn join_or_none(names: &[String]) -> String {
     names.join(", ")
 }
 
+/// Mark an agent whose skill folder is the same as an earlier agent's folder.
+///
+/// Two names can share one folder (for example when redirects point to the same place). Reading
+/// it twice would plan one skill twice and move it twice.
 fn merge_same_folder(folders: &mut [AgentFolder]) {
     let mut seen: Vec<(PathBuf, String)> = Vec::new();
     for folder in folders.iter_mut() {
@@ -524,6 +585,8 @@ fn merge_same_folder(folders: &mut [AgentFolder]) {
 }
 
 /// Write the seed to a configuration file when it lacks `[agents.home]`. The write is atomic.
+///
+/// The only configuration that `migrate` ever writes. Text that the user wrote stays as it is.
 /// A missing file is created; existing text stays unchanged and the seed is appended.
 pub fn write_seed(path: &Path) -> Result<(), String> {
     let Some(mut text) = read_existing_config(path)? else {
@@ -572,6 +635,7 @@ fn append_seed_separator(text: &mut String) {
     }
 }
 
+/// Write a file through a temporary file and a rename, so a failure cannot leave half a file.
 fn atomic_write(path: &Path, text: &str) -> Result<(), String> {
     let folder = path
         .parent()

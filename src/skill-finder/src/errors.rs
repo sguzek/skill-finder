@@ -1,4 +1,14 @@
 //! The finder protocol's canonical user-facing error catalogue.
+//!
+//! Every error text that a user can see lives behind one function here. Callers ask for
+//! "the missing-index error" and never build the sentence themselves. This keeps the wording
+//! the same in every place and makes each message easy to find and to test.
+//!
+//! The functions return plain `String` values and contain no logic besides picking the text
+//! and filling in values such as paths. The sentences themselves are not in this file. They
+//! come from the language catalogue (`i18n`) through the `t!` macro, so no English text is
+//! written in the Rust code. A message must say what happened and what the user can do next.
+//! It must never repeat the content of a request, because that content may be private.
 
 use crate::i18n::{msg, t};
 use serde_json::Value;
@@ -62,6 +72,8 @@ pub fn selected_database_schema(path: &Path, version: i64) -> String {
         expected = i64::from(crate::indexing::index::SCHEMA_VERSION)
     )
 }
+/// Formats the error for a missing SQLite feature (`capability`) that the finder needs to
+/// read the index. The index itself is left unchanged.
 pub fn capability(path: &Path, capability: &str) -> String {
     t!(
         msg::ERR_CAPABILITY,
@@ -69,6 +81,8 @@ pub fn capability(path: &Path, capability: &str) -> String {
         capability = capability
     )
 }
+/// Formats the error for an index that needs a different version of the `sqlite-vec`
+/// extension (the part of SQLite that stores and compares vectors) than this build has.
 pub fn vector_version(path: &Path, required: &str, available: &str) -> String {
     t!(
         msg::ERR_VECTOR_VERSION,
@@ -77,6 +91,9 @@ pub fn vector_version(path: &Path, required: &str, available: &str) -> String {
         available = available
     )
 }
+/// Formats the error for an index file that is not a complete standalone snapshot.
+///
+/// Search opens the index read-only and never repairs it, so the only remedy is a rebuild.
 pub fn recovery(path: &Path) -> String {
     t!(msg::ERR_RECOVERY, path = path.display())
 }
@@ -84,7 +101,9 @@ pub fn recovery(path: &Path) -> String {
 pub fn selected_records(path: &Path) -> String {
     t!(msg::ERR_SELECTED_RECORDS, path = path.display())
 }
-/// Formats the search error for a valid index with a different encoder identity.
+/// Formats the search error for a valid index that was made with a different embedding model.
+///
+/// Vectors from two different models cannot be compared, so search must refuse the index.
 pub fn identity_mismatch(path: &Path) -> String {
     t!(msg::ERR_IDENTITY_MISMATCH, path = path.display())
 }
@@ -128,6 +147,8 @@ pub fn stats_identity_warning(path: &Path) -> String {
 }
 
 /// Explain why a concurrent invocation cannot take the index lock.
+///
+/// Two builds on one index would corrupt it, so the second one stops and changes nothing.
 pub(crate) fn index_lock_busy(path: &Path) -> String {
     t!(msg::ERR_INDEX_LOCK_BUSY, path = path.display())
 }

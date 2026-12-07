@@ -1,4 +1,22 @@
 //! Command selection and argument parsing for the combined utility.
+//!
+//! The program is one executable with six commands (`build`, `rebuild`, `search`, `list`,
+//! `stats`, `migrate`). This module reads the raw words from the command line and turns them
+//! into one `Invocation` value that says what to do. After that, no other code reads the raw
+//! arguments.
+//!
+//! Rules that this module keeps:
+//! - A command may be shortened to a unique prefix (for example `sta` for `stats`).
+//! - An option may be shortened to a unique prefix, and may use `--name=value` or
+//!   `--name value`.
+//! - No command word at all means a search, and a search without a command word accepts no
+//!   options, so a query can never be mistaken for an option.
+//! - Single-value options may not be repeated, even with the same value.
+//! - Paths are made absolute here, against the folder where the user ran the program.
+//!
+//! It must not read files, the index or the configuration. It only checks the shape of the
+//! arguments. Whether a path or an agent exists is checked later. The help texts and the table
+//! of options belong to `help`, so the list of options is written in one place only.
 
 use crate::i18n::{msg, t};
 use std::path::{Component, Path, PathBuf};
@@ -72,15 +90,20 @@ pub struct Invocation {
     pub dry_run_json: bool,
     /// `migrate --no-confirm`: skip the final confirmation question.
     pub no_confirm: bool,
-    /// Skip the rebuild question when the selected index uses a different encoder.
+    /// Skip the rebuild question when the selected index uses a different embedding model.
     pub force_rebuild: bool,
     /// `migrate --persist-plan [PATH]`: `None` when not requested, `Some(None)` for the default
     /// location, `Some(Some(path))` for the path exactly as typed.
     pub persist_plan: Option<Option<PathBuf>>,
     /// Whether `--top-n` was given; a second occurrence is an error.
+    ///
+    /// The value itself is kept in `search_args`, so this flag exists only to detect a repeat.
+    /// It is private because no other module needs it.
     top_n_given: bool,
 }
 
+// `Default` is written by hand because the default operation is `Search` (a command-less
+// invocation is a search), and `Operation` has no natural default of its own.
 impl Default for Invocation {
     fn default() -> Self {
         Self {
@@ -113,6 +136,10 @@ impl Default for Invocation {
 
 impl Invocation {
     /// Whether one interactive debug flag requests indented JSON.
+    ///
+    /// Exactly one `--debug` counts. A repeated flag is an error, so it must not also change the
+    /// layout of that error. When stdin is redirected `--debug` is not kept in `search_args`,
+    /// so a program that reads the output always gets compact JSON.
     pub fn pretty_output(&self) -> bool {
         self.search_args
             .iter()
@@ -123,6 +150,9 @@ impl Invocation {
 }
 
 /// An argument error and the output format selected by its invocation.
+///
+/// The error text alone is not enough. A search error is printed as JSON, and the user may
+/// have asked for indented JSON, so the caller needs to know the layout even when parsing failed.
 #[derive(Debug)]
 pub struct ParseError {
     /// The first command-line error.
@@ -144,11 +174,16 @@ impl From<String> for ParseError {
 ///
 /// When stdin is redirected, positional queries and search request controls are ignored because
 /// the JSON request owns them; common location selectors remain active.
+///
+/// `redirected` is true when standard input is not a terminal. That is the signal that a
+/// program is sending a JSON request, so the command line must not also supply a query.
 pub fn parse(args: Vec<String>, redirected: bool) -> Result<Invocation, String> {
     parse_with_diagnostics(args, redirected).map_err(|error| error.message)
 }
 
 /// Parse argv and preserve its JSON output format when an argument is invalid.
+///
+/// `parse` is the same function with the format thrown away, for callers that only want text.
 pub fn parse_with_diagnostics(
     args: Vec<String>,
     redirected: bool,
@@ -159,6 +194,8 @@ pub fn parse_with_diagnostics(
         explicit_command,
         ..Invocation::default()
     };
+    // Without a command word every argument is a query, so options are refused. A dash-prefixed
+    // word is then an error and never a silently misread query.
     if !explicit_command {
         return parse_implicit_search(invocation, rest).map_err(ParseError::from);
     }
@@ -186,6 +223,9 @@ fn parse_implicit_search(
     Ok(invocation)
 }
 
+/// Checks the rules that combine several `migrate` options, after all options are read.
+///
+/// These rules need the whole command line, so they cannot be checked one option at a time.
 fn validate_migrate(invocation: &Invocation) -> Result<(), String> {
     if invocation.operation != Operation::Migrate {
         return Ok(());
@@ -207,6 +247,10 @@ const COMMANDS: [(&str, Operation); 6] = [
     ("migrate", Operation::Migrate),
 ];
 
+/// Splits argv into the operation, whether a command word named it, and the other words.
+///
+/// A first word that is not a command (and not a prefix of one) is not an error. It is the
+/// start of a search query, so the whole list is kept for the search.
 fn select_operation(args: Vec<String>) -> Result<(Operation, bool, Vec<String>), String> {
     let Some(first) = args.first() else {
         return Ok((Operation::Search, false, Vec::new()));
@@ -226,6 +270,10 @@ fn named_operation(command: &str) -> Option<Operation> {
         .map(|(_, operation)| *operation)
 }
 
+/// Reads every argument after the command word and records it in the invocation.
+///
+/// Only the first error is returned, but all words are still read. A `--debug` that comes after
+/// the bad word then still decides how that first error is shown.
 fn parse_options(
     invocation: &mut Invocation,
     args: &[String],
@@ -364,12 +412,15 @@ fn optional_value(
     }
 }
 
+/// Records `--persist-plan`. The path is kept as typed, because the plan writer resolves it later
+/// against the same folder and may need the original text for its messages.
 fn set_persist_plan(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
     reject_repeat(&invocation.persist_plan, "--persist-plan")?;
     invocation.persist_plan = Some(value.map(PathBuf::from));
     Ok(())
 }
 
+/// Splits `--name=value` into the name and the attached value. A word with no `=` has none.
 fn option_parts(arg: &str) -> (&str, Option<&str>) {
     match arg.split_once('=') {
         Some((name, value)) => (name, Some(value)),
@@ -377,6 +428,11 @@ fn option_parts(arg: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// Turns what the user typed into the full option name for this command.
+///
+/// An exact name always wins, so a full option never becomes ambiguous when a longer one starts
+/// with the same letters. Otherwise the text must be a prefix of exactly one option that this
+/// command accepts.
 fn expand_option(operation: Operation, option: &str) -> Result<String, String> {
     let accepted = accepted_options(operation);
     if let Some(exact) = exact_option(&accepted, option) {
@@ -421,6 +477,8 @@ fn choose_option(
     }
 }
 
+/// The options that a command accepts. The table lives in `help`, so the parser and the help
+/// text can never disagree about which options exist.
 fn accepted_options(operation: Operation) -> Vec<&'static str> {
     crate::help::options_for(operation_name(operation))
 }
@@ -448,11 +506,14 @@ fn unsupported_option(operation: Operation, option: &str) -> String {
     }
 }
 
+/// Whether the option takes a value, as the help table says.
 fn option_value(option: &str) -> bool {
     crate::help::option_takes_value(option)
 }
 
 /// The groups of options that the applier functions handle.
+///
+/// The groups exist only to keep each applier small and simple. They are not visible to users.
 #[derive(Clone, Copy)]
 enum OptionGroup {
     Location,
@@ -597,6 +658,10 @@ fn apply_search_option(
     }
 }
 
+/// Sets the on/off flag for a `migrate` option.
+///
+/// The last arm is `--dry-run-json-report`. It implies `--dry-run`, so a report can never
+/// change files.
 fn set_migrate_flag(invocation: &mut Invocation, option: &str) {
     match option {
         "--exclude" => invocation.exclude = true,
@@ -625,6 +690,9 @@ fn set_agents(invocation: &mut Invocation, value: Option<String>) -> Result<(), 
     Ok(())
 }
 
+/// Checks the shape of agent names: not empty, no spaces, no repeats.
+///
+/// Whether the agent is known is not checked here. That needs the registry or the index.
 fn check_agent_names(names: &[String]) -> Result<(), String> {
     for (index, name) in names.iter().enumerate() {
         if name.is_empty() || name.contains(char::is_whitespace) {
@@ -637,12 +705,14 @@ fn check_agent_names(names: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Records `--regex`. The pattern is only checked later, by `listing::validate_filter`.
 fn set_regex(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
     reject_repeat(&invocation.regex, "--regex")?;
     invocation.regex = value;
     Ok(())
 }
 
+/// Records `--root-only` or `--all`. The two cannot be mixed, but repeating one is harmless.
 fn set_scope(invocation: &mut Invocation, scope: SkillScope) -> Result<(), String> {
     if invocation.scope.is_some_and(|previous| previous != scope) {
         return Err(t!(msg::CLI_SCOPE_CONFLICT));
@@ -651,6 +721,8 @@ fn set_scope(invocation: &mut Invocation, scope: SkillScope) -> Result<(), Strin
     Ok(())
 }
 
+/// Stores a path option as an absolute path, so later code does not depend on the folder in
+/// which the program was started.
 fn set_path(slot: &mut Option<PathBuf>, option: &str, value: Option<String>) -> Result<(), String> {
     let value = value.expect("value options are consumed");
     reject_repeat(slot, option)?;
@@ -666,6 +738,7 @@ fn reject_repeat<T>(slot: &Option<T>, option: &str) -> Result<(), String> {
     }
 }
 
+/// Records `--description`, the literal text that replaces each skill description.
 fn set_description(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
     let value = value.expect("value options are consumed");
     reject_repeat(&invocation.description, "--description")?;
@@ -673,6 +746,7 @@ fn set_description(invocation: &mut Invocation, value: Option<String>) -> Result
     Ok(())
 }
 
+/// Records `--discovery-depth`, which must be a whole number of zero or more.
 fn set_depth(invocation: &mut Invocation, value: Option<String>) -> Result<(), String> {
     let raw = value.expect("value options are consumed");
     reject_repeat(&invocation.discovery_depth, "--discovery-depth")?;
@@ -684,6 +758,8 @@ fn set_depth(invocation: &mut Invocation, value: Option<String>) -> Result<(), S
     Ok(())
 }
 
+/// Records `--top-n` for a search. The value is passed on as text to the request parser, which
+/// owns the rule for the allowed range. A second `--top-n` is an error.
 fn set_top_n(
     invocation: &mut Invocation,
     value: Option<String>,
@@ -700,6 +776,9 @@ fn set_top_n(
 }
 
 /// Resolve a path against the invocation directory and remove `.` and `..` segments.
+///
+/// This is done in text, without asking the file system. The file may not exist yet, for
+/// example a new index path, so the path cannot be looked up on disk.
 fn absolute_path(path: &Path) -> Result<PathBuf, String> {
     let absolute = anchored_path(path)?;
     Ok(remove_dot_segments(&absolute))
@@ -734,6 +813,7 @@ fn push_component(clean: &mut PathBuf, part: Component<'_>) {
     }
 }
 
+/// The error for an option that needs a value and got none.
 fn missing_value(option: &str) -> String {
     if option == "--skill-source" {
         return t!(msg::CLI_SKILL_SOURCE_MISSING);
@@ -741,8 +821,10 @@ fn missing_value(option: &str) -> String {
     t!(msg::CLI_VALUE_MISSING, option = option)
 }
 
+/// The command word for an operation, the reverse of `COMMANDS`.
 fn operation_name(operation: Operation) -> &'static str {
-    // Flat dispatch: one arm per command, each arm only its name. It reads as one table, so it is not split.
+    // Flat dispatch: one arm per command, each arm only its name. It reads as one table, so it
+    // is not split.
     match operation {
         Operation::Build => "build",
         Operation::Rebuild => "rebuild",

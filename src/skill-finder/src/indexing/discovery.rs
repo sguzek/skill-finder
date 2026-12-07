@@ -1,4 +1,12 @@
-//! Skill-folder discovery and validation.
+//! Finds skill folders under the skills root and checks that each `SKILL.md` is valid.
+//!
+//! This is the first step of a build. It decides which skills may enter the index. A valid skill
+//! has frontmatter (a YAML block at the top of the file) with a non-empty `name` that matches its
+//! folder, and a non-empty `description`. Anything else is reported as a warning and never
+//! embedded or indexed. Excluded paths are never opened at all.
+//!
+//! Discovery only reads files and returns a `Discovery` value. It must not write logs, take locks
+//! or change anything on disk. The caller decides how to log the warnings.
 
 use std::collections::HashMap;
 use std::fs;
@@ -58,12 +66,16 @@ pub struct Discovery {
 }
 
 /// Find and validate skill files under `root` using configured selection rules.
+///
+/// Skills in `.<agent>` folders directly under the root form an agent scope. Duplicate names
+/// are marked after the walk, once every skill is known.
 pub fn discover(
     root: &Path,
     depth: usize,
     exclude_paths: &[String],
     include_dirs: &[String],
 ) -> Result<Discovery, String> {
+    // Work with the real path, so that links cannot make a folder look like it is inside the root.
     let root = root
         .canonicalize()
         .map_err(|_| t!(msg::INDEXING_DISCOVERY_ROOT_UNREADABLE, path = root))?;
@@ -112,6 +124,11 @@ struct Ctx<'a> {
     agent: Option<&'a str>,
 }
 
+/// Visit one folder and everything below it.
+///
+/// `stack` holds the real paths of the folders being visited now. A link that points back to
+/// one of them would make the walk run forever, so it is skipped. Links that lead outside
+/// the root are skipped too, so a build cannot index files that are not part of the repository.
 fn walk(
     ctx: &Ctx,
     dir: &Path,
@@ -126,6 +143,7 @@ fn walk(
         return Ok(());
     }
     stack.push(canonical);
+    // Pop even when the walk fails, so the stack stays correct for the caller.
     let result = walk_entered(ctx, dir, dir_depth, stack, out);
     stack.pop();
     result
@@ -157,6 +175,8 @@ fn is_skill_depth(ctx: &Ctx, dir_depth: usize) -> bool {
 }
 
 /// Whether the walk must not look inside a folder at this depth.
+// With include globs the walk goes on below the depth limit, because an include glob can name a
+// folder deeper than that limit.
 fn stops_at_depth(ctx: &Ctx, dir_depth: usize) -> bool {
     ctx.max_depth != 0 && dir_depth >= ctx.max_depth && ctx.includes.is_empty()
 }
@@ -178,7 +198,8 @@ fn visit_entries(
     Ok(())
 }
 
-/// Decides what one entry of a folder becomes: an agent scope, an included folder, or a folder to walk.
+/// Decides what one entry of a folder becomes: an agent scope, an included folder, or a folder
+/// to walk.
 fn visit_child(
     ctx: &Ctx,
     path: &Path,
@@ -225,7 +246,8 @@ fn is_folder_or_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() || meta.file_type().is_symlink())
 }
 
-/// Whether the folder a path leads to is a folder inside the root that the walk is not already visiting.
+/// Whether the folder a path leads to is a folder inside the root that the walk is not already
+/// visiting.
 fn is_walkable_target(root: &Path, path: &Path, stack: &[PathBuf]) -> bool {
     let Ok(target) = path.canonicalize() else {
         return false;
@@ -236,7 +258,10 @@ fn is_walkable_target(root: &Path, path: &Path, stack: &[PathBuf]) -> bool {
     fs::metadata(&target).is_ok_and(|meta| meta.is_dir())
 }
 
-/// The agent name when `path` is an agent scope: a direct child named `.<agent>` that holds a valid skill.
+/// The agent name when `path` is an agent scope: a direct child named `.<agent>` that holds a
+/// valid skill.
+///
+/// The valid-skill test keeps ordinary hidden folders (such as `.git`) from becoming scopes.
 fn scope_agent(ctx: &Ctx, dir_depth: usize, path: &Path) -> Option<String> {
     let agent = scope_name(ctx, dir_depth, path)?;
     has_direct_valid_skill(ctx, path).then_some(agent)
@@ -315,7 +340,8 @@ fn consider_skill(
     Ok(())
 }
 
-/// Metadata of `SKILL.md` when the file exists and is not excluded; `None` when it is absent or excluded.
+/// Metadata of `SKILL.md` when the file exists and is not excluded.
+/// `None` when it is absent or excluded.
 fn present_skill_file(ctx: &Ctx, path: &Path) -> Result<Option<fs::Metadata>, String> {
     if excluded(ctx.excludes, &relative_slashes(ctx.root, path)) {
         return Ok(None);
@@ -323,6 +349,7 @@ fn present_skill_file(ctx: &Ctx, path: &Path) -> Result<Option<fs::Metadata>, St
     skill_metadata(path)
 }
 
+/// Metadata of the file itself, not of a link target. `None` when the file does not exist.
 fn skill_metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => Ok(Some(meta)),
@@ -332,6 +359,9 @@ fn skill_metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
 }
 
 /// Inspect an explicitly recorded file using the same validation as discovery.
+///
+/// `rebuild` does not walk the root. It re-reads the files already in the index. Using the same
+/// checks means a rebuild and a build never disagree on what a valid skill is.
 pub(crate) fn read_recorded_skill(path: &Path) -> Result<Option<SkillCheck>, String> {
     let Some(meta) = skill_metadata(path)? else {
         return Ok(None);
@@ -346,6 +376,8 @@ pub(crate) fn read_recorded_skill(path: &Path) -> Result<Option<SkillCheck>, Str
 }
 
 /// Translate discovery's validation codes for a human-facing rebuild warning.
+///
+/// The codes are stable identifiers. The words for the user come from the language files.
 pub(crate) fn describe_validation(codes: &[ValidationCode]) -> String {
     codes
         .iter()
@@ -354,6 +386,7 @@ pub(crate) fn describe_validation(codes: &[ValidationCode]) -> String {
         .join(", ")
 }
 
+/// The user-facing text of one validation code.
 fn describe_code(code: ValidationCode) -> String {
     match code {
         ValidationCode::NotAFile => t!(msg::INDEXING_DISCOVERY_VALIDATION_NOT_A_FILE),
@@ -413,6 +446,8 @@ fn record_valid(
 }
 
 /// Adds a broken skill and its warning; a record without codes is left out.
+///
+/// A broken skill never gets an embedding or an index record. Only the warning remains.
 fn record_broken(out: &mut Discovery, file: String, codes: Vec<ValidationCode>) {
     if codes.is_empty() {
         return;
@@ -470,6 +505,9 @@ fn check_required_fields(
 }
 
 /// Whether a name differs from the folder name after Unicode NFC normalization.
+///
+/// The same visible text can be stored as different bytes (for example an accented letter on
+/// macOS and on Windows). NFC puts both into one form, so such names are not wrongly rejected.
 fn name_mismatches(name: Option<&str>, folder: &str) -> bool {
     name.is_some_and(|name| name.nfc().collect::<String>() != folder.nfc().collect::<String>())
 }
@@ -511,6 +549,8 @@ fn is_closing_fence(line: &str) -> bool {
     clean == "---" || clean == "..."
 }
 
+/// The value of a text key in the frontmatter. `None` when the key is missing or not text, so a
+/// number or a list in `name` counts as a missing name.
 fn yaml_string(value: &serde_yaml_ng::Value, key: &str) -> Option<String> {
     value
         .as_mapping()?
@@ -519,7 +559,11 @@ fn yaml_string(value: &serde_yaml_ng::Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Marks duplicates: within each agent scope and name, the first record wins and the rest are losers.
+/// Marks duplicates: within each agent scope and name, the first record wins and the rest are
+/// losers.
+///
+/// Every duplicate stays in the index, flagged, so no skill disappears. The winner is the
+/// `canonical` record that search can show for the name.
 fn classify(out: &mut Discovery) {
     let mut groups = same_name_groups(&out.skills);
     for indices in groups.values_mut() {
@@ -579,6 +623,10 @@ fn mark_duplicate(out: &mut Discovery, loser: usize, winner_path: &str) {
     });
 }
 
+/// Whether the path, or any folder above it, matches an exclusion glob.
+///
+/// An excluded folder hides everything inside it. The probe name makes a glob such as
+/// `dir/**` match the folder `dir` itself, so the walk never opens it.
 fn excluded(globs: &GlobSet, path: &str) -> bool {
     if globs.is_empty() {
         return false;
@@ -594,6 +642,8 @@ fn excluded(globs: &GlobSet, path: &str) -> bool {
     false
 }
 
+/// Path relative to the root, always with `/`. The globs and the stored paths use one form on
+/// every operating system.
 fn relative_slashes(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
@@ -603,6 +653,7 @@ fn relative_slashes(root: &Path, path: &Path) -> String {
         .join("/")
 }
 
+/// Add the agent scope to a warning text, so the user can tell same-named skills apart.
 fn scoped_message(message: String, agent: Option<&str>) -> String {
     match agent {
         Some(agent) => t!(
