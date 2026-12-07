@@ -170,3 +170,61 @@ The local files show these facts. FastEmbed lists the model as `ibm-granite/gran
 
 - [Benchmark runner](../benchmarks/rerank_benchmark.py), [new cases](../benchmarks/cases_rerank.json) and [original cases](../benchmarks/cases.json).
 - Run outputs are in the project-local `temp/encoder-benchmark/` folder (`rerank-2.json`, `rerank-2.md`, `center-1.*`, `csls-1.*`).
+
+## Multilingual encoder evaluation and English-only rerun
+
+### Screen against English skill descriptions
+
+Eight candidates and the pinned Granite English R2 baseline re-encoded the same 204 English descriptions used in the second benchmark. A first-place hit means the first result was labelled useful. The English column covers the 71 labelled requests. Polish, German, Spanish and Japanese each cover translations of the original 24. The six English requests with no labelled match were used for timing only.
+
+| ONNX encoder | English | Polish | German | Spanish | Japanese | Four translated sets |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Granite English R2 | 62/71 | 4/24 | 7/24 | 11/24 | 6/24 | 28/96 |
+| Jina v5 Text Nano | 63/71 | 22/24 | 22/24 | 23/24 | 22/24 | 89/96 |
+| Granite Multilingual R2 311M | 57/71 | 19/24 | 20/24 | 21/24 | 19/24 | 79/96 |
+| EmbeddingGemma 2 | 58/71 | 19/24 | 18/24 | 18/24 | 20/24 | 75/96 |
+| Bekko a8m | 58/71 | 16/24 | 15/24 | 19/24 | 19/24 | 69/96 |
+| Harrier OSS v1 270M | 45/71 | 15/24 | 14/24 | 15/24 | 14/24 | 58/96 |
+| Granite Multilingual R2 97M | 47/71 | 10/24 | 15/24 | 13/24 | 12/24 | 50/96 |
+| Multilingual E5 Small | 51/71 | 14/24 | 10/24 | 16/24 | 16/24 | 56/96 |
+| Qwen3 Embedding 0.6B | 58/71 | 7/24 | 11/24 | 14/24 | 12/24 | 44/96 |
+
+### Matched descriptions across seven languages
+
+The matrix covers English, Polish, German, Spanish, Japanese, Simplified Chinese and Hindi. The 60-skill subset contains the 36 skills named in the 24 original relevance judgements or as hard negatives, plus 24 deterministically selected distractors. The English descriptions use up to 48 source words. Local NLLB-200 generated parallel excerpts in the other six languages, with five Business Central descriptions reviewed for terminology. Queries were translated independently of the descriptions. Every combination searched a corpus in one description language.
+
+The left side of each arrow is the query language. The right side is the corpus language. There are 24 queries per cell, 42 different-language pairs and seven same-language controls. The overall cross-language score covers 1,008 comparisons per model.
+
+| Model | English → English | Other → English | English → Other | Other → Different other | Other → Same other | All cross-language | Cross nDCG@10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Granite English R2 | 100.0% | 33.3% | 41.0% | 19.3% | 48.6% | 24.4% | 0.386 |
+| Jina v5 Text Nano | 100.0% | 99.3% | 94.4% | 91.5% | 92.4% | 93.1% | 0.953 |
+| Granite Multilingual R2 311M | 100.0% | 94.4% | 88.2% | 80.1% | 81.9% | 83.3% | 0.902 |
+| EmbeddingGemma 2 | 95.8% | 88.2% | 85.4% | 78.1% | 82.6% | 80.6% | 0.887 |
+| Bekko a8m | 100.0% | 86.1% | 83.3% | 68.6% | 84.0% | 73.2% | 0.833 |
+| Harrier OSS v1 270M | 95.8% | 76.4% | 79.9% | 65.4% | 75.0% | 69.0% | 0.808 |
+| Granite Multilingual R2 97M | 91.7% | 72.2% | 71.5% | 61.0% | 70.8% | 64.1% | 0.785 |
+| Multilingual E5 Small | 95.8% | 66.0% | 71.5% | 53.8% | 69.4% | 58.0% | 0.724 |
+| Qwen3 Embedding 0.6B | 95.8% | 62.5% | 69.4% | 46.9% | 70.8% | 52.4% | 0.661 |
+
+| ONNX encoder | EN → ZH | ZH → EN | EN → HI | HI → EN | ZH → HI | HI → ZH | ZH → ZH | HI → HI |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Granite English R2 | 8/24 | 8/24 | 1/24 | 4/24 | 2/24 | 3/24 | 17/24 | 6/24 |
+| Jina v5 Text Nano | 23/24 | 24/24 | 23/24 | 24/24 | 22/24 | 23/24 | 23/24 | 23/24 |
+| Granite Multilingual R2 311M | 23/24 | 23/24 | 22/24 | 21/24 | 21/24 | 19/24 | 21/24 | 17/24 |
+
+### English-only confirmation
+
+Jina and Granite were rerun on the full 204 English descriptions and all 77 English requests. Ranking has 71 labelled queries. The eight-thread run used three warm single-query encoding trials per request. Timing covers tokenisation and embedding on CPU. Index time covers encoding 204 descriptions. Jina alone had a first-place hit on five queries, and Granite alone had one on four.
+
+| ONNX encoder | Hit@1 | Hit@10 | MRR@10 | nDCG@10 | Index 204 skills (s) | Median encoding (ms) | p95 encoding (ms) | Vector dimensions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Granite English R2 | 62/71 | 70/71 | 0.919 | 0.892 | 6.12 | 6.6 | 8.4 | 384 |
+| Jina v5 Text Nano | 63/71 | 70/71 | 0.927 | 0.917 | 23.17 | 203.5 | 226.1 | 768 |
+
+### Conditions and provenance
+
+- Python 3.12 and ONNX Runtime 1.32.0 on Windows with an Intel Core i7-10700K. Embedding inference and description translation ran locally. The matrix measures cosine ranking quality. Each index uses the same encoder and vector dimension as its queries.
+- The measured Jina export is `jinaai/jina-embeddings-v5-text-nano-retrieval` at revision `ac5d898c8d382b17167c33e5c8af644a3519b47d`. It uses the publisher’s INT8 ONNX graph with the retrieval adapter, `Query: ` and `Document: ` prefixes, and 768-dimensional vectors. The model weights use CC BY-NC 4.0. [Model card](https://huggingface.co/jinaai/jina-embeddings-v5-text-nano-retrieval)
+- The labels are provisional and the translation choices can affect ranking. The matrix reuses 24 intents across all language pairs. The 204-skill rerun and the 60-skill matrix have different candidate pools.
+- Local raw evidence lives in `temp/multilingual-encoder-benchmark/`. It includes `matrix.csv`, each model’s `parallel/*-matrix.json`, and the two `*-english.json` reports. Each matrix report records artifact revisions, file hashes and per-query rankings. The frozen 204-skill corpus SHA-256 is `70fc70388eb336382d4d99d614239edfd84736a5d403c55f22df15885f95fbcd`.

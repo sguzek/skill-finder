@@ -16,7 +16,7 @@ On Linux and macOS, the shell wrapper runs Cargo from `src/skill-finder`. Build 
 
 The locked non-Windows dependencies enable ONNX Runtime archive acquisition during compilation. Their archive table includes Linux GNU x64/ARM64 and Apple Silicon. Intel macOS and other unsupported archive targets require a compatible locally built ONNX Runtime, selected with `ORT_LIB_PATH` before Cargo runs. This is a separate native dependency build. Support depends on each target. Native Linux/macOS application builds have not been executed in the Windows validation environment; the shell installers have fixture-based placement checks.
 
-The Windows x64 executable includes ONNX Runtime and the Visual C++ runtime. Using the executable requires no companion DLLs or separately installed Visual C++ Redistributable. The first local index build still downloads and caches the embedding model.
+The Windows x64 executable includes ONNX Runtime and the Visual C++ runtime. Using the executable requires no companion DLLs or separately installed Visual C++ Redistributable. The repository does not contain the embedding model because of the GitHub file-size limit. See the model note below.
 
 ## Scripted placement
 
@@ -32,7 +32,7 @@ After a native Linux/macOS build:
 
 ```sh
 sh install.sh --install-root "$HOME/.local/opt/skill-finder" --skills-root "$HOME/skills"
-finder="$HOME/.local/opt/skill-finder/skills/skill-finder/scripts/skill-finder"
+finder="$HOME/.local/opt/skill-finder/skills/skill-finder/bin/skill-finder"
 "$finder" build --summary --description 'Company skills library'
 "$finder" stats
 "$finder" search 'review Rust code' --top-n 3
@@ -40,7 +40,7 @@ finder="$HOME/.local/opt/skill-finder/skills/skill-finder/scripts/skill-finder"
 
 Both scripts accept an index path, executable path and bootstrap directory. PowerShell uses `-IndexPath`, `-ExecutablePath` and `-SkillDirectory`. The shell script uses `--index-path`, `--executable-path` and `--skill-directory` with absolute paths. Linux and macOS also accept `--runtime-directory` for custom shared-library builds. The default index is `<skills root>/skill-finder.index.sqlite`. For a read-only library, supply a writable index path.
 
-The default skill package is `<install-root>/skills/skill-finder/`. It contains `SKILL.md`, with the executable, runtime libraries, and configuration in `scripts/`. Set `-SkillDirectory` or `--skill-directory` to choose another location. Register that directory through your agent's supported mechanism. The installers preserve existing configuration by default. Review or move any `skill-finder.local.toml` overlay before using `-ReplaceConfig` or `--replace-config`. New or replaced configuration sets the requested root and index, unlimited discovery depth, and five results by default. The installers back up replaced files under `<installation>/backups/<timestamp>/`.
+The default skill package is `<install-root>/skills/skill-finder/`. It contains `SKILL.md`, with the executable, runtime libraries, and configuration in `bin/`. Set `-SkillDirectory` or `--skill-directory` to choose another location. Register that directory through your agent's supported mechanism. The installers preserve existing configuration by default. Review or move any `skill-finder.local.toml` overlay before using `-ReplaceConfig` or `--replace-config`. New or replaced configuration sets the requested root and index, unlimited discovery depth, and five results by default. The installers back up replaced files under `<installation>/backups/<timestamp>/`. If the skill package still holds the executable in a `scripts/` folder from an earlier install, the installers offer to rename it to `bin/` so that its configuration and models carry over. Add `-RenamePrevious` or `--rename-previous` to accept without a prompt. Without a terminal and without that option, the installers leave the old folder and install into `bin/`.
 
 After placement, use the installed executable to run `build --summary`, then verify the index with `stats` and a search.
 
@@ -61,14 +61,14 @@ $env:ORT_LIB_PATH = Join-Path $nativeBuild 'static-lib'
 
 ## Place the executable and configuration
 
-Choose a writable application directory and a readable library. The executable directory is the application/installation root. For a manual Windows skill package, copy the bundled executable and its licence notices into the `scripts` folder.
+Choose a writable application directory and a readable library. The executable directory is the application/installation root. For a manual Windows skill package, copy the bundled executable and its licence notices into the `bin` folder.
 
 ```powershell
-$installRoot = Join-Path $HOME 'tools/skill-finder/skills/skill-finder/scripts'
+$installRoot = Join-Path $HOME 'tools/skill-finder/skills/skill-finder/bin'
 $env:SKILL_ROOT = (Resolve-Path -LiteralPath './skills').Path
 New-Item -ItemType Directory -Path $installRoot -Force | Out-Null
-Copy-Item './skills/skill-finder/scripts/skill-finder.exe' $installRoot
-Copy-Item './skills/skill-finder/scripts/onnxruntime-*.txt' $installRoot
+Copy-Item './skills/skill-finder/bin/skill-finder.exe' $installRoot
+Copy-Item './skills/skill-finder/bin/onnxruntime-*.txt' $installRoot
 Copy-Item './skills/skill-finder/SKILL.md' (Split-Path -Parent $installRoot)
 $finder = Join-Path $installRoot 'skill-finder.exe'
 ```
@@ -90,7 +90,7 @@ The English message catalogue is embedded in the executable and works after inst
 
 ## Build the first index and verify search
 
-The first build downloads the model into `models/` beside the selected index. Later builds reuse those files offline.
+The model files are too large for a GitHub repository (GitHub rejects files over 100 MB), so the repository does not contain them. Download the model package and extract it to `models/` beside the executable, or let the first `build` download the model. Builds and searches reuse a complete `models/` folder offline. To use another folder, set `location` in the `[model]` section of `skill-finder.toml`. A build downloads the model only when the complete model folder is missing.
 
 Create the first index with `build --summary`. Add `--description TEXT` for a custom label. The default is `Global repository of all skills installed at <actual indexed source root>`. Then inspect the index and verify that search can open it using the same executable.
 

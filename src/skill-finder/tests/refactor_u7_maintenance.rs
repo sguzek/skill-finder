@@ -9,7 +9,7 @@ struct Fake;
 
 impl Embedder for Fake {
     fn embed(&mut self, _text: &str) -> Result<Vec<f32>, String> {
-        Ok(vec![2.0; 384])
+        Ok(vec![2.0; 768])
     }
 }
 
@@ -99,6 +99,7 @@ fn resolved_for(library: &Library) -> skill_finder::settings::Resolved {
         explicit_index: true,
         installation_root: installation_root.clone(),
         inferred_root: false,
+        models_folder: installation_root.join("models"),
         binary_dir: installation_root,
     }
 }
@@ -172,7 +173,7 @@ fn stats_reports_the_built_in_model_without_a_model_cache() {
     let library = Library::built();
     let text = stdout(&library.stats(&[]));
     assert!(
-        text.contains("\nmodel: ibm-granite/granite-embedding-small-english-r2\n"),
+        text.contains("\nmodel: jinaai/jina-embeddings-v5-text-nano-retrieval\n"),
         "{text}"
     );
     assert!(!text.contains("\nprovider:"), "{text}");

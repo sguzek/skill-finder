@@ -112,7 +112,7 @@ fn global_help_covers_user_commands_and_paths() {
         "--output",
         "--out ",
         "BAAI",
-        "384",
+        "768",
         "quantized",
         "encoder",
         "embedding",
@@ -161,7 +161,7 @@ fn help_has_no_public_model_chooser() {
     for topic in [None, Some("build"), Some("rebuild"), Some("search")] {
         let text = help::render(topic);
         assert!(!text.contains("--model"), "{text}");
-        assert!(!text.contains("ibm-granite"), "{text}");
+        assert!(!text.contains("jinaai"), "{text}");
     }
 }
 

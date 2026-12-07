@@ -74,7 +74,7 @@ pub fn list(
 ) -> Result<i32, String> {
     let filter = NameFilter::new(pattern, regex)?;
     let snapshot = load_snapshot(resolved)?;
-    if snapshot.embedding_parameters != crate::granite::identity() {
+    if snapshot.embedding_parameters != crate::encoder::identity() {
         return Err(crate::errors::identity_mismatch(&snapshot.index_path));
     }
     // The index is only used when it was built with the current model identity. Otherwise the

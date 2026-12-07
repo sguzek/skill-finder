@@ -215,12 +215,12 @@ fn optional_description_loads_and_rejects_non_string_metadata() {
 }
 
 #[test]
-#[ignore = "requires an explicit existing Granite cache"]
+#[ignore = "requires an explicit existing model cache"]
 fn debug_uses_the_selected_index_description_for_single_and_batch_search() {
     // Debug reports stored descriptions and exact embedding vectors for single and batch search.
     let dir = tempdir().unwrap();
-    install_cached_model(dir.path());
-    let mut encoder = embed::create(dir.path()).unwrap();
+    install_cached_model(&dir.path().join("models"));
+    let mut encoder = embed::create(&dir.path().join("models")).unwrap();
     let expected_query_vector = encoder.embed(&preprocess::normalize("  Review  ")).unwrap();
     let expected_skill_vector = nontrivial_vector(0.3, 0.15);
     let binary = dir.path().join("skill-finder");
@@ -289,7 +289,7 @@ fn debug_uses_the_selected_index_description_for_single_and_batch_search() {
 }
 
 #[test]
-#[ignore = "requires an explicit existing Granite cache"]
+#[ignore = "requires an explicit existing model cache"]
 fn empty_index_debug_and_normal_search_behavior() {
     // Normal empty-index search skips model loading; debug empty-index search emits query vectors.
     let no_model_dir = tempdir().unwrap();
@@ -303,8 +303,8 @@ fn empty_index_debug_and_normal_search_behavior() {
     assert!(!model_path(no_model_dir.path()).exists());
 
     let dir = tempdir().unwrap();
-    install_cached_model(dir.path());
-    let mut encoder = embed::create(dir.path()).unwrap();
+    install_cached_model(&dir.path().join("models"));
+    let mut encoder = embed::create(&dir.path().join("models")).unwrap();
     let expected_query_vector = encoder.embed(&preprocess::normalize("  Review  ")).unwrap();
     let empty_with_model = dir.path().join("empty.sqlite");
     write_empty_schema1(&empty_with_model, Some("Empty catalog"));
@@ -341,12 +341,12 @@ fn empty_index_debug_and_normal_search_behavior() {
 }
 
 #[test]
-#[ignore = "requires an explicit existing Granite cache"]
+#[ignore = "requires an explicit existing model cache"]
 fn scope_filtered_empty_results_still_emit_debug_query_vector() {
     // When scope filtering yields zero results, debug still reports the query embedding vector.
     let dir = tempdir().unwrap();
-    install_cached_model(dir.path());
-    let mut encoder = embed::create(dir.path()).unwrap();
+    install_cached_model(&dir.path().join("models"));
+    let mut encoder = embed::create(&dir.path().join("models")).unwrap();
     let expected_query_vector = encoder.embed(&preprocess::normalize("  Nested  ")).unwrap();
     let path = dir.path().join("nested-only.sqlite");
     write_schema1(
@@ -370,12 +370,12 @@ fn scope_filtered_empty_results_still_emit_debug_query_vector() {
 }
 
 #[test]
-#[ignore = "requires an explicit existing Granite cache"]
+#[ignore = "requires an explicit existing model cache"]
 fn batch_debug_merges_duplicates_and_keeps_same_name_distinct_paths() {
     // Batch debug respects per-query top_n, merges by file path, and keeps distinct paths for same name.
     let dir = tempdir().unwrap();
-    install_cached_model(dir.path());
-    let mut encoder = embed::create(dir.path()).unwrap();
+    install_cached_model(&dir.path().join("models"));
+    let mut encoder = embed::create(&dir.path().join("models")).unwrap();
     let query_shared = encoder.embed(&preprocess::normalize("shared")).unwrap();
     let query_other = encoder.embed(&preprocess::normalize("other")).unwrap();
 

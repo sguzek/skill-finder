@@ -27,7 +27,7 @@ database.rs | SELECT count(*) FROM skills s LEFT JOIN skill_vectors v USIN… | 
 database.rs | SELECT count(*) FROM skill_vectors v LEFT JOIN skills s USIN… | SQL
 database.rs | SELECT s.skill_id,s.name,s.description,s.file,s.embedding_te… | SQL
 database.rs | SELECT embedding FROM skill_vectors WHERE skill_id=?1 | SQL
-granite.rs | \\?\UNC\{unc} | Windows UNC path prefix
+encoder.rs | \\?\UNC\{unc} | Windows UNC path prefix
 help.rs | --config PATH | command-line option syntax
 help.rs | --index-path PATH | command-line option syntax
 help.rs | --skills-root PATH | command-line option syntax

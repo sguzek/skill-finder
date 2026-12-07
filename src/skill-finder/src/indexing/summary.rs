@@ -45,7 +45,7 @@ impl RebuildStats {
         );
         t!(
             msg::INDEXING_SUMMARY_BLOCK,
-            model = crate::granite::MODEL,
+            model = crate::encoder::MODEL,
             dimension = dimension,
             attempted = self.attempted,
             reused = self.reused,

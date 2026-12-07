@@ -126,7 +126,7 @@ Indexing discovers and validates `SKILL.md` files. Semantic matching uses the no
 
 Search reads the existing index and leaves it unchanged. It defaults to root-level skills; `--all` includes nested skills. Listing defaults to all indexed names; `--verbose` adds description, root/nested type, and file columns. Both operations use stored records, so source changes become searchable only after indexing.
 
-Skill Finder uses the built-in IBM Granite Embedding Small English R2 encoder. The agent receives ordinary text and file paths, so it can use a different reasoning model.
+Skill Finder uses the built-in Jina v5 Text Nano (retrieval) multilingual encoder. The agent receives ordinary text and file paths, so it can use a different reasoning model.
 
 The current implementation searches **one selected index per invocation**. Multiple catalogues and automatic catalogue selection are described in a [separate proposal](skill-finder-specification/catalogue-search-proposal.md); they are proposals. Automatic installation of returned skills, trust verification, and permission enforcement are outside the finder.
 
@@ -176,7 +176,7 @@ Search defaults to root skills while list defaults to both root and nested skill
 For PowerShell, replace the executable path with the installed location or use `skill-finder` on PATH:
 
 ```powershell
-$finder = Join-Path $HOME 'tools/skill-finder/skills/skill-finder/scripts/skill-finder.exe'
+$finder = Join-Path $HOME 'tools/skill-finder/skills/skill-finder/bin/skill-finder.exe'
 & $finder search 'review Rust for thread safety' --top-n 3
 '{"query":"rust-testing","top_n":1}' | & $finder search --all
 '[{"query":"rust-testing","top_n":1},{"query":"review Rust code","top_n":3}]' | & $finder search
@@ -200,7 +200,7 @@ discovery_depth = 0
 path = './project-skills.sqlite'
 ```
 
-An index stores skill names, paths to their `SKILL.md` files, and embeddings made from their descriptions. The built-in encoder is `ibm-granite/granite-embedding-small-english-r2` (384 dimensions).
+An index stores skill names, paths to their `SKILL.md` files, and embeddings made from their descriptions. The built-in encoder is `jinaai/jina-embeddings-v5-text-nano-retrieval` (768 dimensions).
 
 Use configured exclusions or the build-time `--exclude-path GLOB` option to narrow an index's source selection.
 
@@ -217,7 +217,7 @@ A read-only library can use a separate writable index. Search returns the absolu
 Two languages matter, and they are independent.
 
 - **Utility language** is the language of messages, errors, warnings, prompts and help. English is the built-in language. The program chooses the language from `language` in the `[output]` section of the configuration, then from the language of the operating system, then English. An unavailable configured language gives one warning and English text. Only the configuration file and the operating system select it.
-- **Description language** is the language of skill descriptions and search queries. The built-in model, `ibm-granite/granite-embedding-small-english-r2`, understands English, so semantic search supports English text. Write skill descriptions and queries in English.
+- **Description language** is the language of skill descriptions and search queries. The built-in model, `jinaai/jina-embeddings-v5-text-nano-retrieval`, is multilingual. It embeds descriptions and queries in their original languages (English, Polish, German, Spanish, Japanese, Simplified Chinese and Hindi), and a query in one language can find a description in another.
 
 To add a utility language, copy `src/skill-finder/locales/skill-finder.en.ftl` to `skill-finder.<code>.ftl`, translate the values and keep the identifiers and `$variables`. Put the file in a `locales` folder beside the executable (no rebuild) and set `language = "<code>"` under `[output]`. The repository keeps a Polish example in `src/skill-finder/translations`. Run `cargo test --test i18n_parity` in `src/skill-finder` to check a translation against English. The [localization contract](skill-finder-specification/localization-contract.md) has the details.
 
@@ -237,7 +237,7 @@ Use `build` to create the index and refresh it after skills move or change. The 
 
 `rebuild` reads the source files of skills already in the index and warns when it removes missing or invalid skills. It reuses saved vectors for effectively unchanged descriptions when the encoder identity matches. Use `build` to discover new skills.
 
-`stats` shows the description, count, build time, model, warnings, and diagnostic location. Search with `--debug` also shows the index description. Search and list read the selected index and leave it unchanged. Search uses one index per invocation and reads its model cache from `models/` beside the selected index.
+`stats` shows the description, count, build time, model, warnings, and diagnostic location. Search with `--debug` also shows the index description. Search and list read the selected index and leave it unchanged. Search uses one index per invocation and reads its model from the `models/` folder beside the executable, or from the folder that `model.location` names.
 
 Use `build` when the index is missing, corrupt, or has an unsupported schema. If search reports a different encoder, run `rebuild` on the selected index. Use `stats` and the diagnostic log under `<index-file>.state/` to investigate build failures. For flags and examples, run `skill-finder --help` or `skill-finder <command> --help`.
 
@@ -248,7 +248,7 @@ See [INSTALL.md](INSTALL.md) for prerequisites, runtime libraries, placement scr
 Windows PowerShell, using the bundled executable:
 
 ```powershell
-$finder = './skills/skill-finder/scripts/skill-finder.exe'
+$finder = './skills/skill-finder/bin/skill-finder.exe'
 $env:SKILL_ROOT = (Resolve-Path -LiteralPath './skills').Path
 & $finder build --discovery-depth 0 --summary
 & $finder search 'review Rust code for concurrency bugs' --top-n 3
@@ -271,7 +271,7 @@ export SKILL_ROOT="$(pwd)/skills"
 
 Run these examples from the repository root. If you move or change indexed skills, set `SKILL_ROOT` as needed and run `build` to discover the current files and refresh the stored paths and records.
 
-The first local build downloads the model files. The model lives in `models/` beside the selected index. The Windows x64 executable contains its native runtime. Native Linux/macOS builds have not yet been verified in this project's Windows validation environment; the installation guide records the current platform limitations.
+The model files are too large for a GitHub repository (GitHub rejects files over 100 MB), so the repository does not contain them. Download the model package and extract it to `models/` beside the executable, or let the first `build` download the model. A complete `models/` folder makes every later build and search work offline. The `[model]` section `location` setting in `skill-finder.toml` selects another folder. The Windows x64 executable contains its native runtime. Native Linux/macOS builds have not yet been verified in this project's Windows validation environment; the installation guide records the current platform limitations.
 
 Register the [bootstrap skill](skills/skill-finder/SKILL.md) with the consuming agent and ensure it can run the executable and read the returned file paths. Review the shortlist before loading instructions; loading every result would recreate the context problem.
 
@@ -286,11 +286,11 @@ For example:
 | Request           | “Review this Rust change for concurrency bugs.”                                   |
 | Skill description | “Review code for thread safety, synchronization errors, and unsafe shared state.” |
 
-A name lookup can miss this relationship. Granite takes the same form of plain, normalized text for both inputs, with no instruction or prefix. Search compares the request vector with the stored description vectors using cosine similarity.
+A name lookup can miss this relationship. The encoder reads the same normalized text for both inputs, with the prefix `Query: ` in front of a request and `Document: ` in front of a description. Search compares the request vector with the stored description vectors using cosine similarity.
 
 This approach was chosen to support task-oriented discovery so users can describe the task in their own words, with no need to recall skill names or a description's exact vocabulary. Semantic input stays the short description of when to use a skill. The tradeoff is that a capability absent from the description may be invisible to search.
 
-On the project's 77 development cases, Hit@1 was 87.3% for Granite and 71.8% for BGE-small. The test used 204 skill records and provisional, assistant-authored relevance labels. [Benchmark and limitations](skill-finder-specification/encoder-benchmark-information.md#second-benchmark-granite-selection)
+On the project's 77 development cases, Hit@1 was 63 of 71 labelled English queries for Jina and 62 of 71 for Granite English R2, and Jina found the right skill across English, Chinese and Hindi in 22 to 24 of 24 cases per language pair. The test used 204 skill records and provisional, assistant-authored relevance labels. [Benchmark and limitations](skill-finder-specification/encoder-benchmark-information.md#multilingual-encoder-evaluation-and-english-only-rerun)
 
 ### Optional handling of long descriptions
 

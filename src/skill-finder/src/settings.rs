@@ -21,14 +21,44 @@ pub struct Resolved {
     pub inferred_root: bool,
     /// Directory containing the running executable.
     pub binary_dir: PathBuf,
+    /// Folder that holds the model folders and the model lock. It does not depend on the index,
+    /// `SKILL_ROOT` or `skills.root`.
+    pub models_folder: PathBuf,
+}
+
+/// Whether loading the settings may print warnings on standard error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Warnings {
+    /// Print each warning once on standard error.
+    Print,
+    /// Print nothing. The `search` command uses this, because it never writes to standard error.
+    Silent,
 }
 
 /// Load configuration once and resolve its effective root, index, and installation paths.
+/// Warnings are printed on standard error.
 pub fn load(
     binary: &Path,
     env_root: Option<&str>,
     config_path: Option<&Path>,
     index_override: Option<&Path>,
+) -> Result<Resolved, String> {
+    load_with(
+        binary,
+        env_root,
+        config_path,
+        index_override,
+        Warnings::Print,
+    )
+}
+
+/// Like [`load`], with the choice of whether warnings are printed.
+pub fn load_with(
+    binary: &Path,
+    env_root: Option<&str>,
+    config_path: Option<&Path>,
+    index_override: Option<&Path>,
+    warnings: Warnings,
 ) -> Result<Resolved, String> {
     let binary_dir = configuration_folder(binary)?;
     let installation_root = binary_dir.clone();
@@ -63,6 +93,8 @@ pub fn load(
         binary_dir: &binary_dir,
     })?;
 
+    let models_folder =
+        select_models_folder(explicit.as_ref(), &adjacent.values, &binary_dir, warnings)?;
     strip_locations(&mut values);
     Ok(Resolved {
         values,
@@ -72,6 +104,7 @@ pub fn load(
         installation_root,
         inferred_root,
         binary_dir,
+        models_folder,
     })
 }
 
@@ -265,6 +298,79 @@ fn adjacent_index(selection: &IndexSelection<'_>) -> Option<PathBuf> {
         .and_then(Path::parent)
         .unwrap_or(selection.binary_dir);
     Some(resolve_from(path, origin))
+}
+
+/// The default folder name for the models, directly inside the installation root.
+const DEFAULT_MODELS_FOLDER: &str = "models";
+
+/// Choose the models folder. The selected file comes first, then the adjacent files, then the
+/// default `models/` beside the executable. A relative value starts at the folder of the file
+/// that supplied it. A source that sets the value to empty selects the default and prints a
+/// warning once, unless `warnings` is silent; the lower sources are not consulted.
+fn select_models_folder(
+    explicit: Option<&(PathBuf, toml::Value)>,
+    adjacent: &toml::Value,
+    binary_dir: &Path,
+    warnings: Warnings,
+) -> Result<PathBuf, String> {
+    let selected = match explicit {
+        Some((path, values)) => {
+            model_location(values)?.map(|text| (text, path.parent().unwrap_or(binary_dir)))
+        }
+        None => None,
+    };
+    let chosen = match selected {
+        Some(found) => Some(found),
+        None => model_location(adjacent)?.map(|text| (text, binary_dir)),
+    };
+    let default_folder = binary_dir.join(DEFAULT_MODELS_FOLDER);
+    let Some((text, origin)) = chosen else {
+        return Ok(default_folder);
+    };
+    if text.trim().is_empty() {
+        if warnings == Warnings::Print {
+            warn_empty_model_location(&default_folder);
+        }
+        return Ok(default_folder);
+    }
+    let folder = resolve_from(&text, origin);
+    if folder.is_file() {
+        return Err(t!(
+            msg::SETTINGS_MODEL_LOCATION_IS_FILE,
+            setting = MODEL_LOCATION_SETTING,
+            path = folder.display()
+        ));
+    }
+    Ok(folder)
+}
+
+/// The name of the model folder setting, as written in messages.
+pub(crate) const MODEL_LOCATION_SETTING: &str = "model.location";
+
+/// Read `model.location` from one configuration value; an empty text is returned as written.
+fn model_location(values: &toml::Value) -> Result<Option<String>, String> {
+    location_value(values, "model", "location", MODEL_LOCATION_SETTING, false)
+}
+
+/// Tell the user that an empty `model.location` was ignored. Several commands load the settings
+/// more than once in one run, so the warning is printed only the first time. It goes to standard
+/// error to keep the standard output of JSON commands clean.
+fn warn_empty_model_location(default_folder: &Path) {
+    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    eprintln!(
+        "{}",
+        t!(
+            msg::MAIN_WARNING,
+            message = t!(
+                msg::SETTINGS_MODEL_LOCATION_EMPTY,
+                setting = MODEL_LOCATION_SETTING,
+                path = default_folder.display()
+            )
+        )
+    );
 }
 
 /// The default index file name, directly inside a skills root.

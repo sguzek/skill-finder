@@ -123,14 +123,14 @@ fn messages_without_arguments() {
         ),
         (
             msg::EMBED_QUERY_FAILED,
-            "The local model failed to embed the query. Check the cached model files in the models directory beside the selected index.",
+            "The local model failed to embed the query. Check the cached model files in the models folder (the model.location setting, or models beside the executable).",
         ),
     ];
     for &(id, expected) in cases {
         assert_eq!(render(id, &[]), expected, "{id}");
     }
     assert_eq!(
-        render(msg::GRANITE_RUNTIME_PATH_MISSING, &[]),
+        render(msg::ENCODER_RUNTIME_PATH_MISSING, &[]),
         "The ONNX Runtime DLL path is unavailable. Set ORT_DYLIB_PATH or place onnxruntime.dll beside the executable."
     );
     assert_eq!(render(msg::MAIN_ANSWER_YES, &[]), "y yes");
@@ -332,22 +332,22 @@ fn messages_with_arguments() {
             "The configuration file p.toml cannot be read: bad at line 4, column 7. Fix that line, or rename the file to start with defaults.",
         ),
         (
-            msg::GRANITE_DOWNLOAD_FAILED,
+            msg::ENCODER_DOWNLOAD_FAILED,
             vec![("model", s("m")), ("path", s("d"))],
-            "The local model m could not be downloaded to d. Check network access and the models directory beside the selected index.",
+            "The local model m could not be downloaded to d. Check network access and the models folder (the model.location setting, or models beside the executable).",
         ),
         (
-            msg::GRANITE_CACHE_INCOMPLETE,
+            msg::ENCODER_CACHE_INCOMPLETE,
             vec![("model", s("m")), ("path", s("d"))],
             "Cached model m is incomplete at d. Move the incomplete cache aside and run skill-finder build to reacquire it.",
         ),
         (
-            msg::GRANITE_ACTIVATION_FAILED,
+            msg::ENCODER_ACTIVATION_FAILED,
             vec![("model", s("m")), ("path", s("d"))],
             "Cannot activate cached model m at d. Check the ONNX and tokenizer files, or move the cache aside and run skill-finder build.",
         ),
         (
-            msg::GRANITE_RUNTIME_LOAD_FAILED,
+            msg::ENCODER_RUNTIME_LOAD_FAILED,
             vec![("path", s("r.dll"))],
             "The ONNX Runtime library at r.dll could not be loaded. Set ORT_DYLIB_PATH to a compatible runtime DLL.",
         ),

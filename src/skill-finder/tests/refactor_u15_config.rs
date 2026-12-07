@@ -14,6 +14,7 @@ fn resolved(text: &str) -> Resolved {
         installation_root: PathBuf::from("install"),
         inferred_root: false,
         binary_dir: PathBuf::from("install"),
+        models_folder: PathBuf::from("install/models"),
     }
 }
 

@@ -153,7 +153,7 @@ fn check_identity_metadata(
     count: &Value,
     path: &Path,
 ) -> Result<(), String> {
-    if !crate::granite::valid_identity(parameters)
+    if !crate::encoder::valid_identity(parameters)
         || !built_at
             .as_str()
             .is_some_and(crate::snapshot::valid_timestamp)

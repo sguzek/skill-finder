@@ -137,3 +137,192 @@ fn command_configs_share_paths_but_validate_only_consumed_settings() {
     let finder = FinderConfig::from_settings(&resolved).unwrap();
     assert_eq!(finder.index_path.as_deref(), Some(selected.as_path()));
 }
+
+/// Write `skill-finder.toml` (and optionally the local overlay) beside the fixture executable.
+fn write_adjacent(binary: &std::path::Path, main: &str, local: Option<&str>) {
+    let dir = binary.parent().unwrap();
+    fs::write(dir.join("skill-finder.toml"), main).unwrap();
+    if let Some(text) = local {
+        fs::write(dir.join("skill-finder.local.toml"), text).unwrap();
+    }
+}
+
+#[test]
+fn models_folder_defaults_to_models_beside_the_executable() {
+    // No setting anywhere: the folder is `models/` in the installation root and is not created.
+    let (_temp, binary, _root) = fixture();
+    let resolved = settings::load(&binary, None, None, None).unwrap();
+    assert_eq!(
+        resolved.models_folder,
+        binary.parent().unwrap().join("models")
+    );
+    assert!(!resolved.models_folder.exists());
+}
+
+#[test]
+fn models_folder_ignores_the_index_file_and_the_skills_root() {
+    // `--index-path`, `SKILL_ROOT` and `skills.root` have no effect on the models folder.
+    let (temp, binary, root) = fixture();
+    write_adjacent(
+        &binary,
+        &format!("[skills]\nroot = {:?}\n", root.to_string_lossy()),
+        None,
+    );
+    let expected = binary.parent().unwrap().join("models");
+    let other_index = temp.path().join("elsewhere/other.sqlite");
+    let by_index = settings::load(&binary, None, None, Some(&other_index)).unwrap();
+    assert_eq!(by_index.models_folder, expected);
+    let env_root = temp.path().join("env-root");
+    fs::create_dir_all(&env_root).unwrap();
+    let by_env = settings::load(&binary, env_root.to_str(), None, None).unwrap();
+    assert_eq!(by_env.models_folder, expected);
+}
+
+#[test]
+fn an_absolute_model_location_is_used_as_written() {
+    let (temp, binary, _root) = fixture();
+    let shared = temp.path().join("shared-models");
+    write_adjacent(
+        &binary,
+        &format!("[model]\nlocation = {:?}\n", shared.to_string_lossy()),
+        None,
+    );
+    let resolved = settings::load(&binary, None, None, None).unwrap();
+    assert_eq!(resolved.models_folder, shared);
+}
+
+#[test]
+fn a_relative_adjacent_model_location_resolves_from_the_executable_folder() {
+    let (_temp, binary, _root) = fixture();
+    write_adjacent(&binary, "[model]\nlocation = \"../shared-models\"\n", None);
+    let resolved = settings::load(&binary, None, None, None).unwrap();
+    assert_eq!(
+        resolved.models_folder,
+        binary.parent().unwrap().join("../shared-models")
+    );
+}
+
+#[test]
+fn a_relative_model_location_in_the_selected_file_resolves_from_that_files_folder() {
+    // The `--config` file lives in another directory; its relative value starts there.
+    let (temp, binary, _root) = fixture();
+    let config_dir = temp.path().join("configs/team");
+    fs::create_dir_all(&config_dir).unwrap();
+    let config = config_dir.join("custom.toml");
+    fs::write(&config, "[model]\nlocation = \"../shared-models\"\n").unwrap();
+    let resolved = settings::load(&binary, None, Some(&config), None).unwrap();
+    assert_eq!(resolved.models_folder, config_dir.join("../shared-models"));
+}
+
+#[test]
+fn the_selected_file_overrides_the_adjacent_files() {
+    let (temp, binary, _root) = fixture();
+    write_adjacent(&binary, "[model]\nlocation = \"adjacent-models\"\n", None);
+    let config = temp.path().join("custom.toml");
+    let chosen = temp.path().join("chosen-models");
+    fs::write(
+        &config,
+        format!("[model]\nlocation = {:?}\n", chosen.to_string_lossy()),
+    )
+    .unwrap();
+    let resolved = settings::load(&binary, None, Some(&config), None).unwrap();
+    assert_eq!(resolved.models_folder, chosen);
+}
+
+#[test]
+fn a_selected_file_without_the_setting_leaves_the_adjacent_value_in_force() {
+    let (temp, binary, _root) = fixture();
+    write_adjacent(&binary, "[model]\nlocation = \"adjacent-models\"\n", None);
+    let config = temp.path().join("custom.toml");
+    fs::write(&config, "[output]\nmax_results_default = 4\n").unwrap();
+    let resolved = settings::load(&binary, None, Some(&config), None).unwrap();
+    assert_eq!(
+        resolved.models_folder,
+        binary.parent().unwrap().join("adjacent-models")
+    );
+}
+
+#[test]
+fn the_local_overlay_overrides_the_main_file() {
+    let (_temp, binary, _root) = fixture();
+    write_adjacent(
+        &binary,
+        "[model]\nlocation = \"main-models\"\n",
+        Some("[model]\nlocation = \"local-models\"\n"),
+    );
+    let resolved = settings::load(&binary, None, None, None).unwrap();
+    assert_eq!(
+        resolved.models_folder,
+        binary.parent().unwrap().join("local-models")
+    );
+}
+
+#[test]
+fn an_empty_model_location_in_the_adjacent_file_selects_the_default() {
+    let (_temp, binary, _root) = fixture();
+    write_adjacent(&binary, "[model]\nlocation = \"\"\n", None);
+    let resolved = settings::load(&binary, None, None, None).unwrap();
+    assert_eq!(
+        resolved.models_folder,
+        binary.parent().unwrap().join("models")
+    );
+}
+
+#[test]
+fn an_empty_model_location_in_the_selected_file_selects_the_default_and_skips_adjacent_files() {
+    // The explicit empty value wins over the adjacent file, which would otherwise supply a folder.
+    let (temp, binary, _root) = fixture();
+    write_adjacent(
+        &binary,
+        "[model]
+location = \"local-models\"
+",
+        None,
+    );
+    let config = temp.path().join("custom.toml");
+    fs::write(
+        &config,
+        "[model]
+location = \"\"
+",
+    )
+    .unwrap();
+    let resolved = settings::load(&binary, None, Some(&config), None).unwrap();
+    assert_eq!(
+        resolved.models_folder,
+        binary.parent().unwrap().join("models")
+    );
+}
+
+#[test]
+fn a_model_location_naming_an_existing_file_is_a_startup_error() {
+    let (temp, binary, _root) = fixture();
+    let file = temp.path().join("not-a-folder");
+    fs::write(&file, b"data").unwrap();
+    write_adjacent(
+        &binary,
+        &format!("[model]\nlocation = {:?}\n", file.to_string_lossy()),
+        None,
+    );
+    let error = settings::load(&binary, None, None, None).unwrap_err();
+    assert!(error.contains("model.location"), "{error}");
+    assert!(error.contains(&file.display().to_string()), "{error}");
+}
+
+#[test]
+fn a_model_location_that_is_not_text_is_a_startup_error() {
+    let (_temp, binary, _root) = fixture();
+    write_adjacent(&binary, "[model]\nlocation = 5\n", None);
+    let error = settings::load(&binary, None, None, None).unwrap_err();
+    assert!(error.contains("model.location"), "{error}");
+}
+
+#[test]
+fn every_command_accepts_the_model_table() {
+    // The shared `[model]` table passes both the finder and the indexer validators.
+    let (_temp, binary, root) = fixture();
+    write_adjacent(&binary, "[model]\nlocation = \"models-x\"\n", None);
+    let resolved = settings::load(&binary, root.to_str(), None, None).unwrap();
+    assert!(FinderConfig::from_settings(&resolved).is_ok());
+    assert!(IndexingConfig::from_settings(&resolved, &Overrides::default()).is_ok());
+}

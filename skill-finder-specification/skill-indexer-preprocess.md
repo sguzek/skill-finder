@@ -10,9 +10,9 @@ These rules are `preprocessing_version` **2**. This integer is recorded in the s
 
 ## Interface
 
-`normalize(input: &str) -> String` applies the twelve steps below to raw text and returns normalised text. Assembly of the embedding text is the caller's job:
+`normalize(input: &str) -> String` applies the twelve steps below to raw text and returns normalised text. The indexer and finder pass that text to the [encoder's input preparation](skill-indexer-embedding.md#text-preparation).
 
-- Skill embedding text: use only `normalize(description)`, where `description` is the parsed YAML frontmatter value. The encoder has no document prefix. Do not append the skill name, body, headings, examples, paths, other metadata, or synthetic separators. Do not substitute other skill content when the normalized description is empty.
+- Stored skill embedding text is `normalize(description)`, where `description` is the parsed YAML frontmatter value. Do not append the skill name, body, headings, examples, paths, other metadata, or synthetic separators. Do not substitute other skill content when the normalized description is empty.
 - Query: the finder passes the raw query to `normalize`. Callers do not pre-process input.
 
 The published `name` remains available for literal-name matching as a separate metadata field. It contributes to semantic input only if its text already occurs within the description itself. Reading the source file for discovery or validation does not make its other content eligible for semantic encoding.
@@ -54,4 +54,4 @@ Known limit: dropping symbols makes `C++` and `C#` both give `c`. Descriptions a
 
 Normalization tests distinguish headings from decoration, fence delimiters from enclosed content, URLs from adjacent words, and Markdown link text from its URL. A horizontal rule `---` in a text value is not treated as frontmatter. Repeated processing is stable. Uppercase and mixed-case input produces the same output as the equivalent lowercase input.
 
-Given the description `Review Rust code`, the exact document embedding input is `review rust code`. Changing only the skill name or body while retaining that description produces identical embedding input; changing the description can change it. Empty and nonempty bodies produce the same input for identical descriptions. The semantic input is always description-only. Change-key tests: `Review Rust code!` and `review  rust-code` have equal keys; `Review Rust code` and `Audit Rust code` do not; `v2` and `v3` do not; `Łódź` and `lodz` do not; `é` written as one character and as `e` plus a combining acute accent have equal keys; `C++` and `C#` have equal keys (known limit).
+Given the description `Review Rust code`, the stored embedding text is `review rust code`. Changing only the skill name or body while retaining that description produces identical embedding input; changing the description can change it. Empty and nonempty bodies produce the same input for identical descriptions. The semantic input is always description-only. Change-key tests: `Review Rust code!` and `review  rust-code` have equal keys; `Review Rust code` and `Audit Rust code` do not; `v2` and `v3` do not; `Łódź` and `lodz` do not; `é` written as one character and as `e` plus a combining acute accent have equal keys; `C++` and `C#` have equal keys (known limit).

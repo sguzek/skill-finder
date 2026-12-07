@@ -1,6 +1,6 @@
 mod agent_support;
 
-use agent_support::{MODEL, Row, granite_vector, identity, model_path, write};
+use agent_support::{MODEL, Row, encoder_vector, identity, model_path, write};
 use serde_json::Value;
 use serde_json::json as value;
 use skill_finder::errors;
@@ -428,7 +428,7 @@ fn configured_index_and_cli_override() {
     let explicit = fixture.directory.path().join("explicit.sqlite");
     write(
         &explicit,
-        &[Row::global("selected", granite_vector(&[1.0]))],
+        &[Row::global("selected", encoder_vector(&[1.0]))],
     );
     let input = r#"{"query":"code review"}"#;
     assert_eq!(
@@ -437,7 +437,7 @@ fn configured_index_and_cli_override() {
     );
     assert_eq!(
         json(&fixture.run_without_root(input, &["search", "--index=explicit.sqlite"]))["error"],
-        errors::missing_model(MODEL, &model_path(fixture.directory.path()))
+        errors::missing_model(MODEL, &model_path(&fixture.model_cache()))
     );
 }
 
@@ -507,12 +507,12 @@ fn search_rejects_each_identity_mismatch_before_loading_the_model() {
     for (label, parameters) in [
         (
             "model",
-            value!({"model":"different-model","dimensions":384,"preprocessing_version":2}),
+            value!({"model":"different-model","dimensions":768,"preprocessing_version":2}),
         ),
         ("dimensions", identity(2)),
         (
             "preprocessing",
-            value!({"model":MODEL,"dimensions":384,"preprocessing_version":3}),
+            value!({"model":MODEL,"dimensions":768,"preprocessing_version":3}),
         ),
     ] {
         let path = fixture.root.join(format!("{label}.sqlite"));
@@ -565,7 +565,7 @@ fn stats_of_a_current_index_has_no_encoder_warning() {
     // Inspection agrees with search on a current index without touching the encoder.
     let fixture = Fixture::new();
     let path = fixture.root.join("current.sqlite");
-    write_mismatched_index(&path, identity(384), 384);
+    write_mismatched_index(&path, identity(768), 768);
     let output = fixture.run("", &["stats", "--index-path", path.to_str().unwrap()]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(0), "{stdout}");
@@ -621,20 +621,20 @@ fn write_mismatched_index(path: &std::path::Path, parameters: Value, dimensions:
 }
 
 #[test]
-fn search_uses_only_the_selected_index_model_directory() {
-    // Search does not reuse a cache alongside the executable or acquire a missing model.
+fn search_reads_the_models_folder_beside_the_executable_whatever_the_index_folder() {
+    // The index folder and SKILL_ROOT do not select the model. Search never acquires a missing model.
     let fixture = Fixture::new();
     let index_dir = fixture.directory.path().join("selected");
     fs::create_dir(&index_dir).unwrap();
-    let other_cache = fixture.model_cache();
-    fs::create_dir(&other_cache).unwrap();
-    let sentinel = other_cache.join("unrelated");
+    let models = fixture.model_cache();
+    fs::create_dir(&models).unwrap();
+    let sentinel = models.join("unrelated");
     fs::write(&sentinel, b"cache sentinel").unwrap();
     let index = index_dir.join("index.sqlite");
-    write(&index, &[Row::global("selected", granite_vector(&[1.0]))]);
+    write(&index, &[Row::global("selected", encoder_vector(&[1.0]))]);
     let before = fs::read(&index).unwrap();
     let args = ["search", "--index-path", index.to_str().unwrap()];
-    let error = errors::missing_model(MODEL, &model_path(&index_dir));
+    let error = errors::missing_model(MODEL, &model_path(&models));
     assert_eq!(
         json(&fixture.run(r#"{"query":"test"}"#, &args))["error"],
         error
@@ -645,8 +645,45 @@ fn search_uses_only_the_selected_index_model_directory() {
         "{batch}"
     );
     assert!(!index_dir.join("models").exists());
+    assert!(!fixture.root.join("models").exists());
+    assert!(!model_path(&models).exists());
     assert_eq!(fs::read(index).unwrap(), before);
     assert_eq!(fs::read(sentinel).unwrap(), b"cache sentinel");
+}
+
+#[test]
+fn search_reads_the_model_location_setting_and_never_creates_the_folder() {
+    // A relative value resolves from the configuration file's folder (here, beside the executable).
+    let fixture = Fixture::new();
+    fixture.config("[model]\nlocation = \"../shared-models\"\n");
+    write(
+        &fixture.root.join("skill-finder.index.sqlite"),
+        &[Row::global("selected", encoder_vector(&[1.0]))],
+    );
+    let shared = fixture.binary.parent().unwrap().join("../shared-models");
+    let result = json(&fixture.run(r#"{"query":"test"}"#, &[]));
+    assert_eq!(
+        result["error"],
+        errors::missing_model(MODEL, &model_path(&shared))
+    );
+    assert!(!fixture.directory.path().join("shared-models").exists());
+    assert!(!fixture.model_cache().exists());
+}
+
+#[test]
+fn a_model_location_naming_a_file_stops_search_at_startup() {
+    // The error names the setting and the path, and search does not run.
+    let fixture = Fixture::new();
+    let file = fixture.directory.path().join("not-a-folder");
+    fs::write(&file, b"data").unwrap();
+    fixture.config(&format!(
+        "[model]\nlocation = {:?}\n",
+        file.to_string_lossy()
+    ));
+    let result = json(&fixture.run(r#"{"query":"test"}"#, &[]));
+    let error = result["error"].as_str().unwrap();
+    assert!(error.contains("model.location"), "{error}");
+    assert!(error.contains(&file.display().to_string()), "{error}");
 }
 
 #[test]
@@ -712,12 +749,12 @@ fn stdin_batch_reports_the_first_invalid_entry_before_loading_the_index() {
 }
 
 #[test]
-#[ignore = "requires an explicit existing Granite cache"]
+#[ignore = "requires an explicit existing model cache"]
 fn successful_debug_searches_preserve_results_and_batch_limits() {
     // Literal matches from independent queries merge after applying each query's result cap.
     let fixture = Fixture::new();
-    agent_support::install_cached_model(&fixture.root);
-    let mut encoder = skill_finder::embed::create(&fixture.root).unwrap();
+    agent_support::install_cached_model(&fixture.model_cache());
+    let mut encoder = skill_finder::embed::create(&fixture.model_cache()).unwrap();
     let expected_alpha_query = encoder
         .embed(&skill_finder::preprocess::normalize("  ALPHA  "))
         .unwrap();
@@ -925,4 +962,54 @@ fn assert_no_token_keys(response: &Value) {
 fn assert_skill_name_first(output: &str, result_count: usize) {
     let pattern = regex::Regex::new(r#"\{\s*"skill_name"\s*:"#).unwrap();
     assert_eq!(pattern.find_iter(output).count(), result_count, "{output}");
+}
+
+#[test]
+fn search_with_an_empty_model_location_uses_the_default_folder_and_writes_no_standard_error() {
+    // The search command never writes to standard error, so the empty value is ignored silently.
+    let fixture = Fixture::new();
+    fixture.config("[model]\nlocation = \"\"\n");
+    write(
+        &fixture.root.join("skill-finder.index.sqlite"),
+        &[Row::global("selected", encoder_vector(&[1.0]))],
+    );
+    let output = fixture.run(r#"{"query":"test"}"#, &[]);
+    assert!(
+        output.stderr.is_empty(),
+        "Unexpected stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result = json(&output);
+    assert_eq!(
+        result["error"],
+        errors::missing_model(MODEL, &model_path(&fixture.model_cache()))
+    );
+}
+
+#[test]
+fn list_with_an_empty_model_location_prints_the_warning_once_on_standard_error() {
+    // Every command except search keeps the warning.
+    let fixture = Fixture::new();
+    fixture.config("[model]\nlocation = \"\"\n");
+    let output = fixture.run("", &["list"]);
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        error.matches("model.location is empty").count(),
+        1,
+        "{error}"
+    );
+}
+
+#[test]
+fn search_with_an_unavailable_configured_language_writes_no_standard_error() {
+    // The language falls back to English and search stays silent.
+    let fixture = Fixture::new();
+    fixture.config("[output]\nlanguage = \"xx\"\n");
+    let output = fixture.run(r#"{"query":"test"}"#, &[]);
+    assert!(
+        output.stderr.is_empty(),
+        "Unexpected stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("Warning"));
 }

@@ -18,7 +18,7 @@ use fastembed::TextEmbedding;
 use crate::i18n::{msg, t};
 
 use crate::{
-    granite,
+    encoder,
     indexing::{
         logging::Logger,
         publication::{self, IndexLock, LockError},
@@ -57,9 +57,9 @@ pub trait Embedder {
     }
 }
 
-/// Load the cached Granite model, or download it first under the shared model lock.
-pub fn create(index_directory: &Path) -> Result<Box<dyn Embedder>, String> {
-    prepare(index_directory, None)?.load()
+/// Load the cached model, or download it first under the shared model lock.
+pub fn create(models_folder: &Path) -> Result<Box<dyn Embedder>, String> {
+    prepare(models_folder, None)?.load()
 }
 
 /// Model state prepared for one build or rebuild.
@@ -77,11 +77,10 @@ pub(crate) struct ModelCache {
 ///
 /// A folder with the final name is always complete, because the download goes to a `.partial`
 /// folder and is renamed only at the end. A `.partial` folder is therefore always junk.
-pub(crate) fn prepare(
-    index_directory: &Path,
-    logger: Option<&Logger>,
-) -> Result<ModelCache, String> {
-    let lock = publication::model_lock(index_directory).map_err(|error| {
+pub(crate) fn prepare(models_folder: &Path, logger: Option<&Logger>) -> Result<ModelCache, String> {
+    create_models_folder(models_folder)
+        .map_err(|message| log_prepare_failure(logger, "ERROR", message))?;
+    let lock = publication::model_lock(models_folder).map_err(|error| {
         let severity = if matches!(error, LockError::Busy(_)) {
             "WARN"
         } else {
@@ -89,7 +88,7 @@ pub(crate) fn prepare(
         };
         log_prepare_failure(logger, severity, error.to_string())
     })?;
-    let folder = granite::model_folder(index_directory);
+    let folder = encoder::model_folder(models_folder);
     clear_partial_cache(&folder.with_extension("partial"))
         .map_err(|message| log_prepare_failure(logger, "ERROR", message))?;
     // A completed cache is read-only. Keep the lock only until a missing cache is acquired.
@@ -97,6 +96,19 @@ pub(crate) fn prepare(
     Ok(ModelCache {
         folder,
         acquisition,
+    })
+}
+
+/// Create the models folder when it is missing. The message names the `model.location`
+/// setting, because that setting selects the folder.
+fn create_models_folder(models_folder: &Path) -> Result<(), String> {
+    fs::create_dir_all(models_folder).map_err(|error| {
+        t!(
+            msg::INDEXING_EMBED_MODELS_FOLDER_FAILED,
+            setting = crate::settings::MODEL_LOCATION_SETTING,
+            path = models_folder.display(),
+            error = error.to_string()
+        )
     })
 }
 
@@ -111,11 +123,11 @@ fn log_prepare_failure(logger: Option<&Logger>, severity: &str, message: String)
 impl ModelCache {
     /// Load the completed cache or finish acquiring it before releasing the model lock.
     pub(crate) fn load(self) -> Result<Box<dyn Embedder>, String> {
-        granite::initialize_runtime()?;
+        encoder::initialize_runtime()?;
         let model = if let Some(_lock) = self.acquisition {
             acquire_model(&self.folder, &self.folder.with_extension("partial"))?
         } else {
-            granite::load(&self.folder)?
+            encoder::load(&self.folder)?
         };
         Ok(Box::new(LocalEmbedder(model)))
     }
@@ -150,12 +162,12 @@ fn acquire_model(folder: &Path, partial: &Path) -> Result<TextEmbedding, String>
         "{}",
         t!(
             msg::INDEXING_EMBED_DOWNLOAD_STARTING,
-            model = granite::MODEL,
-            repository = granite::REPOSITORY
+            model = encoder::MODEL,
+            repository = encoder::REPOSITORY
         )
     );
-    granite::acquire(partial)?;
-    let model = granite::load(partial)?;
+    encoder::acquire(partial)?;
+    let model = encoder::load(partial)?;
     fs::rename(partial, folder).map_err(|error| {
         t!(
             msg::INDEXING_EMBED_DOWNLOAD_MOVE_FAILED,
@@ -167,7 +179,7 @@ fn acquire_model(folder: &Path, partial: &Path) -> Result<TextEmbedding, String>
         "{}",
         t!(
             msg::INDEXING_EMBED_DOWNLOAD_COMPLETED,
-            model = granite::MODEL,
+            model = encoder::MODEL,
             path = folder.display()
         )
     );
@@ -184,7 +196,7 @@ struct LocalEmbedder(TextEmbedding);
 
 impl Embedder for LocalEmbedder {
     fn embed(&mut self, text: &str) -> Result<Vec<f32>, String> {
-        granite::embed(&mut self.0, &[text])
+        encoder::embed(&mut self.0, &[text], encoder::Role::Document)
             .ok()
             .and_then(|vectors| vectors.into_iter().next())
             .ok_or_else(embedding_failure)
@@ -195,7 +207,7 @@ impl Embedder for LocalEmbedder {
         if texts.is_empty() {
             return Vec::new();
         }
-        match granite::embed(&mut self.0, texts) {
+        match encoder::embed(&mut self.0, texts, encoder::Role::Document) {
             Ok(vectors) => vectors.into_iter().map(Ok).collect(),
             Err(()) => texts.iter().map(|_| Err(embedding_failure())).collect(),
         }
@@ -210,7 +222,7 @@ mod tests {
     fn preparing_a_completed_cache_keeps_it_and_releases_the_lock() {
         // Leftover cleanup preserves a complete cache and does not serialize inference.
         let root = tempfile::tempdir().unwrap();
-        let folder = granite::model_folder(root.path());
+        let folder = encoder::model_folder(root.path());
         let partial = folder.with_extension("partial");
         fs::create_dir_all(&folder).unwrap();
         fs::create_dir_all(&partial).unwrap();
@@ -232,18 +244,18 @@ mod tests {
         // File system failures before encoder work still produce an error diagnostic.
         for blocking_partial in [false, true] {
             let root = tempfile::tempdir().unwrap();
-            let folder = granite::model_folder(root.path());
-            let models = folder.parent().unwrap();
+            let models = root.path().join("models");
+            let folder = encoder::model_folder(&models);
             let blocker = if blocking_partial {
-                fs::create_dir_all(models).unwrap();
+                fs::create_dir_all(&models).unwrap();
                 folder.with_extension("partial")
             } else {
-                models.to_path_buf()
+                models.clone()
             };
             fs::write(blocker, b"blocking file").unwrap();
             let logger = Logger::new(&root.path().join("diagnostics"));
 
-            let message = prepare(root.path(), Some(&logger)).err().unwrap();
+            let message = prepare(&models, Some(&logger)).err().unwrap();
             let log = fs::read_to_string(logger.path()).unwrap();
 
             assert_eq!(
@@ -251,6 +263,18 @@ mod tests {
                 format!("[ERROR] {message}")
             );
         }
+    }
+
+    #[test]
+    fn preparing_creates_a_missing_models_folder_with_its_lock() {
+        // A build creates the configured folder, including missing parents, before it downloads.
+        let root = tempfile::tempdir().unwrap();
+        let models = root.path().join("shared").join("models");
+
+        let _cache = prepare(&models, None).unwrap();
+
+        assert!(models.join(".lock").is_file());
+        assert!(!encoder::model_folder(&models).exists());
     }
 
     #[test]

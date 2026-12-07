@@ -96,11 +96,12 @@ pub fn execute(binary: &Path, env_root: Option<&str>, input: Input<'_>) -> Outco
         Ok(startup) => startup,
         Err(error) => return format_error(&error, 2),
     };
-    let config = settings::load(
+    let config = settings::load_with(
         binary,
         env_root,
         startup.config.as_deref(),
         startup.index.as_deref(),
+        settings::Warnings::Silent,
     )
     .and_then(|resolved| Config::from_settings(&resolved));
     match config {
@@ -285,12 +286,7 @@ fn search_response(
     if snapshot.records.is_empty() && !debug {
         return Ok(SearchResponse::default());
     }
-    let directory = snapshot
-        .index_path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut encoder = embed::create(directory)?;
+    let mut encoder = embed::create(&config.models_folder)?;
     let mut response = if batch.batch {
         execute_batch(config, batch.requests, snapshot, &mut encoder)?
     } else {

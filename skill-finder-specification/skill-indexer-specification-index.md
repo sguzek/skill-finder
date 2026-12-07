@@ -2,7 +2,7 @@
 
 ## Purpose
 
-One Rust command-line utility, `skill-finder`, prepares and searches a skill index so an agent can find relevant skills without loading every description into context. Indexing and search operations use one application configuration resolver, one installation and one model cache under the [unified utility contract](unified-utility-contract.md).
+One Rust command-line utility, `skill-finder`, prepares and searches a skill index so an agent can find relevant skills without loading every description into context. Indexing and search operations use one application configuration resolver, one installation and one models folder under the [unified utility contract](unified-utility-contract.md).
 
 ## Scope and assumptions
 

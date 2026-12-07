@@ -6,6 +6,11 @@ root = "" # Infer the executable directory; SKILL_ROOT can override adjacent set
 # [index]
 # path = "../index/team.sqlite" # Omit to use <skills root>/skill-finder.index.sqlite.
 
+# Optional folder that holds the model files. Relative paths resolve from this configuration file.
+# Omit it to use the models folder beside the executable.
+# [model]
+# location = "../shared-models"
+
 [output]
 max_results_default = 5
 

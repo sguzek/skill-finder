@@ -19,7 +19,7 @@ use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::granite::{BATCH_SIZE, DIMENSIONS};
+use crate::encoder::{BATCH_SIZE, DIMENSIONS};
 use crate::i18n::{msg, t};
 use crate::indexing::config::Config;
 use crate::indexing::discovery::{
@@ -910,7 +910,7 @@ fn index_availability(path: &Path, input: &BuildInput) -> crate::migrate::plan::
             ..Default::default()
         },
         BuildInput::Ready((manifest, _)) => {
-            let rebuild_first = manifest.embedding_parameters != crate::granite::identity();
+            let rebuild_first = manifest.embedding_parameters != crate::encoder::identity();
             IndexPlan {
                 model: manifest.embedding_parameters["model"]
                     .as_str()
@@ -1122,7 +1122,7 @@ mod tests {
         (
             Manifest {
                 schema_version: SCHEMA_VERSION,
-                embedding_parameters: crate::granite::identity(),
+                embedding_parameters: crate::encoder::identity(),
                 built_at: "2026-01-01T00:00:00Z".into(),
                 skill_count: records.len(),
                 description: None,

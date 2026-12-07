@@ -25,21 +25,21 @@ impl Fixture {
         fs::copy(env!("CARGO_BIN_EXE_skill-finder"), &binary).unwrap();
         let index = dir.path().join("catalogue.sqlite");
         if with_model {
-            agent_support::install_cached_model(dir.path());
+            agent_support::install_cached_model(&bin.join("models"));
         }
         agent_support::write(
             &index,
             &[
-                Row::global("review", agent_support::granite_vector(&[1.0, 0.0])),
+                Row::global("review", agent_support::encoder_vector(&[1.0, 0.0])),
                 Row::agent(
                     "review",
                     "claude",
-                    agent_support::granite_vector(&[0.0, 1.0]),
+                    agent_support::encoder_vector(&[0.0, 1.0]),
                 ),
                 Row::agent(
                     "only-codex",
                     "codex",
-                    agent_support::granite_vector(&[1.0, 0.0]),
+                    agent_support::encoder_vector(&[1.0, 0.0]),
                 ),
             ],
         );
@@ -96,14 +96,14 @@ fn files(response: &Value) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "requires an explicit existing Granite cache"]
+#[ignore = "requires an explicit existing model cache"]
 fn a_json_request_without_agent_returns_only_global_records() {
     let found = files(&Fixture::new(true).search(request(json!({}))));
     assert_eq!(found, ["D:/skills/global/review/SKILL.md"]);
 }
 
 #[test]
-#[ignore = "requires an explicit existing Granite cache"]
+#[ignore = "requires an explicit existing model cache"]
 fn a_json_request_agent_selects_that_agents_records_and_marks_them() {
     let response = Fixture::new(true).search(request(json!({"agent":"claude"})));
     assert_eq!(files(&response), ["D:/skills/.claude/review/SKILL.md"]);
@@ -111,7 +111,7 @@ fn a_json_request_agent_selects_that_agents_records_and_marks_them() {
 }
 
 #[test]
-#[ignore = "requires an explicit existing Granite cache"]
+#[ignore = "requires an explicit existing model cache"]
 fn each_batch_entry_uses_its_own_agent() {
     let response = Fixture::new(true).search(json!([
         request(json!({"agent":"codex"})),

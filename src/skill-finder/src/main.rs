@@ -31,7 +31,7 @@ use skill_finder::{
     i18n::{self, detect, msg},
     listing, maintenance,
     migrate::{self, MigrateEnv, MigrateError, MigratePlan, MigrateRequest, persist},
-    settings,
+    settings::{self, Warnings},
 };
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -126,7 +126,7 @@ fn run(pretty_errors: &AtomicBool) -> i32 {
         Err(error) => return fail(&error, 2, ErrorOutput::Text),
     };
     if help::requested(&args) {
-        warn_unsupported_language(early.unsupported, false);
+        warn_unsupported_language(early.unsupported, Warnings::Print);
         return print_help(&args);
     }
     // Any other first word is a search, so it gets the JSON style that program callers expect.
@@ -196,15 +196,26 @@ fn prepare(
         .map_err(|error| fail(&error.message, error.exit_code, ErrorOutput::Text))?;
     let binary = binary_location(std::env::current_exe(), error_output)?;
     let env_root = std::env::var("SKILL_ROOT").ok();
-    let resolved = settings::load(
+    let warnings = warnings_for(invocation);
+    let resolved = settings::load_with(
         &binary,
         env_root.as_deref(),
         invocation.config.as_deref(),
         invocation.index.as_deref(),
+        warnings,
     )
     .map_err(|error| fail(&error, 1, error_output))?;
-    apply_language(&resolved, error_output)?;
+    apply_language(&resolved, error_output, warnings)?;
     Ok((resolved, plan_file))
+}
+
+/// The `search` command never writes to standard error, so it loads its settings silently.
+/// Every other command prints its warnings.
+fn warnings_for(invocation: &Invocation) -> Warnings {
+    match invocation.operation {
+        Operation::Search => Warnings::Silent,
+        _ => Warnings::Print,
+    }
 }
 
 /// Chooses the output language from the configured value, if any, and the system language.
@@ -213,32 +224,31 @@ fn detect_language(config: Option<&str>) -> detect::Detected {
 }
 
 /// Selects the language from the configuration and the system, and warns once when the
-/// configured language is not available.
-fn apply_language(resolved: &settings::Resolved, error_output: ErrorOutput) -> Result<(), i32> {
+/// configured language is not available. The `search` command stays silent.
+fn apply_language(
+    resolved: &settings::Resolved,
+    error_output: ErrorOutput,
+    warnings: Warnings,
+) -> Result<(), i32> {
     let configured =
         config::output_language(&resolved.values).map_err(|error| fail(&error, 1, error_output))?;
     let detected = detect_language(configured.as_deref());
     i18n::init(&detected.code);
-    warn_unsupported_language(
-        detected.unsupported,
-        !matches!(error_output, ErrorOutput::Text),
-    );
+    warn_unsupported_language(detected.unsupported, warnings);
     Ok(())
 }
 
-/// Print the unavailable-language warning; JSON commands use standard error to keep their
-/// standard output clean.
-fn warn_unsupported_language(unsupported: Option<String>, to_stderr: bool) {
+/// Print the unavailable-language warning on standard output, unless the command is silent.
+fn warn_unsupported_language(unsupported: Option<String>, warnings: Warnings) {
     let Some(language) = unsupported else { return };
+    if warnings == Warnings::Silent {
+        return;
+    }
     let line = t!(
         msg::MAIN_WARNING,
         message = t!(msg::MAIN_LANGUAGE_UNSUPPORTED, language = language)
     );
-    if to_stderr {
-        eprintln!("{line}");
-    } else {
-        println!("{line}");
-    }
+    println!("{line}");
 }
 
 /// The executable location, or a printed failure with exit code 1.

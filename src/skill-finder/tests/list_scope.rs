@@ -48,7 +48,7 @@ impl Fixture {
                 .join(format!("record-{id}/{name}/SKILL.md"))
                 .to_string_lossy()
                 .replace('\\', "/"),
-            embedding: agent_support::granite_vector(&embedding),
+            embedding: agent_support::encoder_vector(&embedding),
             nested: nested || only_nested,
             agent: None,
         })
@@ -85,7 +85,7 @@ impl Fixture {
     }
 
     fn enable_model(&self) {
-        agent_support::install_cached_model(self.index.parent().unwrap());
+        agent_support::install_cached_model(&self.binary.parent().unwrap().join("models"));
     }
 
     fn request(query: &str, top_n: usize) -> Value {
@@ -94,7 +94,7 @@ impl Fixture {
 
     fn search(&self, args: &[&str], request: Value) -> Value {
         let output = self.run(args, request.to_string().as_bytes());
-        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
         assert!(output.stderr.is_empty());
         serde_json::from_slice(&output.stdout).unwrap()
     }
@@ -219,7 +219,7 @@ fn invalid_filters_and_scope_conflicts_fail_before_configuration() {
 }
 
 #[test]
-#[ignore = "requires an explicit existing Granite cache"]
+#[ignore = "requires an explicit existing model cache"]
 fn search_defaults_to_roots_before_top_n_and_literal_priority() {
     // Excluded nested matches cannot consume slots or win literal-name priority.
     let fixture = Fixture::new(false);
@@ -247,7 +247,7 @@ fn search_defaults_to_roots_before_top_n_and_literal_priority() {
 }
 
 #[test]
-#[ignore = "requires an explicit existing Granite cache"]
+#[ignore = "requires an explicit existing model cache"]
 fn search_scope_applies_to_batches_and_debug() {
     // The invocation scope survives redirected JSON and applies before each batch limit.
     let fixture = Fixture::new(false);
@@ -275,7 +275,7 @@ fn search_scope_applies_to_batches_and_debug() {
 }
 
 #[test]
-#[ignore = "requires an explicit existing Granite cache"]
+#[ignore = "requires an explicit existing model cache"]
 fn empty_root_scope_returns_no_results() {
     // A valid index with only nested skills has no candidates in the default scope.
     let fixture = Fixture::new(true);

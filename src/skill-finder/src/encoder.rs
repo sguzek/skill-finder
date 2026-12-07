@@ -1,6 +1,6 @@
-//! Shared inference and cache handling for the application-owned Granite export.
+//! Shared inference and cache handling for the application-owned Jina export.
 //!
-//! Granite is the one built-in model that turns text into vectors. Both the index build
+//! Jina v5 text nano (retrieval) is the one built-in model that turns text into vectors. Both the index build
 //! (many skills) and search (one query) use this file, so they get vectors from the same
 //! model, in the same space. It owns the model identity, the local model cache, and the
 //! ONNX runtime start-up. It must not download anything while a search runs: only
@@ -20,28 +20,56 @@ use hf_hub::{Repo, RepoType, api::sync::ApiBuilder};
 use serde_json::{Value, json};
 
 /// Published name of the built-in local model.
-pub(crate) const MODEL: &str = "ibm-granite/granite-embedding-small-english-r2";
-/// Repository containing the unquantized ONNX export.
-pub(crate) const REPOSITORY: &str = "onnx-community/granite-embedding-small-english-r2-ONNX";
+pub(crate) const MODEL: &str = "jinaai/jina-embeddings-v5-text-nano-retrieval";
+/// Repository containing the quantized ONNX export with the retrieval adapter included.
+pub(crate) const REPOSITORY: &str = MODEL;
 /// Number of elements in each sentence vector.
-pub(crate) const DIMENSIONS: usize = 384;
+pub(crate) const DIMENSIONS: usize = 768;
 /// How many texts are embedded in one model call. It bounds memory use during an index build.
 pub(crate) const BATCH_SIZE: usize = 32;
 
 // Pin the benchmarked export so rebuilding with the same identity cannot change embedding spaces.
-const REVISION: &str = "1dc7835ba0cb9c76a3618d0bf0c427c97671b3c8";
+const REVISION: &str = "ac5d898c8d382b17167c33e5c8af644a3519b47d";
 /// Longest text, in tokens, that the model reads. Longer text is cut off before it
 /// reaches the network. (The tokenizer is the small part of the model bundle that
 /// turns text into the numbers the network reads, and it runs inside this program.)
 const MAX_TOKENS: usize = 8192;
 // File names inside the pinned repository. The model weights are stored in a second file
-// (`EXTERNAL_DATA`) next to the graph.
-const GRAPH: &str = "onnx/model.onnx";
-const EXTERNAL_DATA: &str = "onnx/model.onnx_data";
+// (`EXTERNAL_DATA`) next to the graph. The graph refers to that file by its base name.
+const GRAPH: &str = "onnx/model_quantized.onnx";
+const EXTERNAL_DATA: &str = "onnx/model_quantized.onnx_data";
+const EXTERNAL_DATA_NAME: &str = "model_quantized.onnx_data";
 const TOKENIZER: &str = "tokenizer.json";
-const CONFIG: &str = "config.json";
-const SPECIAL_TOKENS: &str = "special_tokens_map.json";
 const TOKENIZER_CONFIG: &str = "tokenizer_config.json";
+// The repository has no `special_tokens_map.json`, and the specification names no `config.json`.
+// The tokenizer library still wants both, so it receives these fixed values. The pad id is the
+// model's end-of-text token. It does not change any vector, because padded positions are masked.
+const TOKENIZER_SETTINGS: &[u8] = br#"{"pad_token_id": 128001}"#;
+const NO_SPECIAL_TOKENS: &[u8] = b"{}";
+/// Text added in front of every skill description before it is embedded.
+const DOCUMENT_PREFIX: &str = "Document: ";
+/// Text added in front of every search query before it is embedded.
+const QUERY_PREFIX: &str = "Query: ";
+
+/// Which side of the comparison a text belongs to. The model was trained with a different
+/// prefix for each side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// A skill description stored in the index.
+    Document,
+    /// A search query typed by the user.
+    Query,
+}
+
+impl Role {
+    /// The exact prefix the model expects for this role.
+    pub(crate) fn prefix(self) -> &'static str {
+        match self {
+            Role::Document => DOCUMENT_PREFIX,
+            Role::Query => QUERY_PREFIX,
+        }
+    }
+}
 
 /// The exact embedding identity published by indexing and required for search.
 pub(crate) fn identity() -> Value {
@@ -66,15 +94,15 @@ pub(crate) fn valid_identity(identity: &Value) -> bool {
             .is_some_and(|version| version > 0)
 }
 
-/// Resolve the model cache folder beside the selected index, so a copied index brings its
-/// model. The name is reduced to safe characters because it becomes a folder name.
-pub(crate) fn model_folder(index_directory: &Path) -> PathBuf {
+/// Resolve the folder of the built-in model inside the models folder. The name is reduced to
+/// safe characters because it becomes a folder name.
+pub(crate) fn model_folder(models_folder: &Path) -> PathBuf {
     let name: String = MODEL
         .replace(['/', '\\'], "_")
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
         .collect();
-    extended_path(&index_directory.join("models").join(name))
+    extended_path(&models_folder.join(name))
 }
 
 /// Windows rejects paths longer than about 260 characters unless they start with `\\?\`.
@@ -101,7 +129,7 @@ fn extended_path(path: &Path) -> PathBuf {
 pub(crate) fn acquire(partial: &Path) -> Result<(), String> {
     let error = || {
         t!(
-            msg::GRANITE_DOWNLOAD_FAILED,
+            msg::ENCODER_DOWNLOAD_FAILED,
             model = MODEL,
             path = partial.display()
         )
@@ -112,14 +140,7 @@ pub(crate) fn acquire(partial: &Path) -> Result<(), String> {
         .build()
         .map_err(|_| error())?;
     let repo = api.repo(export_repo());
-    for file in [
-        GRAPH,
-        EXTERNAL_DATA,
-        TOKENIZER,
-        CONFIG,
-        SPECIAL_TOKENS,
-        TOKENIZER_CONFIG,
-    ] {
+    for file in [GRAPH, EXTERNAL_DATA, TOKENIZER, TOKENIZER_CONFIG] {
         repo.get(file).map_err(|_| error())?;
     }
     Ok(())
@@ -129,7 +150,7 @@ pub(crate) fn acquire(partial: &Path) -> Result<(), String> {
 pub(crate) fn load(folder: &Path) -> Result<TextEmbedding, String> {
     let model = load_artifacts(folder).map_err(|_| {
         t!(
-            msg::GRANITE_CACHE_INCOMPLETE,
+            msg::ENCODER_CACHE_INCOMPLETE,
             model = MODEL,
             path = folder.display()
         )
@@ -140,7 +161,7 @@ pub(crate) fn load(folder: &Path) -> Result<TextEmbedding, String> {
     )
     .map_err(|_| {
         t!(
-            msg::GRANITE_ACTIVATION_FAILED,
+            msg::ENCODER_ACTIVATION_FAILED,
             model = MODEL,
             path = folder.display()
         )
@@ -168,9 +189,9 @@ fn initialize_runtime_once() -> Result<(), String> {
                 .ok()
                 .and_then(|path| path.parent().map(|dir| dir.join("onnxruntime.dll")))
         })
-        .ok_or_else(|| t!(msg::GRANITE_RUNTIME_PATH_MISSING))?;
+        .ok_or_else(|| t!(msg::ENCODER_RUNTIME_PATH_MISSING))?;
     ort::init_from(&path)
-        .map_err(|_| t!(msg::GRANITE_RUNTIME_LOAD_FAILED, path = path.display()))?
+        .map_err(|_| t!(msg::ENCODER_RUNTIME_LOAD_FAILED, path = path.display()))?
         .with_logger(silent_logger())
         .with_telemetry(false)
         .commit();
@@ -204,13 +225,13 @@ fn load_artifacts(folder: &Path) -> std::io::Result<UserDefinedEmbeddingModel> {
     let load = |name: &str| read_cached_file(&repository, &snapshot, name);
     let tokens = TokenizerFiles {
         tokenizer_file: load(TOKENIZER)?,
-        config_file: load(CONFIG)?,
-        special_tokens_map_file: load(SPECIAL_TOKENS)?,
+        config_file: TOKENIZER_SETTINGS.to_vec(),
+        special_tokens_map_file: NO_SPECIAL_TOKENS.to_vec(),
         tokenizer_config_file: load(TOKENIZER_CONFIG)?,
     };
     Ok(UserDefinedEmbeddingModel::new(load(GRAPH)?, tokens)
         // External data is stored alongside the graph, which references it by basename.
-        .with_external_initializer("model.onnx_data".into(), load(EXTERNAL_DATA)?))
+        .with_external_initializer(EXTERNAL_DATA_NAME.into(), load(EXTERNAL_DATA)?))
 }
 
 /// Reads one cached file. The path must stay inside the cache (symbolic links that point
@@ -223,16 +244,27 @@ fn read_cached_file(repository: &Path, snapshot: &Path, name: &str) -> std::io::
     fs::read(path)
 }
 
+/// Add the role's prefix to a text. The tokenizer then reads prefix and text together, and its
+/// right-side cut at [`MAX_TOKENS`] counts the prefix.
+pub(crate) fn prefixed(role: Role, text: &str) -> String {
+    format!("{}{text}", role.prefix())
+}
+
 /// Return the graph's pooled vectors without FastEmbed's default L2 normalization.
 ///
-/// The model graph already produces the vectors that were benchmarked, so they are used
+/// Every text gets the prefix of its `role` first. The model graph already produces the vectors that were benchmarked, so they are used
 /// as they are. Any wrong shape or non-finite number is an error: bad vectors must never be
 /// stored in the index. The error carries no detail; callers show their own message.
 pub(crate) fn embed(
     model: &mut TextEmbedding,
     texts: &[impl AsRef<str> + Send + Sync],
+    role: Role,
 ) -> Result<Vec<Vec<f32>>, ()> {
-    let batches = model.transform(texts, None).map_err(|_| ())?;
+    let prefixed: Vec<String> = texts
+        .iter()
+        .map(|text| prefixed(role, text.as_ref()))
+        .collect();
+    let batches = model.transform(&prefixed, None).map_err(|_| ())?;
     let mut vectors = Vec::with_capacity(texts.len());
     for batch in batches.into_raw() {
         let output = batch
@@ -251,4 +283,32 @@ pub(crate) fn embed(
         return Err(());
     }
     Ok(vectors)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn documents_and_queries_get_their_own_prefix() {
+        assert_eq!(prefixed(Role::Document, "a skill"), "Document: a skill");
+        assert_eq!(prefixed(Role::Query, "a skill"), "Query: a skill");
+    }
+
+    #[test]
+    fn identity_names_the_jina_model_with_768_dimensions() {
+        let identity = identity();
+        assert_eq!(
+            identity["model"],
+            "jinaai/jina-embeddings-v5-text-nano-retrieval"
+        );
+        assert_eq!(identity["dimensions"], 768);
+        assert_eq!(identity["preprocessing_version"], 2);
+    }
+
+    #[test]
+    fn model_folder_uses_the_sanitised_model_name() {
+        let folder = model_folder(Path::new("models"));
+        assert!(folder.ends_with("jinaai_jina-embeddings-v5-text-nano-retrieval"));
+    }
 }

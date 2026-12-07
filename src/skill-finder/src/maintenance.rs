@@ -29,10 +29,9 @@ pub fn build(resolved: &Resolved, overrides: &Overrides, summary: bool) -> Resul
     let config = Config::from_settings(resolved, overrides)?;
     println!(
         "{}",
-        t!(msg::MAINTENANCE_USING_MODEL, model = crate::granite::MODEL)
+        t!(msg::MAINTENANCE_USING_MODEL, model = crate::encoder::MODEL)
     );
     print_index_location(&config)?;
-    let data = config.index_path();
     if config.inferred_root {
         println!(
             "{}",
@@ -42,7 +41,7 @@ pub fn build(resolved: &Resolved, overrides: &Overrides, summary: bool) -> Resul
             )
         );
     }
-    let mut embedder = LazyEmbedder::new(&data);
+    let mut embedder = LazyEmbedder::new(&resolved.models_folder);
     logging::debug("starting build");
     let mut stats = RebuildStats::default();
     let result = index::build_with_stats(&config, &mut embedder, &mut stats);
@@ -64,10 +63,10 @@ pub fn rebuild(
     let config = Config::for_rebuild(resolved, description);
     println!(
         "{}",
-        t!(msg::MAINTENANCE_USING_MODEL, model = crate::granite::MODEL)
+        t!(msg::MAINTENANCE_USING_MODEL, model = crate::encoder::MODEL)
     );
     print_index_location(&config)?;
-    let mut embedder = LazyEmbedder::new(&config.index_path());
+    let mut embedder = LazyEmbedder::new(&resolved.models_folder);
     let mut stats = RebuildStats::default();
     let result = index::reembed_existing(&config, &mut embedder, &mut stats);
     if let Err(error) = &result {
@@ -169,7 +168,7 @@ fn print_manifest_details(
         .as_str()
         .unwrap_or_default();
     println!("{}", t!(msg::MAINTENANCE_MODEL, model = model));
-    if manifest.embedding_parameters != crate::granite::identity() {
+    if manifest.embedding_parameters != crate::encoder::identity() {
         println!("{}", crate::errors::stats_identity_warning(path));
     }
     println!(
@@ -282,19 +281,15 @@ fn age_unit(elapsed: i64) -> (i64, &'static str) {
 /// model. The first load result (success or failure) is kept, so a failure is not retried
 /// for every batch.
 struct LazyEmbedder {
-    directory: PathBuf,
+    models_folder: PathBuf,
     cache: Option<embed::ModelCache>,
     encoder: Option<Result<Box<dyn Embedder>, String>>,
 }
 
 impl LazyEmbedder {
-    fn new(index: &Path) -> Self {
-        let directory = index
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
+    fn new(models_folder: &Path) -> Self {
         Self {
-            directory: directory.to_path_buf(),
+            models_folder: models_folder.to_path_buf(),
             cache: None,
             encoder: None,
         }
@@ -315,12 +310,12 @@ impl LazyEmbedder {
 
 impl Embedder for LazyEmbedder {
     fn start(&mut self, logger: &Logger) -> Result<(), String> {
-        self.cache = Some(embed::prepare(&self.directory, Some(logger))?);
+        self.cache = Some(embed::prepare(&self.models_folder, Some(logger))?);
         Ok(())
     }
 
     fn ensure_available(&mut self) -> Result<(), String> {
-        let folder = crate::granite::model_folder(&self.directory);
+        let folder = crate::encoder::model_folder(&self.models_folder);
         if !folder.is_dir() {
             self.encoder()?;
         }

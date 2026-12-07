@@ -8,7 +8,7 @@ Expose indexing and inspection through noninteractive commands. The separate `mi
 
 ## Required behavior
 
-`build`, `rebuild` and `stats` accept the common configuration and index selectors under the [selection contract](index-selection-contract.md#selecting-paths). Source discovery overrides apply only to `build`; publication selection and the model cache remain independent of that override.
+`build`, `rebuild` and `stats` accept the common configuration and index selectors under the [selection contract](index-selection-contract.md#selecting-paths). Source discovery overrides apply only to `build`; publication selection and the models folder remain independent of that override.
 
 Print `index file: {filename}` and `index location: {absolute parent-directory path}` for the selected index. Indexing prints these after its initial `using: {model}` line and before discovery; no summary/debug flag is needed. Help, `list` omit these lines.
 

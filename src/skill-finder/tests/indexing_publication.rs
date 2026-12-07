@@ -8,12 +8,12 @@ use std::{
 use tempfile::tempdir;
 
 #[test]
-fn model_lock_uses_the_index_directory_models_cache() {
-    // Shared model acquisition is locked beside the selected index.
+fn model_lock_is_the_lock_file_of_the_models_folder() {
+    // Shared model acquisition is locked in the models folder, which the call creates.
     let dir = tempdir().unwrap();
-    let root = dir.path();
-    let _lock = model_lock(root).unwrap();
-    assert!(root.join("models/.lock").exists());
+    let models = dir.path().join("shared").join("models");
+    let _lock = model_lock(&models).unwrap();
+    assert!(models.join(".lock").exists());
 }
 
 #[test]
@@ -69,7 +69,7 @@ fn model_lock_backs_off_while_another_handle_holds_it() {
 
     let started = Instant::now();
     assert_eq!(
-        model_lock(dir.path()).unwrap_err().to_string(),
+        model_lock(&cache).unwrap_err().to_string(),
         format!(
             "Another skill-finder build is downloading the model (lock file {}). Nothing was changed. Wait for it to finish, then run again.",
             path.display()
@@ -77,7 +77,7 @@ fn model_lock_backs_off_while_another_handle_holds_it() {
     );
     assert!(started.elapsed() < Duration::from_secs(5));
     drop(holder);
-    assert!(model_lock(dir.path()).is_ok());
+    assert!(model_lock(&cache).is_ok());
 }
 
 #[test]

@@ -2,11 +2,11 @@
 /skills/models/
 /skills/skill-finder.index.sqlite
 /skills/skill-finder.index.sqlite.state/
-/skills/skill-finder/scripts/*
-!/skills/skill-finder/scripts/README.md
-!/skills/skill-finder/scripts/skill-finder.exe
-!/skills/skill-finder/scripts/onnxruntime-LICENSE.txt
-!/skills/skill-finder/scripts/onnxruntime-ThirdPartyNotices.txt
+/skills/skill-finder/bin/*
+!/skills/skill-finder/bin/README.md
+!/skills/skill-finder/bin/skill-finder.exe
+!/skills/skill-finder/bin/onnxruntime-LICENSE.txt
+!/skills/skill-finder/bin/onnxruntime-ThirdPartyNotices.txt
 /src/*/target/
 /src/*/native/
 /src/**/skill-indexer.local.toml

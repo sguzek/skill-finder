@@ -1,12 +1,12 @@
 //! Read-only query embedding with the built-in local model.
 //!
 //! A search turns the user's query into a vector so it can be compared with the stored skill
-//! vectors. This file does that for one query. It sits between `search.rs` and `granite.rs`
+//! vectors. This file does that for one query. It sits between `search.rs` and `encoder.rs`
 //! (which owns the model). It must never download or repair a model: a search is read-only, so
 //! a missing model is an error that tells the user to build the index first.
 
 use crate::i18n::{msg, t};
-use crate::{errors, granite};
+use crate::{encoder, errors};
 use fastembed::TextEmbedding;
 use std::path::Path;
 
@@ -15,10 +15,10 @@ pub struct LocalEmbedder {
     model: TextEmbedding,
 }
 
-/// Open only the completed model cache beside the selected index. A `.partial` sibling folder
+/// Open only the completed model folder inside the models folder. A `.partial` sibling folder
 /// (an unfinished download) is ignored, so a broken build never affects a search.
-pub fn create(index_directory: &Path) -> Result<LocalEmbedder, String> {
-    let model = open_model(index_directory, granite::initialize_runtime, granite::load)?;
+pub fn create(models_folder: &Path) -> Result<LocalEmbedder, String> {
+    let model = open_model(models_folder, encoder::initialize_runtime, encoder::load)?;
     Ok(LocalEmbedder { model })
 }
 
@@ -27,12 +27,12 @@ pub fn create(index_directory: &Path) -> Result<LocalEmbedder, String> {
 /// model is large). Every load failure is reported as "model missing" because the user's
 /// fix is the same: build the index again.
 fn open_model<T>(
-    index_directory: &Path,
+    models_folder: &Path,
     initialize: impl FnOnce() -> Result<(), String>,
     load: impl FnOnce(&Path) -> Result<T, String>,
 ) -> Result<T, String> {
-    let folder = granite::model_folder(index_directory);
-    let missing = || errors::missing_model(granite::MODEL, &folder);
+    let folder = encoder::model_folder(models_folder);
+    let missing = || errors::missing_model(encoder::MODEL, &folder);
     if !folder.is_dir() {
         return Err(missing());
     }
@@ -46,7 +46,8 @@ impl LocalEmbedder {
     /// meaningless.
     pub fn embed(&mut self, text: &str) -> Result<Vec<f32>, String> {
         let error = || t!(msg::EMBED_QUERY_FAILED);
-        let vectors = granite::embed(&mut self.model, &[text]).map_err(|_| error())?;
+        let vectors =
+            encoder::embed(&mut self.model, &[text], encoder::Role::Query).map_err(|_| error())?;
         vectors
             .into_iter()
             .next()
@@ -64,7 +65,7 @@ mod tests {
     fn completed_model_remains_usable_with_a_partial_sibling() {
         // Load the complete cache through a fake, preserving both cache directories.
         let root = tempfile::tempdir().unwrap();
-        let folder = granite::model_folder(root.path());
+        let folder = encoder::model_folder(root.path());
         let partial = folder.with_extension("partial");
         fs::create_dir_all(&folder).unwrap();
         fs::create_dir_all(&partial).unwrap();

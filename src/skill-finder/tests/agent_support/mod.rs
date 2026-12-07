@@ -51,8 +51,8 @@ impl Row {
     }
 }
 
-pub const MODEL: &str = "ibm-granite/granite-embedding-small-english-r2";
-pub const DIMENSIONS: usize = 384;
+pub const MODEL: &str = "jinaai/jina-embeddings-v5-text-nano-retrieval";
+pub const DIMENSIONS: usize = 768;
 
 /// Complete identity for fixture indexes, with an optionally different embedding dimension.
 pub fn identity(dimensions: usize) -> Value {
@@ -143,25 +143,23 @@ pub fn write(path: &Path, rows: &[Row]) {
 }
 
 /// Extend a short test vector to the application's embedding dimension.
-pub fn granite_vector(values: &[f32]) -> Vec<f32> {
+pub fn encoder_vector(values: &[f32]) -> Vec<f32> {
     let mut vector = values.to_vec();
     vector.resize(DIMENSIONS, 0.0);
     vector
 }
 
-/// Locate the built-in cache next to the selected index.
-pub fn model_path(index_directory: &Path) -> PathBuf {
-    index_directory
-        .join("models")
-        .join("ibm-granite_granite-embedding-small-english-r2")
+/// Locate the built-in model folder inside a models folder.
+pub fn model_path(models_folder: &Path) -> PathBuf {
+    models_folder.join("jinaai_jina-embeddings-v5-text-nano-retrieval")
 }
 
-/// Place model artifacts in an isolated test cache for opt-in inference checks.
-pub fn install_cached_model(index_directory: &Path) {
-    let root = std::env::var_os("SKILL_FINDER_GRANITE_SMOKE_ROOT")
-        .expect("set SKILL_FINDER_GRANITE_SMOKE_ROOT to a directory containing models/");
-    let source = model_path(Path::new(&root));
-    link_cache(&source, &model_path(index_directory));
+/// Place model artifacts in an isolated models folder for opt-in inference checks.
+pub fn install_cached_model(models_folder: &Path) {
+    let root = std::env::var_os("SKILL_FINDER_ENCODER_SMOKE_ROOT")
+        .expect("set SKILL_FINDER_ENCODER_SMOKE_ROOT to a directory containing models/");
+    let source = model_path(&Path::new(&root).join("models"));
+    link_cache(&source, &model_path(models_folder));
 }
 
 fn link_cache(source: &Path, destination: &Path) {

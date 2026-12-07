@@ -15,7 +15,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-const CURRENT_MODEL: &str = "ibm-granite/granite-embedding-small-english-r2";
+const CURRENT_MODEL: &str = "jinaai/jina-embeddings-v5-text-nano-retrieval";
 
 fn run(world: &World, args: &[&str]) -> Output {
     let config = world.install.join("skill-finder.toml");
@@ -248,7 +248,7 @@ fn prime_projected_index(world: &World, skills: &[&str]) {
                 .join("SKILL.md")
                 .to_string_lossy()
                 .replace('\\', "/"),
-            embedding: vec![1.0; 384],
+            embedding: vec![1.0; 768],
             nested: false,
             duplicate: false,
             agent: None,
@@ -256,7 +256,7 @@ fn prime_projected_index(world: &World, skills: &[&str]) {
         .collect::<Vec<_>>();
     let manifest = Manifest {
         schema_version: SCHEMA_VERSION,
-        embedding_parameters: json!({"model": CURRENT_MODEL, "dimensions": 384, "preprocessing_version": 2}),
+        embedding_parameters: json!({"model": CURRENT_MODEL, "dimensions": 768, "preprocessing_version": 2}),
         built_at: "2026-12-06T00:00:00Z".into(),
         skill_count: records.len(),
         description: None,
@@ -401,7 +401,7 @@ fn encoder_mismatch_requires_force_headless_and_failed_rebuild_keeps_files() {
     fs::create_dir_all(
         world
             .root
-            .join("models/ibm-granite_granite-embedding-small-english-r2"),
+            .join("models/jinaai_jina-embeddings-v5-text-nano-retrieval"),
     )
     .unwrap();
     let prior = fs::read(&index).unwrap();

@@ -12,7 +12,7 @@
 //!
 //! This module must not decide which skills to index or how to embed them. It stores and checks.
 
-use crate::granite;
+use crate::encoder;
 use crate::i18n::{msg, t};
 use crate::indexing::index::{Manifest, SCHEMA_VERSION, SkillRecord};
 use rusqlite::{Connection, OpenFlags, params};
@@ -1086,7 +1086,7 @@ fn check_documented(
 /// Validate the full stored identity, its vector count, and the publication timestamp.
 fn valid_identity_shape(manifest: &Manifest, dimensions: usize) -> bool {
     let identity = &manifest.embedding_parameters;
-    granite::valid_identity(identity)
+    encoder::valid_identity(identity)
         && identity["dimensions"].as_u64() == Some(dimensions as u64)
         && valid_build_time(&manifest.built_at)
 }

@@ -47,7 +47,7 @@ fn rebuild_stats_reset_between_runs() {
     encoder.fail_on = None;
     skill_indexer::index::build_with_stats(&cfg, &mut encoder, &mut stats).unwrap();
     assert_eq!((stats.attempted, stats.reused), (1, 0));
-    assert_eq!(stats.vector_length, Some(384));
+    assert_eq!(stats.vector_length, Some(768));
     let calls = encoder.calls;
     skill_indexer::index::build_with_stats(&cfg, &mut encoder, &mut stats).unwrap();
     assert_eq!((stats.attempted, stats.reused), (0, 1));
@@ -79,7 +79,7 @@ impl Embedder for FakeEmbedder {
         {
             return Err("injected encoder failure".into());
         }
-        Ok(vec![self.calls as f32; 384])
+        Ok(vec![self.calls as f32; 768])
     }
 }
 
@@ -169,7 +169,7 @@ fn changed_skills_use_batches_and_unchanged_records_skip_the_encoder() {
         fn embed_batch(&mut self, texts: &[String]) -> Vec<Result<Vec<f32>, String>> {
             self.calls += 1;
             assert!(texts.iter().all(|text| text.ends_with(" description")));
-            texts.iter().map(|_| Ok(vec![2.0; 384])).collect()
+            texts.iter().map(|_| Ok(vec![2.0; 768])).collect()
         }
     }
     let root = TempDir::new().unwrap();

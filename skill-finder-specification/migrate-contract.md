@@ -311,7 +311,7 @@ Creation happens after the confirmation, together with the first move for that a
 
 ## Bootstrap installation
 
-When the executable is in `scripts/` with a `SKILL.md` in its parent, the parent is the bootstrap source. Otherwise, use `skills/skill-finder/` under the executable directory. Validation fails with exit code 1 before any change if it is missing, unless the run is a dry run, which reports the problem. For each selected source in which at least one skill was moved or removed, install it as `<source folder>/skill-finder/`:
+When the executable is in `bin/` with a `SKILL.md` in its parent, the parent is the bootstrap source. Otherwise, use `skills/skill-finder/` under the executable directory. Validation fails with exit code 1 before any change if it is missing, unless the run is a dry run, which reports the problem. For each selected source in which at least one skill was moved or removed, install it as `<source folder>/skill-finder/`:
 
 - absent: copy it;
 - present and identical: leave it;

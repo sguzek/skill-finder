@@ -6,14 +6,16 @@ Match literal skill names and rank semantic relevance to a query, returning a bo
 
 ## Production retrieval method
 
-The production utility uses one semantic retrieval method: asymmetric dense embeddings ranked by cosine similarity. There is one built-in encoder, `ibm-granite/granite-embedding-small-english-r2`, with no query prefix and no document prefix, under the [embedding module](skill-indexer-embedding.md#application-owned-local-encoder). Callers provide the intended task; they do not choose a retrieval algorithm or embedding model for a search. Before ranking, search compares the identity recorded in the selected index with the built-in identity and fails on a mismatch, as described under "Embedding identity comparison". Literal-name priority and result limits follow the rules below.
+The utility ranks asymmetric dense embeddings by cosine similarity using the [built-in encoder](skill-indexer-embedding.md#application-owned-local-encoder). Callers provide the intended task. Before ranking, search compares the identity recorded in the selected index with the built-in identity and fails on a mismatch, as described under "Embedding identity comparison". Literal-name priority and result limits follow the rules below.
+
+Queries and descriptions can use the same or different languages. The utility accepts English, Polish, German, Spanish, Japanese, Simplified Chinese and Hindi text in both. It embeds the text directly in its original language, regardless of the [utility language](localization-contract.md).
 
 For semantic discovery, the calling agent formulates a task-focused request using useful action, domain, platform or outcome details present in the actual task. Wording and length remain flexible: concise requests and exact skill names are valid, with no required template, word count, padding or invented requirements. The caller checks returned descriptions and instructions for applicability before loading a skill. Similarity scores establish ranking.
 
 ## Required behavior
 
 - Before embedding, apply `normalize` from the [preprocessing module](skill-indexer-preprocess.md) to the raw query. If the normalised query is empty, return the "Query empty after normalisation" error from the [finder protocol module](skill-finder-protocol.md); this is an error.
-- Embed the normalised query with the built-in encoder. The query text is the only search input.
+- Embed the normalised query using the [query input preparation](skill-indexer-embedding.md#text-preparation).
 - Compute cosine similarity `dot(Q, S) / (|Q| × |S|)` between the query vector and every skill vector in the published index. If either vector has magnitude 0.0, the score is 0.0. Clamp every score to `[0.0, 1.0]`.
 - Identify literal-name matches under the rules below. Rank literal-name matches before all other records, regardless of semantic score. Within each group, rank by descending score. Order equal-score records by published `name` and then by published `file`, both compared in byte order. This ordering applies in every tie group, including a group that the `top_n` cap splits: the first records in that order fill the remaining slots. Report the computed cosine similarity as `skill_relevance_score` for both literal-name and semantic matches.
 - Apply the `top_n` cap after ranking. If fewer skills exist in the index than `top_n`, return all of them.
@@ -54,6 +56,8 @@ Before embedding the query, compare the identity recorded in the validated snaps
 ## Acceptance conditions
 
 The same query returns consistent ordering across repeated calls against the same index. A query matching no skills returns `{"results":[]}`. When no literal-name matches exist, with four skills sharing the highest score and three sharing the next, `top_n = 5` returns the four highest and the first of the next group in name-then-file order. With four skills sharing the highest score and `top_n = 3`, the three with the lowest name-then-file sort keys are returned. If fewer than `top_n` matches exist, return all matches. An index whose recorded identity differs from the built-in identity produces the identity-mismatch error. An empty or punctuation-only query returns the empty-query error.
+
+Given matched English, Polish, Simplified Chinese and Hindi indexes containing a CV review skill and unrelated distractors, a paraphrased request to review a CV against a job description ranks that skill first in English-to-Polish, Polish-to-English, Chinese-to-Hindi, Hindi-to-Chinese and Hindi-to-Hindi search. Use task wording without a literal skill name to exercise semantic ranking.
 
 Given an indexed root-level `rust-testing` skill with a lower cosine score than another skill and no host slash-command or `@` registration, both `rust-testing` and `please use rust-testing for this project` with `top_n = 1` return that skill. Mixed-case spelling and canonically equivalent Unicode produce the same name match. `rust-testing-extra` does not receive literal-match priority for `rust-testing`. With one literal-name match and `top_n = 3`, return it first and fill the remaining slots by semantic ranking. Multiple literal matches, including same-name records at distinct paths, follow the group ordering and cap above. A task-only query continues to return semantic results. Returned scores remain the computed cosine similarities even when literal-name priority places a lower-scoring name match ahead of a higher-scoring semantic result.
 

@@ -3,15 +3,16 @@
 set -eu
 repo=$(CDPATH= cd "$(dirname "$0")" && pwd)
 install_root= skills_root= index_path= executable= runtime_dir= skill_dir=
-replace_config=false
+replace_config=false rename_previous=false
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
-    printf '%s\n' 'Usage: install.sh --install-root PATH --skills-root PATH [--index-path PATH] [--executable-path PATH] [--runtime-directory PATH] [--skill-directory PATH] [--replace-config]'
+    printf '%s\n' 'Usage: install.sh --install-root PATH --skills-root PATH [--index-path PATH] [--executable-path PATH] [--runtime-directory PATH] [--skill-directory PATH] [--replace-config] [--rename-previous]'
 }
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --help|-h) usage; exit 0 ;;
         --replace-config) replace_config=true; shift; continue ;;
+        --rename-previous) rename_previous=true; shift; continue ;;
         --install-root|--skills-root|--index-path|--executable-path|--runtime-directory|--skill-directory)
             [ "$#" -ge 2 ] || fail "Missing value for $1. See install.sh --help."
             option=$1; value=$2; shift 2 ;;
@@ -44,7 +45,30 @@ if [ -n "$runtime_dir" ]; then
     absolute "$runtime_dir"
     [ -d "$runtime_dir" ] || fail "Runtime directory $runtime_dir is missing."
 fi
-application=$skill_dir/scripts
+application=$skill_dir/bin
+previous=$skill_dir/scripts
+if [ -f "$previous/skill-finder" ]; then
+    if [ -e "$application" ]; then
+        printf 'Warning: the previous folder %s and the folder %s both exist. The installer uses %s. Move any settings you need from the previous folder and delete it.\n' "$previous" "$application" "$application" >&2
+    elif [ -L "$previous" ]; then
+        printf 'Warning: the previous folder %s is a link, so the installer cannot rename it. Installing into %s.\n' "$previous" "$application" >&2
+    else
+        answer=n
+        if [ "$rename_previous" = true ]; then
+            answer=y
+        elif [ -t 0 ]; then
+            printf 'The executable sits in the previous folder %s. Rename it to %s and keep its configuration and models? [Y/n] ' "$previous" "$application"
+            read -r answer || answer=n
+            [ -n "$answer" ] || answer=y
+        fi
+        case "$answer" in
+            y|Y|yes|YES|Yes)
+                if mv "$previous" "$application"; then printf 'Renamed %s to %s\n' "$previous" "$application"
+                else printf 'Warning: cannot rename %s. Rename it yourself. Installing into %s.\n' "$previous" "$application" >&2; fi ;;
+            *) printf 'Left %s in place. Installing into %s.\n' "$previous" "$application" ;;
+        esac
+    fi
+fi
 config=$application/skill-finder.toml
 local_config=$application/skill-finder.local.toml
 [ -d "$skills_root" ] && [ -r "$skills_root" ] && [ -x "$skills_root" ] || fail "Cannot read skills root $skills_root. Supply an accessible directory."
@@ -82,6 +106,26 @@ if [ -n "$runtime_dir" ]; then
         copy_file "$source" "$application/$name" "$name"
     done
 fi
+# The model folder has the sanitised model name. A folder with this name is complete, because
+# the application renames its download into place only after every file is written.
+model_name=jinaai_jina-embeddings-v5-text-nano-retrieval
+place_models() {
+    model_source=$repo/skills/skill-finder/bin/models/$model_name
+    [ -d "$model_source" ] || return 0
+    model_destination=$application/models/$model_name
+    if [ -e "$model_destination" ]; then
+        printf 'Kept existing model folder: %s\n' "$model_destination"
+        return 0
+    fi
+    [ "$model_source" != "$model_destination" ] || return 0
+    # Copy beside the final name and rename at the end, so an interrupted copy is never taken for a complete folder.
+    rm -rf "$model_destination.partial"
+    mkdir -p "$application/models"
+    cp -R -L "$model_source" "$model_destination.partial"
+    mv "$model_destination.partial" "$model_destination"
+    printf 'Placed model folder: %s\n' "$model_destination"
+}
+place_models
 toml_string() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 if [ "$replace_config" = true ] || [ ! -e "$config" ]; then
     preserve "$config" skill-finder.toml

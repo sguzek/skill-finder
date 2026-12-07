@@ -19,6 +19,8 @@ pub struct Config {
     pub index_path: Option<PathBuf>,
     /// Absolute path to the skills repository.
     pub root: PathBuf,
+    /// Folder that holds the model folders. Search reads the model there and never creates it.
+    pub models_folder: PathBuf,
     /// Invocation visibility; root-only by default. It only filters results and leaves
     /// the embedding of skills unchanged, so it is outside the embedding identity.
     pub root_only: bool,
@@ -59,6 +61,7 @@ impl Config {
         Ok(Self {
             index_path: resolved.explicit_index.then(|| resolved.index_path.clone()),
             root: resolved.root.clone(),
+            models_folder: resolved.models_folder.clone(),
             max_results_default,
             root_only: true,
             agent: None,
@@ -74,7 +77,7 @@ impl Config {
     /// Return the identity of the built-in model: model name, vector size and preprocessing
     /// version. The index stores it, and a search refuses an index built with another one.
     pub fn identity(&self) -> Value {
-        crate::granite::identity()
+        crate::encoder::identity()
     }
 }
 

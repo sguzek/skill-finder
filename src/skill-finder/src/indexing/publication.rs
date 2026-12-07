@@ -202,11 +202,11 @@ pub(crate) fn publish_file(index: &Path, staged: &Path) -> Result<(), String> {
         .map_err(|error| replacement_error(&index.display().to_string(), &error))
 }
 
-/// Serialize model cache writes for indexes in the same directory.
-// This lock is separate from the index lock. Several indexes in one folder share one model
-// download, so only one of them may write the model files at a time. Search never takes it.
-pub fn model_lock(root: &Path) -> Result<IndexLock, LockError> {
-    lock_with(&root.join("models"), crate::errors::model_lock_busy)
+/// Serialize model cache writes for every index that uses the same models folder.
+// This lock is separate from the index lock. All indexes share one models folder, so only one
+// build may write the model files at a time. Search never takes it.
+pub fn model_lock(models_folder: &Path) -> Result<IndexLock, LockError> {
+    lock_with(models_folder, crate::errors::model_lock_busy)
 }
 
 #[cfg(test)]

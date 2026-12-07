@@ -58,7 +58,7 @@ The optional index-level `description` is distinct from every skill record's fro
 | `name` | string | Skill name; matches the containing folder name. Need not be unique across all records. |
 | `description` | string | Short description from SKILL.md frontmatter. |
 | `file` | string | Full absolute path to SKILL.md using forward slashes; unique across all records. |
-| `embedding_text` | string | Exact document input passed to the encoder: the normalized frontmatter description under the [preprocessing contract](skill-indexer-preprocess.md). Retained for `build` and `rebuild` change detection. |
+| `embedding_text` | string | The normalized frontmatter description under the [preprocessing contract](skill-indexer-preprocess.md), before the [encoder prepares its input](skill-indexer-embedding.md#text-preparation). Retained for `build` and `rebuild` change detection. |
 | `embedding` | binary vector | Logical semantic vector produced by the built-in encoder, stored in `skill_vectors` under the [storage contract](sqlite-storage-contract.md#logical-storage). JSON array form is used only for exports. |
 | `nested` | boolean | True when the skill folder is more than one level below its scope folder (the skills root for global skills, the agent scope folder for agent skills). |
 | `duplicate` | boolean | True when another record with the same name **in the same scope** was selected as canonical by the discovery rules. |
@@ -91,7 +91,7 @@ The index stores no digest of source files. Change detection compares the [chang
 | `dimensions` | positive integer | The number of elements in every stored vector; must agree with the stored vectors. |
 | `preprocessing_version` | integer | Version of input-selection and normalization rules; the current value is `2` (separate from application schema version `1`). It is defined in the [preprocessing module](skill-indexer-preprocess.md). |
 
-The identity does not record vector normalization; the model identifier owns it. The built-in encoder has no query prefix and no document prefix, so none is recorded.
+The model identifier owns the [encoder recipe](skill-indexer-embedding.md#application-owned-local-encoder), including prefixes, pooling and any vector normalization performed by the graph.
 
 The finder commands compare the recorded identity with the executable's built-in identity under the [index selection contract](index-selection-contract.md#finder-encoder-settings). `build` recomputes every discovered skill when the recorded identity differs from the built-in identity.
 

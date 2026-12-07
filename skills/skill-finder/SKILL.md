@@ -5,7 +5,7 @@ description: Find installed skills by name or task and read the matching SKILL.m
 
 # Skill Finder
 
-1. Resolve `scripts/skill-finder.exe` on Windows or `scripts/skill-finder` on Linux/macOS relative to this `SKILL.md`. Invoke that executable. Use a single JSON request on stdin with the explicit `search` command.
+1. Resolve `bin/skill-finder.exe` on Windows or `bin/skill-finder` on Linux/macOS relative to this `SKILL.md`. Invoke that executable. Use a single JSON request on stdin with the explicit `search` command.
 
    ```json
    {"query":"review Rust code for thread safety"}

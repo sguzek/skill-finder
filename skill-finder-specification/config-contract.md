@@ -2,7 +2,7 @@
 
 This is the authoritative location for configuration and request-parameter names, meanings, defaults, ranges, and precedence. All operations of the single `skill-finder` utility support `--index-path=PATH` and `--config=PATH`, also accepting the separate-value forms `--index-path PATH` and `--config PATH`. These options follow an explicit command and may appear before or after search query arguments and remain effective for redirected standard input. The [index selection contract](index-selection-contract.md) defines publication and encoder-selection behavior.
 
-Indexing and search settings are resolved by the same configuration loader. Operation selection does not choose another file, installation root or model cache. The [combined command contract](combined-command-options-proposal.md) defines the selected commands and default-search dispatch. The command contract defines indexing-only source overrides, index-file selection and the supported option scopes.
+Indexing and search settings are resolved by the same configuration loader. Operation selection does not choose another file, installation root or models folder. The [combined command contract](combined-command-options-proposal.md) defines the selected commands and default-search dispatch. The command contract defines indexing-only source overrides, index-file selection and the supported option scopes.
 
 ## Configuration and location precedence
 
@@ -20,7 +20,7 @@ Within a configuration source, an explicit `index.path` is more precise than the
 
 Resolve relative CLI values for both new options from the invocation's working directory. Resolve a relative `index.path` from the directory containing the configuration file that supplied it, including an explicit `--config` file. Retain this origin when combining settings. Do not search the working directory for configuration automatically. Executable-adjacent lookup uses the running binary's folder, independent of the working directory; every operation resolves this same configuration through the [unified utility contract](unified-utility-contract.md#configuration-and-locations).
 
-The configured or derived skills root selects source content and the default index location. `SKILL_ROOT` does not select a configuration file. Its effect on the model cache follows the selected index. Model-cache and runtime locations follow the [installation and storage contract](installation-and-storage.md).
+The configured or derived skills root selects source content and the default index location. `SKILL_ROOT` does not select a configuration file. `SKILL_ROOT` and the selected index do not change the models folder. The models folder follows `model.location` under [Model location](#model-location); runtime locations follow the [installation and storage contract](installation-and-storage.md).
 
 A configuration file that exists but cannot be parsed is a startup error with the message `The configuration file {path} cannot be read: {parser message} at line {line}, column {column}. Fix that line, or rename the file to start with defaults.` The utility does not fall back to defaults in that case. Missing optional adjacent files are not errors. An explicitly selected `--config` file must exist and be readable; a missing, unreadable or malformed file fails startup with its path and an actionable remedy, without silently loading another file instead. Empty path-option values and an empty `SKILL_ROOT` are invalid; an explicit empty `--description` is permitted to clear collection metadata; an unset variable contributes no value.
 
@@ -30,12 +30,20 @@ When no source supplies a nonempty `skills.root` or `SKILL_ROOT`, all operations
 
 ## Common sections
 
-The encoder is built into the application and has no configuration setting. The [embedding module](skill-indexer-embedding.md#application-owned-local-encoder) defines it.
+The encoder is built into the application and has no configuration setting. Only the folder that holds its files is configurable, through `model.location`. The [embedding module](skill-indexer-embedding.md#application-owned-local-encoder) defines it.
 
 | Section | Option | Allowed value and effect |
 | --- | --- | --- |
 | `skills` | `root` | Absolute skills repository path. An empty value contributes no root at that tier; if no source supplies a root, use "Skills root inference". |
 | `index` | `path` | Optional nonempty index-file path shared by all operations. Relative paths resolve from the file supplying this value. It overrides that source's root-derived default and participates in the location precedence above. `--index-path` overrides it. A selected missing or invalid finder index never falls back to another index. |
+
+## Model location
+
+| Section | Option | Allowed value and effect |
+| --- | --- | --- |
+| `model` | `location` | Optional nonempty path of the folder that holds the model files. All operations read it. Relative paths resolve from the folder of the configuration file that supplies the value. An absent value selects `models/` in the installation root, which is the folder beside the executable. A value that is present but empty is a mistake: the operation uses that default folder. Every operation except `search` also prints a warning once on standard error (`The setting model.location is empty, so the models folder {path} is used. Set a folder path, or remove the setting.`). `search` uses the default folder silently, because it never writes to standard error. |
+
+The models folder holds `{sanitised_model_name}/` model folders and the acquisition lock, as the [embedding module](skill-indexer-embedding.md#model-file-location-and-acquisition) defines. The value is resolved by setting, not by the root and index tiers above: the file named by `--config` supplies it first, then the merged executable-adjacent files (`skill-finder.local.toml` overrides `skill-finder.toml`), then the default. A present but empty value in the first source that sets the key selects the default folder, and the lower sources are not consulted. `--index-path`, `SKILL_ROOT` and `skills.root` have no effect on it. The folder need not exist when the setting is read. `build` and `rebuild` create it when they download the model. Search never creates it. A value that names an existing file, or a folder that cannot be created, is a startup error that names the setting and the path. The shipped configuration leaves `model.location` absent, so the default applies.
 
 The finder also consumes `output.max_results_default` and `output.language`, and ignores indexer-only discovery settings. The indexer validates its build settings before indexing. The finder compares the selected index identity with the built-in identity before searching. No operation substitutes another encoder.
 
@@ -65,7 +73,7 @@ Interface text has its own language setting, `output.language`, under the [local
 | --- | --- | --- |
 | `output` | `language` | Language code such as `en` or `pl`, or `auto`. `auto` or an absent value uses the next source. All operations read it. |
 
-The utility language is chosen in this order: `output.language`, the operating-system locale, then `en`. There is no command-line option or dedicated environment variable for it. Only English ships; the model understands English only, so semantic search is supported for English text. The [localization contract](localization-contract.md) defines the fallback rules.
+The utility language is chosen in this order: `output.language`, the operating-system locale, then `en`. There is no command-line option or dedicated environment variable for it. The shipped message catalogue is English. The [localization contract](localization-contract.md) defines the fallback rules and the boundary between messages and semantic search.
 
 ## Indexing command parameters
 
@@ -101,6 +109,10 @@ The indexer rejects exclusion patterns that escape the skills root. Invalid sett
 - Without a relevant explicit-file setting, `SKILL_ROOT` wins even when adjacent configuration supplies an `index.path` or another root.
 - With no higher-tier selector, adjacent `index.path` overrides its root-derived default. With no root or path setting at all, a binary at `{installation}/skill-finder.exe` selects `{installation}/skill-finder.index.sqlite`; indexing and search select the same file.
 - Changing the working directory changes resolution of relative CLI paths only; it does not change executable-derived defaults or paths relative to an already selected configuration file.
+- With no `model.location` in any source, every operation uses `models/` beside the executable, whatever the working directory, index file or `SKILL_ROOT`.
+- With `model.location = "../shared-models"` in the `--config` file, a relative path resolves from that file's folder and build, rebuild and search all use it. A `model.location` in `skill-finder.local.toml` overrides the one in `skill-finder.toml`.
+- An empty `model.location` in the `--config` file or in an adjacent file selects `models/` beside the executable (with the warning, except for `search`), even when a lower source sets a folder.
+- A `model.location` that names an existing file produces a startup error naming the setting and path.
 - Both equals and separate-value option forms select identical settings, including when the finder consumes redirected JSON. An invalid explicit config or selected index produces an error without fallback or file creation by the finder.
 
 Invocation root/all scope is defined by the [command contract](combined-command-options-proposal.md#indexed-skill-listing-and-search-scope). Search defaults to root-only and list defaults to all records. These command options remain effective with redirected search JSON.

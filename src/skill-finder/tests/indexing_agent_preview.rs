@@ -15,7 +15,7 @@ struct Fake;
 
 impl Embedder for Fake {
     fn embed(&mut self, _text: &str) -> Result<Vec<f32>, String> {
-        Ok(vec![2.0; 384])
+        Ok(vec![2.0; 768])
     }
 }
 
@@ -116,7 +116,7 @@ fn preview_of_an_up_to_date_index_does_nothing() {
     assert!(plan.add.is_empty() && plan.update.is_empty() && plan.remove.is_empty());
     assert_eq!(
         plan.model.as_deref(),
-        Some("ibm-granite/granite-embedding-small-english-r2")
+        Some("jinaai/jina-embeddings-v5-text-nano-retrieval")
     );
 }
 

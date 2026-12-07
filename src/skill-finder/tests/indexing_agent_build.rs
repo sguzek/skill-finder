@@ -22,7 +22,7 @@ impl Embedder for Fake {
         if self.fail {
             return Err("injected encoder failure".into());
         }
-        Ok(vec![self.calls as f32; 384])
+        Ok(vec![self.calls as f32; 768])
     }
 }
 

@@ -49,7 +49,7 @@ config-section-not-table = Wartość { $name } musi być tabelą. Popraw tę sek
 
 ## embed
 
-embed-query-failed = Lokalny model nie zdołał osadzić zapytania. Sprawdź pliki modelu w pamięci podręcznej, w folderze models obok wybranego indeksu.
+embed-query-failed = Lokalny model nie zdołał osadzić zapytania. Sprawdź pliki modelu w pamięci podręcznej, w folderze modeli (ustawienie model.location albo folder models obok pliku wykonywalnego).
 
 ## errors
 
@@ -82,13 +82,13 @@ errors-index-lock-busy = Na tym indeksie trwa już inne budowanie skill-finder (
 errors-model-lock-busy = Inne budowanie skill-finder pobiera model (plik blokady { $path }). Nic nie zmieniono. Poczekaj na jego zakończenie, a następnie uruchom polecenie ponownie.
 errors-unsupported-lock = System plików w { $path } nie obsługuje blokad plików, więc skill-finder nie może tu budować. Użyj --index-path, aby wybrać folder na dysku lokalnym.
 
-## granite
+## encoder
 
-granite-download-failed = Nie udało się pobrać lokalnego modelu { $model } do { $path }. Sprawdź dostęp do sieci i folder models obok wybranego indeksu.
-granite-cache-incomplete = Model { $model } w pamięci podręcznej ({ $path }) jest niekompletny. Przenieś niekompletną pamięć podręczną w inne miejsce i uruchom skill-finder build, aby pobrać model ponownie.
-granite-activation-failed = Nie można aktywować modelu { $model } z pamięci podręcznej w { $path }. Sprawdź pliki ONNX i tokenizatora albo przenieś pamięć podręczną w inne miejsce i uruchom skill-finder build.
-granite-runtime-path-missing = Ścieżka do pliku DLL środowiska ONNX Runtime jest niedostępna. Ustaw ORT_DYLIB_PATH albo umieść onnxruntime.dll obok pliku wykonywalnego.
-granite-runtime-load-failed = Nie udało się załadować biblioteki ONNX Runtime z { $path }. Ustaw ORT_DYLIB_PATH na zgodny plik DLL środowiska uruchomieniowego.
+encoder-download-failed = Nie udało się pobrać lokalnego modelu { $model } do { $path }. Sprawdź dostęp do sieci i folder modeli (ustawienie model.location albo folder models obok pliku wykonywalnego).
+encoder-cache-incomplete = Model { $model } w pamięci podręcznej ({ $path }) jest niekompletny. Przenieś niekompletną pamięć podręczną w inne miejsce i uruchom skill-finder build, aby pobrać model ponownie.
+encoder-activation-failed = Nie można aktywować modelu { $model } z pamięci podręcznej w { $path }. Sprawdź pliki ONNX i tokenizatora albo przenieś pamięć podręczną w inne miejsce i uruchom skill-finder build.
+encoder-runtime-path-missing = Ścieżka do pliku DLL środowiska ONNX Runtime jest niedostępna. Ustaw ORT_DYLIB_PATH albo umieść onnxruntime.dll obok pliku wykonywalnego.
+encoder-runtime-load-failed = Nie udało się załadować biblioteki ONNX Runtime z { $path }. Ustaw ORT_DYLIB_PATH na zgodny plik DLL środowiska uruchomieniowego.
 
 ## help
 
@@ -295,12 +295,13 @@ indexing-discovery-in-scope = { $message } w zakresie { $agent }
 
 ## indexing-embed
 
-indexing-embed-partial-cache-failed = Nie udało się usunąć niekompletnej lokalnej pamięci podręcznej modelu w { $path }: { $error }. Sprawdź dostęp do folderu modeli obok wybranego indeksu.
-indexing-embed-download-dir-failed = Nie udało się utworzyć folderu pobierania modelu w { $path }: { $error }. Sprawdź dostęp do folderu modeli obok wybranego indeksu.
-indexing-embed-download-move-failed = Nie udało się przenieść pobranego modelu do { $path }: { $error }. Sprawdź dostęp do folderu modeli obok wybranego indeksu.
+indexing-embed-partial-cache-failed = Nie udało się usunąć niekompletnej lokalnej pamięci podręcznej modelu w { $path }: { $error }. Sprawdź dostęp do folderu modeli.
+indexing-embed-download-dir-failed = Nie udało się utworzyć folderu pobierania modelu w { $path }: { $error }. Sprawdź dostęp do folderu modeli.
+indexing-embed-models-folder-failed = Nie można utworzyć folderu modeli { $path } wybranego przez { $setting }: { $error }. Ustaw { $setting } na folder, do którego możesz zapisywać, albo udostępnij ten folder do zapisu.
+indexing-embed-download-move-failed = Nie udało się przenieść pobranego modelu do { $path }: { $error }. Sprawdź dostęp do folderu modeli.
 indexing-embed-download-starting = Rozpoczęto pobieranie: { $model } ({ $repository })
 indexing-embed-download-completed = Zakończono pobieranie: { $model }; pamięć podręczna: { $path }
-indexing-embed-failure = Lokalny model nie osadził opisów umiejętności. Sprawdź pliki modelu w pamięci podręcznej, w folderze modeli obok wybranego indeksu.
+indexing-embed-failure = Lokalny model nie osadził opisów umiejętności. Sprawdź pliki modelu w pamięci podręcznej, w folderze modeli (ustawienie model.location albo folder models obok pliku wykonywalnego).
 
 ## indexing-index
 
@@ -660,6 +661,8 @@ settings-root-not-table = Główny element konfiguracji musi być tabelą TOML. 
 settings-section-not-table = Ustawienie { $setting } musi być w tabeli. Popraw tę sekcję w wybranym pliku konfiguracji.
 settings-string-required = Ustawienie { $setting } musi być tekstem. Popraw to ustawienie w wybranym pliku konfiguracji.
 settings-index-path-empty = Ustawienie index.path jest puste. Ustaw w nim ścieżkę pliku indeksu w wybranym pliku konfiguracji albo usuń ustawienie, aby użyć wartości domyślnej.
+settings-model-location-is-file = Ustawienie { $setting } wskazuje { $path }, a to jest plik. Ustaw w wybranym pliku konfiguracji ścieżkę folderu albo usuń ustawienie, aby użyć folderu models obok pliku wykonywalnego.
+settings-model-location-empty = Ustawienie { $setting } jest puste, więc używany jest folder modeli { $path }. Ustaw ścieżkę folderu albo usuń ustawienie.
 settings-cli-path-unresolved = Nie można ustalić ścieżki z wiersza poleceń na podstawie folderu wywołania. Sprawdź bieżący folder i uruchom narzędzie ponownie.
 settings-root-relative = Ustawienie skills.root musi być ścieżką bezwzględną, ale { $root } jest względna. Ustaw skills.root lub SKILL_ROOT na bezwzględną ścieżkę folderu.
 settings-selected-unreadable = Nie można odczytać jawnie wybranego pliku konfiguracji { $path }. Sprawdź uprawnienia i kodowanie pliku albo wybierz inny plik za pomocą --config PATH.

@@ -149,7 +149,7 @@ pub trait MigrateEnv {
 fn bundled_skill(executable_dir: &std::path::Path) -> Option<&std::path::Path> {
     executable_dir
         .parent()
-        .filter(|skill| executable_dir.ends_with("scripts") && skill.join("SKILL.md").is_file())
+        .filter(|skill| executable_dir.ends_with("bin") && skill.join("SKILL.md").is_file())
 }
 
 /// The folder that the bootstrap is copied from. Inside a skill package that is the package.

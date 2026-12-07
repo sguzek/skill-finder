@@ -48,7 +48,8 @@ fn fixture(root: &Path, path: &Path) -> (Manifest, Vec<SkillRecord>) {
 
 fn run_rebuild(index: &Path, extra: &[&str]) -> Output {
     let config = index.with_file_name("skill-finder.toml");
-    fs::write(&config, "").unwrap();
+    // The models folder is `models` beside this configuration file, in the index folder.
+    fs::write(&config, "[model]\nlocation = \"models\"\n").unwrap();
     Command::new(env!("CARGO_BIN_EXE_skill-finder"))
         .args(["rebuild", "--config"])
         .arg(config)
@@ -66,7 +67,7 @@ fn model_cache_stub(index: &Path) {
         index
             .parent()
             .unwrap()
-            .join("models/ibm-granite_granite-embedding-small-english-r2"),
+            .join("models/jinaai_jina-embeddings-v5-text-nano-retrieval"),
     )
     .unwrap();
 }
@@ -83,7 +84,7 @@ impl Embedder for Encoder {
         if self.fail {
             return Err("Injected encoder failure. Check the model.".into());
         }
-        Ok(vec![self.inputs.len() as f32; 384])
+        Ok(vec![self.inputs.len() as f32; 768])
     }
 }
 
@@ -120,11 +121,11 @@ fn rebuild_refreshes_the_reviewed_sources() {
         manifest.description.as_deref(),
         Some("Preserved collection")
     );
-    assert_eq!(manifest.embedding_parameters["dimensions"], 384);
+    assert_eq!(manifest.embedding_parameters["dimensions"], 768);
     assert_eq!(database::skill_ids(&index).unwrap(), ids);
     assert_eq!(records[0].description, "Audit Rust **code**");
     assert_eq!(records[0].embedding_text, "audit rust code");
-    assert_eq!(records[0].embedding, vec![1.0; 384]);
+    assert_eq!(records[0].embedding, vec![1.0; 768]);
     assert_eq!(records[1].agent.as_deref(), Some("codex"));
     assert!(records[1].nested && records[1].duplicate);
     let mut unchanged = Encoder::default();
@@ -250,7 +251,7 @@ fn reprocessed_old_rules_index_can_rank_searches_again() {
     let snapshot = skill_finder::snapshot::load_file(&index).unwrap();
     assert_eq!(snapshot.embedding_parameters, build_config.identity());
     assert_eq!(snapshot.records.len(), 3);
-    let fake_query = vec![1.0; 384];
+    let fake_query = vec![1.0; 768];
     let results =
         skill_finder::search::rank_query("beta", &fake_query, &snapshot.records, 1).unwrap();
     assert_eq!(results[0].name, "beta");

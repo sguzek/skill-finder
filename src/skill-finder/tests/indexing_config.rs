@@ -138,8 +138,8 @@ fn defaults_use_built_in_identity_and_inferred_root() {
     assert_eq!(
         cfg.identity(),
         serde_json::json!({
-            "model": "ibm-granite/granite-embedding-small-english-r2",
-            "dimensions": 384,
+            "model": "jinaai/jina-embeddings-v5-text-nano-retrieval",
+            "dimensions": 768,
             "preprocessing_version": 2,
         })
     );

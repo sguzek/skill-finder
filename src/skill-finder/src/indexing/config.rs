@@ -189,7 +189,7 @@ impl Config {
     ///
     /// A vector is reusable only when the index was made by the same model and text rules.
     pub fn identity(&self) -> Value {
-        crate::granite::identity()
+        crate::encoder::identity()
     }
 }
 
@@ -283,7 +283,7 @@ fn fill_default_excludes(skills: &mut FileSkills) {
     }
 }
 
-/// Adds the exclusions for the model folders, the executable folder, and the index and its
+/// Adds the exclusions for the models folder, the executable folder, and the index and its
 /// state folder.
 fn add_generated_exclusions(
     excludes: &mut Vec<String>,
@@ -291,10 +291,7 @@ fn add_generated_exclusions(
     root: &Path,
     index_path: &Path,
 ) {
-    for path in [
-        resolved.binary_dir.clone(),
-        index_path.parent().unwrap_or(Path::new(".")).join("models"),
-    ] {
+    for path in [resolved.binary_dir.clone(), resolved.models_folder.clone()] {
         add_path_exclusion(excludes, root, &path, true);
     }
     exclude_index_parent(excludes, root, index_path);
@@ -480,7 +477,7 @@ fn is_valid_depth(value: &toml::Value) -> bool {
     value.as_integer().is_some_and(|depth| depth >= 0)
 }
 impl Config {
-    /// Absolute target file. Its directory also contains the model cache.
+    /// Absolute target file.
     pub fn index_path(&self) -> PathBuf {
         self.output
             .clone()
@@ -793,6 +790,7 @@ mod refactor_tests {
             installation_root: PathBuf::from("/install"),
             inferred_root: inferred,
             binary_dir: PathBuf::from("/install/bin"),
+            models_folder: PathBuf::from("/install/bin/models"),
         }
     }
 

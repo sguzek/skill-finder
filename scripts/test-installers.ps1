@@ -6,11 +6,32 @@ $repo=Split-Path -Parent $PSScriptRoot
 $fixture=Join-Path $repo ('temp\installer-test-'+[guid]::NewGuid().ToString('N'))
 $install=Join-Path $fixture 'application with spaces'
 $skill=Join-Path $install 'skills/skill-finder'
-$application=Join-Path $skill 'scripts'
+$application=Join-Path $skill 'bin'
 $library=Join-Path $fixture 'skills library'
-$release=if($ReleaseDirectory) { (Resolve-Path -LiteralPath $ReleaseDirectory).Path } else { Join-Path $repo 'skills\skill-finder\scripts' }
+$release=if($ReleaseDirectory) { (Resolve-Path -LiteralPath $ReleaseDirectory).Path } else { Join-Path $repo 'skills\skill-finder\bin' }
 New-Item -ItemType Directory -Path $library -Force | Out-Null
-$installer=Join-Path $repo 'install.ps1'
+# The installer reads its distribution (notices, bootstrap, shipped models) from the folder that
+# holds the script. Each scenario runs a copy of the installer in its own small repository
+# fixture, so the checks do not depend on a models folder in the real working tree.
+$modelFolderName='jinaai_jina-embeddings-v5-text-nano-retrieval'
+function NewRepoCopy([string]$Name,[bool]$WithModel) {
+    $copy=Join-Path $fixture $Name
+    $bin=Join-Path $copy 'skills\skill-finder\bin'
+    New-Item -ItemType Directory -Path $bin -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $repo 'install.ps1'),(Join-Path $repo 'LICENSE') -Destination $copy
+    Copy-Item -LiteralPath (Join-Path $repo 'skills\skill-finder\SKILL.md') -Destination (Join-Path $copy 'skills\skill-finder')
+    foreach($notice in @('onnxruntime-LICENSE.txt','onnxruntime-ThirdPartyNotices.txt')) {
+        Copy-Item -LiteralPath (Join-Path $repo "skills\skill-finder\bin\$notice") -Destination $bin
+    }
+    if($WithModel) {
+        $model=Join-Path $bin "models\$modelFolderName"
+        New-Item -ItemType Directory -Path (Join-Path $model 'onnx') -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $model 'onnx\model.onnx'),'fake model weights')
+        [IO.File]::WriteAllText((Join-Path $model 'tokenizer.json'),'fake tokenizer')
+    }
+    return $copy
+}
+$installer=Join-Path (NewRepoCopy 'repo-without-model' $false) 'install.ps1'
 $existingIndex=Join-Path $library 'skill-finder.index.sqlite'
 [IO.File]::WriteAllText($existingIndex,'pre-existing index contents')
 $indexBefore=(Get-FileHash -LiteralPath $existingIndex).Hash
@@ -24,7 +45,7 @@ if (Get-ChildItem -LiteralPath $application -File -Filter '*.dll') {
 }
 $bootstrap = Get-Content -LiteralPath (Join-Path $skill 'SKILL.md') -Raw
 if((Get-FileHash -LiteralPath (Join-Path $skill 'LICENSE')).Hash -ne (Get-FileHash -LiteralPath (Join-Path $repo 'LICENSE')).Hash) { throw 'Bootstrap license differs.' }
-if(-not $bootstrap.Contains('scripts/skill-finder.exe')) { throw 'Bootstrap executable location was not set.' }
+if(-not $bootstrap.Contains('bin/skill-finder.exe')) { throw 'Bootstrap executable location was not set.' }
 if((Get-FileHash -LiteralPath "$application\skill-finder.exe").Hash -ne (Get-FileHash -LiteralPath "$release\skill-finder.exe").Hash) { throw 'Executable hash differs.' }
 & "$application\skill-finder.exe" --help | Out-Null
 if($LASTEXITCODE -ne 0) { throw 'Installed help failed.' }
@@ -47,6 +68,23 @@ $local=Join-Path $application 'skill-finder.local.toml'
 $rejected=$false
 try { & $installer -InstallRoot $install -SkillsRoot $library -ExecutablePath (Join-Path $release 'skill-finder.exe') -ReplaceConfig } catch { $rejected=$true }
 if(-not $rejected -or (Get-FileHash -LiteralPath $config).Hash -ne $before) { throw 'Local overlay replacement guard failed.' }
+# An earlier install keeps the executable in a scripts folder. Without a terminal the installer
+# leaves that folder alone. With -RenamePrevious it renames the folder and keeps its settings.
+foreach($caseName in @('keep','rename')) {
+    $previousScripts=Join-Path $fixture "previous-$caseName\skills\skill-finder\scripts"
+    New-Item -ItemType Directory -Path $previousScripts -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $release 'skill-finder.exe') -Destination $previousScripts
+    [IO.File]::WriteAllText((Join-Path $previousScripts 'skill-finder.toml'),'# old settings')
+}
+$keepRoot=Join-Path $fixture 'previous-keep'
+# A child process with piped input has redirected standard input, like a scripted install.
+$null | & pwsh -NoProfile -File $installer -InstallRoot $keepRoot -SkillsRoot $library -ExecutablePath (Join-Path $release 'skill-finder.exe') | Out-Null
+if($LASTEXITCODE -ne 0) { throw 'The noninteractive install failed.' }
+if(-not (Test-Path -LiteralPath "$keepRoot\skills\skill-finder\scripts") -or -not (Test-Path -LiteralPath "$keepRoot\skills\skill-finder\bin\skill-finder.exe")) { throw 'A noninteractive install must leave the previous scripts folder and install into bin.' }
+$renameRoot=Join-Path $fixture 'previous-rename'
+& $installer -InstallRoot $renameRoot -SkillsRoot $library -ExecutablePath (Join-Path $release 'skill-finder.exe') -RenamePrevious
+if(Test-Path -LiteralPath "$renameRoot\skills\skill-finder\scripts") { throw 'The previous scripts folder was not renamed.' }
+if(-not (Get-Content -LiteralPath "$renameRoot\skills\skill-finder\bin\skill-finder.toml" -Raw).Contains('# old settings')) { throw 'Renaming lost the previous settings.' }
 $missingExecutable=Join-Path $fixture 'missing.exe'
 $invalid=Join-Path $fixture 'must not be created'
 $rejected=$false
@@ -57,10 +95,23 @@ if((Get-FileHash -LiteralPath $existingIndex).Hash -ne $indexBefore -or
    (Test-Path -LiteralPath "$application\models") -or
    (Test-Path -LiteralPath "$library\models") -or
    (Test-Path -LiteralPath $selectedIndex)) { throw 'Placement modified index or model files.' }
+# A distribution that ships a models folder: the first install copies it beside the executable.
+$shippedInstaller=Join-Path (NewRepoCopy 'repo-with-model' $true) 'install.ps1'
+$shippedInstall=Join-Path $fixture 'shipped application'
+$shippedApplication=Join-Path $shippedInstall 'skills\skill-finder\bin'
+$shippedOutput=& $shippedInstaller -InstallRoot $shippedInstall -SkillsRoot $library -ExecutablePath (Join-Path $release 'skill-finder.exe')
+if(($shippedOutput -join "`n") -notmatch 'Placed model folder') { throw 'Placement did not report the copied model folder.' }
+$placedModel=Join-Path $shippedApplication "models\$modelFolderName"
+if((Get-Content -LiteralPath (Join-Path $placedModel 'onnx\model.onnx') -Raw) -ne 'fake model weights' -or
+   (Get-Content -LiteralPath (Join-Path $placedModel 'tokenizer.json') -Raw) -ne 'fake tokenizer') { throw 'The shipped model folder was not copied completely.' }
+if(Test-Path -LiteralPath "$placedModel.partial") { throw 'Placement left a partial model folder.' }
+# A second placement keeps the existing complete model folder.
+[IO.File]::WriteAllText((Join-Path $placedModel 'tokenizer.json'),'edited by the user')
+$shippedOutput=& $shippedInstaller -InstallRoot $shippedInstall -SkillsRoot $library -ExecutablePath (Join-Path $release 'skill-finder.exe')
+if(($shippedOutput -join "`n") -notmatch 'Kept existing model folder') { throw 'Repeat placement did not report the kept model folder.' }
+if((Get-Content -LiteralPath (Join-Path $placedModel 'tokenizer.json') -Raw) -ne 'edited by the user') { throw 'Repeat placement replaced an existing model folder.' }
 if ($ModelCacheDirectory) {
-    $indexDirectory = Split-Path -Parent $selectedIndex
-    New-Item -ItemType Directory -Path $indexDirectory | Out-Null
-    Copy-Item -LiteralPath (Resolve-Path -LiteralPath $ModelCacheDirectory).Path -Destination (Join-Path $indexDirectory 'models') -Recurse
+    Copy-Item -LiteralPath (Resolve-Path -LiteralPath $ModelCacheDirectory).Path -Destination (Join-Path $application 'models') -Recurse
     $sampleSkills = @{
         'concurrency-review' = 'Review Rust code for thread safety, data races, and locking problems.'
         'meeting-notes' = 'Summarize a meeting and record decisions and next steps.'
@@ -74,9 +125,6 @@ if ($ModelCacheDirectory) {
     & $finder build --summary
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $selectedIndex -PathType Leaf)) {
         throw 'Local build failed to publish the selected index.'
-    }
-    if (Test-Path -LiteralPath (Join-Path $application 'models')) {
-        throw 'Local build created a model cache beside the executable.'
     }
     $json = '{"query":"check Rust for threads and data races"}' | & $finder search | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $json.error -or $json.results.Count -ne 2 -or $json.results[0].skill_name -ne 'concurrency-review') {

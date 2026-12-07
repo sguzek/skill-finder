@@ -6,12 +6,12 @@ fn summary_texts_keep_their_english_text() {
         t!(
             msg::INDEXING_SUMMARY_BLOCK,
             model = "m",
-            dimension = "384",
+            dimension = "768",
             attempted = 3_usize,
             reused = 0_usize,
             timing = "n/a (no skills embedded)"
         ),
-        "Summary:\n  Model: m\n  Vector length: 384\n  Attempted skills: 3\n  Reused skills: 0\n  Indexing time per skill (batch-amortized, ms): n/a (no skills embedded)\n"
+        "Summary:\n  Model: m\n  Vector length: 768\n  Attempted skills: 3\n  Reused skills: 0\n  Indexing time per skill (batch-amortized, ms): n/a (no skills embedded)\n"
     );
     assert_eq!(t!(msg::INDEXING_SUMMARY_NOT_AVAILABLE), "n/a");
     assert_eq!(
@@ -69,7 +69,7 @@ fn publication_and_embed_texts_keep_their_english_text() {
             path = "/p",
             error = "e"
         ),
-        "The incomplete local model cache at /p could not be removed: e. Check access to the models directory beside the selected index."
+        "The incomplete local model cache at /p could not be removed: e. Check access to the models folder."
     );
     assert_eq!(
         t!(
@@ -77,7 +77,7 @@ fn publication_and_embed_texts_keep_their_english_text() {
             path = "/p",
             error = "e"
         ),
-        "The model download directory at /p could not be created: e. Check access to the models directory beside the selected index."
+        "The model download directory at /p could not be created: e. Check access to the models folder."
     );
     assert_eq!(
         t!(
@@ -85,11 +85,11 @@ fn publication_and_embed_texts_keep_their_english_text() {
             path = "/p",
             error = "e"
         ),
-        "The model download could not be moved to /p: e. Check access to the models directory beside the selected index."
+        "The model download could not be moved to /p: e. Check access to the models folder."
     );
     assert_eq!(
         t!(msg::INDEXING_EMBED_FAILURE),
-        "The local model could not embed the skill descriptions. Check the cached model files in the models directory beside the selected index."
+        "The local model could not embed the skill descriptions. Check the cached model files in the models folder (the model.location setting, or models beside the executable)."
     );
 }
 
@@ -162,8 +162,8 @@ fn index_texts_keep_their_english_text() {
         "The embedding batch returned the wrong number of vectors. Check the local model files and run skill-finder build."
     );
     assert_eq!(
-        t!(msg::INDEXING_INDEX_BAD_VECTOR, dimensions = 384_usize),
-        "The encoder must return 384 finite values for each skill. Check the local model files."
+        t!(msg::INDEXING_INDEX_BAD_VECTOR, dimensions = 768_usize),
+        "The encoder must return 768 finite values for each skill. Check the local model files."
     );
     assert_eq!(
         t!(msg::INDEXING_INDEX_INVALID_SNAPSHOT, reason = "bad."),

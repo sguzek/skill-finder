@@ -49,7 +49,7 @@ config-section-not-table = { $name } must be a table. Correct that section in sk
 
 ## embed
 
-embed-query-failed = The local model failed to embed the query. Check the cached model files in the models directory beside the selected index.
+embed-query-failed = The local model failed to embed the query. Check the cached model files in the models folder (the model.location setting, or models beside the executable).
 
 ## errors
 
@@ -82,13 +82,13 @@ errors-index-lock-busy = Another skill-finder build is already running on this i
 errors-model-lock-busy = Another skill-finder build is downloading the model (lock file { $path }). Nothing was changed. Wait for it to finish, then run again.
 errors-unsupported-lock = The file system at { $path } does not support file locks, so skill-finder cannot build here. Use --index-path to select a folder on a local disk.
 
-## granite
+## encoder
 
-granite-download-failed = The local model { $model } could not be downloaded to { $path }. Check network access and the models directory beside the selected index.
-granite-cache-incomplete = Cached model { $model } is incomplete at { $path }. Move the incomplete cache aside and run skill-finder build to reacquire it.
-granite-activation-failed = Cannot activate cached model { $model } at { $path }. Check the ONNX and tokenizer files, or move the cache aside and run skill-finder build.
-granite-runtime-path-missing = The ONNX Runtime DLL path is unavailable. Set ORT_DYLIB_PATH or place onnxruntime.dll beside the executable.
-granite-runtime-load-failed = The ONNX Runtime library at { $path } could not be loaded. Set ORT_DYLIB_PATH to a compatible runtime DLL.
+encoder-download-failed = The local model { $model } could not be downloaded to { $path }. Check network access and the models folder (the model.location setting, or models beside the executable).
+encoder-cache-incomplete = Cached model { $model } is incomplete at { $path }. Move the incomplete cache aside and run skill-finder build to reacquire it.
+encoder-activation-failed = Cannot activate cached model { $model } at { $path }. Check the ONNX and tokenizer files, or move the cache aside and run skill-finder build.
+encoder-runtime-path-missing = The ONNX Runtime DLL path is unavailable. Set ORT_DYLIB_PATH or place onnxruntime.dll beside the executable.
+encoder-runtime-load-failed = The ONNX Runtime library at { $path } could not be loaded. Set ORT_DYLIB_PATH to a compatible runtime DLL.
 
 ## help
 
@@ -182,7 +182,7 @@ help-common =
       Diagnostics:    <selected index file>.state/index.log
 
     Language:
-      Search:         the built-in model supports semantic search in English only. Write queries and skill descriptions in English.
+      Search:         the built-in model is multilingual. Queries and skill descriptions can use English, Polish, German, Spanish, Japanese, Simplified Chinese or Hindi, and each side can use a different language.
       Messages:       the program speaks English. For another language, put a skill-finder.<code>.ftl file in a locales folder beside the executable and set output.language to <code> in the configuration.
 
     Relative command-line paths use the current working directory.
@@ -304,12 +304,13 @@ indexing-discovery-in-scope = { $message } in scope { $agent }
 
 ## indexing-embed
 
-indexing-embed-partial-cache-failed = The incomplete local model cache at { $path } could not be removed: { $error }. Check access to the models directory beside the selected index.
-indexing-embed-download-dir-failed = The model download directory at { $path } could not be created: { $error }. Check access to the models directory beside the selected index.
-indexing-embed-download-move-failed = The model download could not be moved to { $path }: { $error }. Check access to the models directory beside the selected index.
+indexing-embed-partial-cache-failed = The incomplete local model cache at { $path } could not be removed: { $error }. Check access to the models folder.
+indexing-embed-download-dir-failed = The model download directory at { $path } could not be created: { $error }. Check access to the models folder.
+indexing-embed-models-folder-failed = The models folder { $path } selected by { $setting } cannot be created: { $error }. Set { $setting } to a folder that you can write to, or make this folder writable.
+indexing-embed-download-move-failed = The model download could not be moved to { $path }: { $error }. Check access to the models folder.
 indexing-embed-download-starting = Download starting: { $model } ({ $repository })
 indexing-embed-download-completed = Download completed: { $model }; cache: { $path }
-indexing-embed-failure = The local model could not embed the skill descriptions. Check the cached model files in the models directory beside the selected index.
+indexing-embed-failure = The local model could not embed the skill descriptions. Check the cached model files in the models folder (the model.location setting, or models beside the executable).
 
 ## indexing-index
 
@@ -655,6 +656,8 @@ settings-root-not-table = The configuration root must be a TOML table. Correct t
 settings-section-not-table = { $setting } must be in a table. Correct that section in the selected configuration file.
 settings-string-required = { $setting } must be a string. Correct that setting in the selected configuration file.
 settings-index-path-empty = index.path is empty. Set it to an index file path in the selected configuration file, or remove the setting to use the default.
+settings-model-location-is-file = { $setting } names { $path }, which is a file. Set it to a folder path in the selected configuration file, or remove the setting to use the models folder beside the executable.
+settings-model-location-empty = { $setting } is empty, so the models folder { $path } is used. Set a folder path, or remove the setting.
 settings-cli-path-unresolved = Cannot resolve a command-line path from the invocation directory. Check the current folder and run the utility again.
 settings-root-relative = skills.root must be an absolute path, but { $root } is relative. Set skills.root or SKILL_ROOT to an absolute folder path.
 settings-selected-unreadable = The explicitly selected configuration file { $path } cannot be read. Check file permissions and encoding, or select another file with --config PATH.

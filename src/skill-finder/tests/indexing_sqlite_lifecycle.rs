@@ -18,7 +18,7 @@ impl Embedder for Encoder {
         if self.fail {
             return Err("Injected encoder failure. Retry with a working encoder.".into());
         }
-        Ok(vec![1.0; 384])
+        Ok(vec![1.0; 768])
     }
 }
 

@@ -13,7 +13,7 @@ struct Fake;
 
 impl Embedder for Fake {
     fn embed(&mut self, _text: &str) -> Result<Vec<f32>, String> {
-        Ok(vec![2.0; 384])
+        Ok(vec![2.0; 768])
     }
 }
 

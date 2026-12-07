@@ -4,7 +4,7 @@
 
 This contract defines the **utility language**: the language of the text that `skill-finder` shows to a person (results of commands, errors, warnings, help, prompts and log messages). It covers interface text only. It is not the language of skills. The **description language** is the language in which skill descriptions and search queries are written. The utility language never changes search results, and the contract does not translate skill names or skill descriptions. Translation of skill text is a separate feature that the [configuration contract](config-contract.md#supported-agents) reserves for a later version.
 
-The built-in model (`ibm-granite/granite-embedding-small-english-r2`) understands English only. Semantic search is therefore supported for English descriptions and English queries only, whatever the utility language is. The global help and the help of every command state this.
+The global help and every command's help state that [semantic search](skill-finder-search.md#production-retrieval-method) supports matching queries and descriptions written in different languages.
 
 ## Language choice
 
@@ -20,7 +20,7 @@ There is no command-line option and no dedicated environment variable for the la
 
 The values `auto`, `C`, `POSIX` and an empty value mean no preference, so the utility uses the next source. A code such as `pl_PL.UTF-8` or `pl-PL` selects the language `pl`.
 
-A configured language (priority 1) that has no catalogue falls back to English and prints one warning for the invocation. A locale from the operating system (priority 2) that has no catalogue falls back to English without a warning. The warning goes to standard error for commands that write JSON, so standard output stays valid JSON.
+A configured language (priority 1) that has no catalogue falls back to English. Every command except `search` prints one warning for the invocation. `search` falls back silently, because it never writes to standard error. A locale from the operating system (priority 2) that has no catalogue falls back to English without a warning. The warning goes to standard error for commands that write JSON, so standard output stays valid JSON.
 
 The utility reads the command line before the configuration. The language from `output.language` therefore applies once the configuration is loaded. Help text, command-line errors and errors raised while the configuration loads use the operating-system locale, then English. This keeps `--help` working when the configuration file is damaged.
 
@@ -43,7 +43,7 @@ These items are stable contracts. Their text is the same in every language.
 - SQL.
 - Dates and times, which stay in RFC 3339 form.
 
-Skill search quality does not depend on the utility language. The model is English-only and skill text is not translated.
+Changing the utility language leaves the search inputs and ranking unchanged.
 
 ## Catalogue layout
 
@@ -94,6 +94,6 @@ The message text of a log record is localized. The record layout, the level name
 - A message missing in the selected language appears in English, and a message missing everywhere appears as its identifier.
 - A configured unavailable language gives one warning and English output. An unavailable operating-system locale gives English output without a warning.
 - `--lang` and `SKILL_FINDER_LANG` are not supported. `output.language` takes priority over the operating-system locale.
-- Global help and every command's help state that semantic search supports English only.
+- Global help and every command's help state that semantic search supports matching queries and descriptions written in different languages.
 - A test fails when a language lacks an identifier or a `$variable` that English has.
 - A test fails when new user-facing text is hard-coded in the source.

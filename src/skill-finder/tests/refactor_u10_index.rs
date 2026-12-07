@@ -28,7 +28,7 @@ impl Embedder for FakeEmbedder {
         {
             return Err("injected encoder failure".into());
         }
-        Ok(vec![self.calls as f32; 384])
+        Ok(vec![self.calls as f32; 768])
     }
 }
 
@@ -43,7 +43,7 @@ impl Embedder for LockProbe {
             let attempt = IndexLock::try_acquire(&self.state);
             self.saw_lock_held = Some(attempt.is_err());
         }
-        Ok(vec![2.0; 384])
+        Ok(vec![2.0; 768])
     }
 }
 
@@ -275,7 +275,7 @@ fn a_failed_vector_run_reports_the_length_of_a_good_vector() {
 
     assert!(build_with_stats(&cfg, &mut embedder, &mut stats).is_err());
 
-    assert_eq!(stats.vector_length, Some(384));
+    assert_eq!(stats.vector_length, Some(768));
 }
 
 #[test]

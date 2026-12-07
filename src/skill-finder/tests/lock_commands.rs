@@ -7,13 +7,17 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const UNSEEDED_CONFIG: &str = "# fixture with no registry seed\n";
+/// A configuration with no registry seed that puts the models folder in `shared-models`,
+/// beside the configuration file and away from the index folder.
+const UNSEEDED_CONFIG: &str =
+    "# fixture with no registry seed\n[model]\nlocation = \"shared-models\"\n";
 
 struct Run {
     root: tempfile::TempDir,
     config: PathBuf,
     index: PathBuf,
     state: PathBuf,
+    models: PathBuf,
 }
 
 impl Run {
@@ -21,14 +25,17 @@ impl Run {
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("config.toml");
         fs::write(&config, UNSEEDED_CONFIG).unwrap();
-        let index = root.path().join("index.sqlite");
-        let state = root.path().join("index.sqlite.state");
+        fs::create_dir(root.path().join("idx")).unwrap();
+        let index = root.path().join("idx").join("index.sqlite");
+        let state = root.path().join("idx").join("index.sqlite.state");
+        let models = root.path().join("shared-models");
         fs::write(&index, b"previous index").unwrap();
         Self {
             root,
             config,
             index,
             state,
+            models,
         }
     }
 
@@ -47,9 +54,8 @@ impl Run {
 
     fn model_siblings(&self) -> (PathBuf, PathBuf) {
         let folder = self
-            .root
-            .path()
-            .join("models/ibm-granite_granite-embedding-small-english-r2");
+            .models
+            .join("jinaai_jina-embeddings-v5-text-nano-retrieval");
         let partial = folder.with_extension("partial");
         fs::create_dir_all(&folder).unwrap();
         fs::create_dir(&partial).unwrap();
@@ -63,7 +69,7 @@ struct FixtureEmbedder;
 
 impl Embedder for FixtureEmbedder {
     fn embed(&mut self, _text: &str) -> Result<Vec<f32>, String> {
-        Ok(vec![1.0; 384])
+        Ok(vec![1.0; 768])
     }
 }
 
@@ -113,7 +119,7 @@ fn write_commands_back_off_before_cleaning_when_the_model_is_locked() {
     // A held model lock takes precedence over discovery, index validation and leftover cleanup.
     for operation in ["build", "rebuild"] {
         let run = Run::new();
-        let lock_path = run.root.path().join("models").join(".lock");
+        let lock_path = run.models.join(".lock");
         let _holder = hold(&lock_path);
         let leftover = run.state.join(".publication-TEST1234");
         fs::create_dir_all(&leftover).unwrap();

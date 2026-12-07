@@ -271,8 +271,8 @@ fn built_in_identity_contains_exactly_three_fields() {
     assert_eq!(
         config.identity(),
         serde_json::json!({
-            "model": "ibm-granite/granite-embedding-small-english-r2",
-            "dimensions": 384,
+            "model": "jinaai/jina-embeddings-v5-text-nano-retrieval",
+            "dimensions": 768,
             "preprocessing_version": 2
         })
     );
