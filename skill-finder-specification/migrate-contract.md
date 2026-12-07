@@ -344,7 +344,7 @@ Output is plain text on standard output. A real run groups its lines like the [d
 - Given `claude` and `codex` folders that hold byte-identical `review` folders, one `review` appears in the root, both agent copies are gone and `skill-finder` is installed in both agent folders.
 - If the two `review` folders differ in one file, the checklist shows two boxes. With both ticked, `<root>/.claude/review` and `<root>/.codex/review` exist and the agent folders no longer hold `review`. With only the `claude` box ticked, `<root>/review` holds Claude's copy and Codex's copy is untouched.
 - Migrating `claude` and `codex` when no skill name is shared leaves every skill in the global root and creates empty `<root>/.claude` and `<root>/.codex` folders. A dry run creates neither.
-- Agent-specific skills sit directly under the scope folder: `<root>/.claude/review/SKILL.md`.
+- Agent-specific skills sit directly under the scope folder: `<root>/.claude/review/SKILL.md`, never `<root>/.claude/skills/review/SKILL.md`.
 - A skill folder that differs only by an extra reference file is classified as differing.
 - `--dry-run` produces the plan for all skills, exits with code 0 and leaves every file, folder, configuration file and index byte-identical, with no lock, temporary folder or model file created.
 - The dry-run text report has the seven stages in order, prints each source folder once per group and no path per skill line, and no line is longer than 78 columns.
