@@ -30,7 +30,9 @@ pub(crate) const BATCH_SIZE: usize = 32;
 
 // Pin the benchmarked export so rebuilding with the same identity cannot change embedding spaces.
 const REVISION: &str = "1dc7835ba0cb9c76a3618d0bf0c427c97671b3c8";
-/// Longest text, in tokens, that the model reads. Longer text is cut by the tokenizer.
+/// Longest text, in tokens, that the model reads. Longer text is cut off before it
+/// reaches the network. (The tokenizer is the small part of the model bundle that
+/// turns text into the numbers the network reads, and it runs inside this program.)
 const MAX_TOKENS: usize = 8192;
 // File names inside the pinned repository. The model weights are stored in a second file
 // (`EXTERNAL_DATA`) next to the graph.

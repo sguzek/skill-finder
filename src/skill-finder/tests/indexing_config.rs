@@ -478,7 +478,7 @@ fn explicit_config_is_required_and_does_not_load_its_sibling_local_file() {
 
 #[test]
 fn empty_environment_root_is_rejected() {
-    // An explicitly empty SKILL_ROOT is invalid instead of silently enabling inference.
+    // An explicitly empty SKILL_ROOT is invalid and never enables inference silently.
     let temp = TempDir::new();
     let binary = temp.path().join("bin/skill-finder.exe");
     fs::create_dir_all(binary.parent().unwrap()).unwrap();

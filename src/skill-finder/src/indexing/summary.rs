@@ -24,8 +24,8 @@ impl RebuildStats {
     /// Add one embedding batch to the totals.
     ///
     /// The model embeds many skills per call, so only the batch time is known. The time is
-    /// shared evenly between the skills. The totals keep the sum, not the average of batch
-    /// averages, so the final mean is correct when the batches have different sizes.
+    /// shared evenly between the skills. The totals keep the sum of all times,
+    /// so the final mean is correct when the batches have different sizes.
     pub fn record_batch(&mut self, elapsed: Duration, inputs: usize) {
         if inputs == 0 {
             return;

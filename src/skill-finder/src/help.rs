@@ -1,6 +1,6 @@
 //! Pure plain-text command help and help-flag recognition.
 //!
-//! Help is built from data, not written as one long text. The `OPTIONS` table below is the
+//! Help is built from data. The `OPTIONS` table below is the
 //! single list of every option: its name, whether it takes a value and which commands accept
 //! it. Both the help page and the argument parser in `cli` read this table. If the two used
 //! separate lists, the help could promise an option that the parser rejects.
@@ -293,7 +293,7 @@ fn shortcut_command(word: &str) -> Result<Option<&'static str>, String> {
 /// Return the canonical help topic selected by a leading command or unique shortcut.
 ///
 /// `None` selects the global help. An ambiguous word also gives `None` here. Its error is
-/// reported by the command parser, not by help.
+/// reported by the command parser.
 pub fn topic(args: &[String]) -> Option<&str> {
     args.first()
         .and_then(|word| resolve_command(word).ok().flatten())

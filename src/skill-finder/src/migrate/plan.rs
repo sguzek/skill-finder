@@ -494,7 +494,7 @@ pub enum Outcome {
     Failed,
 }
 
-/// What a note in the report is about. Notes carry data, not text, so the report can be
+/// What a note in the report is about. Notes carry data, so the report can be
 /// translated when it is shown.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum NoteKind {

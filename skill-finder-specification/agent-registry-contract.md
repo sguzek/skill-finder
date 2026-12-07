@@ -157,7 +157,7 @@ These folders belong to tools that are not agents and are never examined. Steps 
 
 `.git`, `.ssh`, `.gnupg`, `.config` (examined only one level down, as above), `.cache`, `.local`, `.npm`, `.pnpm-store`, `.yarn`, `.bun`, `.deno`, `.nvm`, `.volta`, `.vscode`, `.vscode-insiders`, `.vscode-server`, `.idea`, `.vs`, `.cargo`, `.rustup`, `.docker`, `.gradle`, `.m2`, `.nuget`, `.dotnet`, `.azure`, `.aws`, `.kube`, `.minikube`, `.terraform.d`, `.pyenv`, `.conda`, `.virtualenvs`, `.pki`, `.android`, `.jupyter`, `.ipython`, `.matplotlib`, `.streamlit`, `.ollama`, `.oh-my-zsh`, `.vim`, `.omnisharp`, `.templateengine`, `.openjfx`, `.gitkraken`, and names starting with `.IntelliJIdea`, `.PyCharm`, `.zsh` or `.bash`.
 
-This is a fixed guard list of non-agent tools. It is not an agent list and does not limit which agents can be configured.
+This is a fixed guard list of non-agent tools. It does not limit which agents can be configured.
 
 ### Never candidates
 

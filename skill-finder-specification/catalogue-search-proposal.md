@@ -55,7 +55,7 @@ The proposed request fields extend an individual JSON search object. Existing qu
 | `catalogues: ["software", "business"]` | Search exactly the named catalogues. Reject unknown names and an empty list; repeated names select a catalogue once. |
 | `area: "building reliable software and automated tests"` | Semantically compare this text with configured catalogue descriptions and search the selected catalogues. The search query itself does not implicitly filter catalogues. |
 
-`catalogues` and `area` are mutually exclusive. Reject non-string catalogue names, an empty or non-text area, and selectors supplied without configured catalogue definitions. Do not silently substitute all catalogues when explicit selection fails. Semantic selection must use meanings expressed in the descriptions, rather than only literal substring matching against catalogue names.
+`catalogues` and `area` are mutually exclusive. Reject non-string catalogue names, an empty or non-text area, and selectors supplied without configured catalogue definitions. Do not silently substitute all catalogues when explicit selection fails. Semantic selection must use meanings expressed in the descriptions.
 
 Plain command-line queries such as `skill-finder "request one" "request two"` search all configured catalogues. JSON on stdin supplies exact catalogue names or a loosely described area, with independent selectors permitted on each batch entry. A string batch entry has no selector and therefore uses the default selection.
 

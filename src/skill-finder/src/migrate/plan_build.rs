@@ -100,7 +100,7 @@ pub struct Prepared {
 
 /// Fail when no root was given and none can be inferred from an existing index.
 ///
-/// The executable folder is not a safe default. Moving the skills of a user there by accident
+/// The executable folder is an unsafe default. Moving the skills of a user there by accident
 /// is hard to undo, so a fresh run must name the root.
 fn check_established(request: &MigrateRequest, resolved: &Resolved) -> Result<(), MigrateError> {
     let established =
@@ -832,7 +832,7 @@ fn build_actions(
 /// Preview of the closing build. It uses no model, so a dry run stays cheap and offline.
 ///
 /// If nothing changes on disk, no build runs. If the preview itself fails, the plan carries a
-/// warning and the plain state of the index file instead of stopping.
+/// warning and the plain state of the index file, and planning goes on.
 fn index_plan(
     ctx: &Ctx<'_>,
     plans: &[SkillPlan],
@@ -900,8 +900,8 @@ fn planned_skill(plan: &SkillPlan) -> Option<crate::indexing::index::PlannedSkil
 
 /// A copy of the resolution whose root and index match the plan.
 ///
-/// The closing build must use the root and index that the plan chose, not what the settings
-/// alone would give.
+/// The closing build must use the root and index that the plan chose.
+/// The settings alone could give other values.
 pub fn resolved_for(resolved: &Resolved, root: &Path, index: &Path) -> Resolved {
     let mut copy = resolved.clone();
     copy.root = root.to_path_buf();
@@ -1073,7 +1073,7 @@ fn agent_warnings(prepared: &Prepared, env: &dyn MigrateEnv) -> Vec<Warning> {
         .collect()
 }
 
-/// Text for an agent that was found automatically, not listed in configuration.
+/// Text for an agent that discovery found automatically.
 fn discovered_message(agent: &AgentFolder, env: &dyn MigrateEnv) -> String {
     let relative = env
         .profile_dir()

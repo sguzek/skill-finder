@@ -37,7 +37,7 @@ pub fn rows(prepared: &Prepared) -> Result<Vec<ChecklistRow>, MigrateError> {
 
 /// The rows of one skill name. The shape depends on how the copies compare.
 ///
-/// `explicit` is true for `--skill-source` runs, where a holder is a folder and not an agent,
+/// `explicit` is true for `--skill-source` runs, where a holder is a folder,
 /// so the label must say so.
 fn group_rows(
     name: &str,

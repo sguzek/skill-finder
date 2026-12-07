@@ -667,7 +667,7 @@ fn embedding_failure(
 
 /// Embed the records that need it, in batches, and collect `(path, error)` for each failure.
 ///
-/// Failures are collected, not returned at the first one, so the log lists every failed skill.
+/// Failures are collected so the log lists every failed skill.
 fn embed_pending(
     records: &mut [SkillRecord],
     pending: &[usize],

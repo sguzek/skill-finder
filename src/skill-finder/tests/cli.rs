@@ -187,7 +187,7 @@ fn descriptions_remain_freeform_and_allow_empty_values() {
 
 #[test]
 fn zero_discovery_depth_means_unlimited() {
-    // Zero is a valid discovery setting rather than an argument error.
+    // Zero is a valid discovery setting.
     assert_eq!(
         parse(&["build", "--discovery-depth", "0"], false)
             .unwrap()

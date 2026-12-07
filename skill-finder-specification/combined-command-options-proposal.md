@@ -17,13 +17,13 @@ The `rebuild` command re-reads the skills already indexed and never discovers or
 
 ## Default search and input dispatch
 
-When no command and no option is supplied, select `search`. Bare query arguments therefore support `skill-finder "python code review"`; with redirected stdin, `skill-finder` accepts the existing JSON object or nonempty array. Selecting default search without any query produces the existing missing-query error, rather than rebuilding, prompting or guessing a query.
+When no command and no option is supplied, select `search`. Bare query arguments therefore support `skill-finder "python code review"`; with redirected stdin, `skill-finder` accepts the existing JSON object or nonempty array. Selecting default search without any query produces the existing missing-query error.
 
 When options are supplied, require an explicit command: for example, `skill-finder search "python code review" --debug`. Options without a command fail with an actionable argument error directing the caller to the appropriate command. The top-level `--help`/`-h` request remains a help operation and does not require a command.
 
 Resolve an explicit command before interpreting redirected stdin. Maintenance commands run even when stdin is redirected. The exception is the interactive checklist or confirmation of `migrate`, which needs a terminal; with redirected stdin it fails with an argument error naming `--regex`, `--dry-run`, `--no-confirm` and, for the rebuild question, `--force-rebuild` as remedies and never reads the redirected input. For search, JSON stdin overrides positional queries and search-request flags, while configuration/index selectors remain effective. Each positional query remains independent; quote a multiword query to keep it together. Literal queries equal to command names use explicit search, for example `skill-finder search stats`.
 
-One invocation selects one command. Options unsupported by that command fail before model initialization or mutation. Command names encountered after `search` are query text, not a second operation. Search responses follow the JSON batch and debug contracts.
+One invocation selects one command. Options unsupported by that command fail before model initialization or mutation. Command names encountered after `search` are query text. Search responses follow the JSON batch and debug contracts.
 
 ## Common options
 
@@ -55,13 +55,13 @@ Builds use the built-in encoder and preparation defined in the [embedding contra
 
 ## Indexed skill listing and search scope
 
-`list` reads the selected validated index with the same location precedence and read-only access as search. It lists every indexed record by default; `--all` explicitly selects that scope. `--root-only` selects records whose stored `nested` flag is false. Search defaults to root-only; `search --all` includes nested records. These flags are mutually exclusive, repeatable identical selections are accepted, and unsupported command scopes fail before configuration. Search scope is invocation-wide, including redirected JSON, batches and debug. It is not an embedding-identity setting or a persisted configuration value.
+`list` reads the selected validated index with the same location precedence and read-only access as search. It lists every indexed record by default; `--all` explicitly selects that scope. `--root-only` selects records whose stored `nested` flag is false. Search defaults to root-only; `search --all` includes nested records. These flags are mutually exclusive, repeatable identical selections are accepted, and unsupported command scopes fail before configuration. Search scope is invocation-wide, including redirected JSON, batches and debug. It applies to the invocation only.
 
 Filter search candidates before literal priority, score ordering and each request's result cap; preserve existing ordering/merging within that scope. Nested exact-name matches are eligible only with `--all`. Validate the full original index independently of the visibility filter, including when no visible records remain.
 
 Without `--verbose`, `list` writes only names, one per record per line. With `--verbose`, write a tab-separated header `skill`, `description`, `type`, `file`, `agent`, followed by those five fields for every selected record. Type is `root` or `nested` from stored metadata, relative to the record's scope; file is the stored absolute path; agent is `global` or the agent name from the record's scope. Escape backslash, tab, CR and LF in text fields as `\\`, `\t`, `\r`, `\n` so each record stays on one line. Preserve distinct-file records with duplicate names. Sort by name then file in byte order. No result limit or search similarity ranking applies.
 
-`list '[AB]*'` applies a case-insensitive whole-name wildcard using the existing glob syntax. `list --regex '^[AB]'` applies a case-insensitive regular-expression name match, with normal regex anchoring rules and supported inline flags. Quote patterns to prevent shell expansion. Only names are filtered, not descriptions or paths. One wildcard pattern or one regex is allowed per invocation; combining the two is an argument error. Invalid patterns fail with an actionable argument error before configuration or index access. No match produces empty names-only output or just the verbose header, with success and empty stderr.
+`list '[AB]*'` applies a case-insensitive whole-name wildcard using the existing glob syntax. `list --regex '^[AB]'` applies a case-insensitive regular-expression name match, with normal regex anchoring rules and supported inline flags. Quote patterns to prevent shell expansion. Only names are filtered. One wildcard pattern or one regex is allowed per invocation; combining the two is an argument error. Invalid patterns fail with an actionable argument error before configuration or index access. No match produces empty names-only output or just the verbose header, with success and empty stderr.
 
 Regex name filtering supports positive/negative lookahead, lookbehind and backreferences through a portable Rust engine. Existing case-insensitive matching, inline flags, anchoring and wildcard behavior remain applicable. For example, `^(?!al).*` excludes the prefix `al`, while `^(?![aAlL]).*` excludes names whose first letter is `a` or `l`. Invalid syntax remains an argument error before configuration access. Set a per-name backtracking limit of 1,000,000. A runtime regex evaluation failure stops listing with a nonzero error directing the caller to simplify the expression; it must not silently omit records or print a partial result/header. Evaluate every selected candidate successfully before rendering output.
 
@@ -82,7 +82,7 @@ An index can hold **global** skills and **agent-specific** skills, which come fr
 
 ## Index description
 
-`build` and `rebuild` accept `--description TEXT` and `--description=TEXT`. The value is free-form UTF-8 text describing the skill collection covered by the selected index. Retain its supplied text; it is application metadata, not an embedding input or role parameter.
+`build` and `rebuild` accept `--description TEXT` and `--description=TEXT`. The value is free-form UTF-8 text describing the skill collection covered by the selected index. Retain its supplied text; it is application metadata only.
 
 For a new index with no explicit description, store `Global repository of all skills installed at {source root}`, substituting the absolute root actually indexed, including an invocation-only `--skills-root` override. An existing index keeps its saved description when the option is omitted. An explicitly supplied value replaces the saved text; an explicit empty string clears it. `rebuild` keeps the saved description unless `--description` is given; it never creates a new index.
 

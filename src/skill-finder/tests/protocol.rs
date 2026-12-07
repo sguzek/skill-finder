@@ -306,7 +306,7 @@ fn command_debug_flag_is_accepted_in_bare_and_search_forms() {
 
 #[test]
 fn repeated_debug_flag_is_rejected_with_actionable_error() {
-    // Repeating a boolean flag gives a specific correction instead of silently accepting it.
+    // Repeating a boolean flag gives a specific correction.
     let args = vec!["search", "code review", "--debug", "--debug"]
         .into_iter()
         .map(String::from)

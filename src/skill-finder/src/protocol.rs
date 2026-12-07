@@ -251,7 +251,7 @@ pub fn error_response(message: &str) -> String {
 
 /// The shared JSON shape for a search error: an object with one `error` field.
 ///
-/// It is returned as a value, not text, so the caller can print it compact or indented.
+/// It is returned as a value so the caller can print it compact or indented.
 pub(crate) fn error_value(message: &str) -> Value {
     serde_json::json!({ "error": message })
 }
@@ -301,7 +301,7 @@ fn parse_top_n(value: Option<&Value>, default: usize) -> Result<usize, String> {
     Ok(count as usize)
 }
 
-/// Reads the optional `debug` field. It must be a real boolean, not the text `"true"`.
+/// Reads the optional `debug` field. It must be a real boolean. The text `"true"` is rejected.
 fn parse_json_debug(value: Option<&Value>) -> Result<bool, String> {
     let Some(value) = value else {
         return Ok(false);

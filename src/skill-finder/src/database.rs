@@ -314,7 +314,7 @@ pub(crate) fn register_vec(path: &Path) -> Result<(), String> {
     // `unsafe` is needed because SQLite's registration function takes a raw C function
     // pointer. The `sqlite_vec` crate exports its entry point with a plain pointer type, so a
     // cast to the expected C signature is required. It is safe here because that entry point
-    // really has this signature and is compiled into this program, not loaded from outside.
+    // really has this signature and is compiled into this program itself.
     static REGISTERED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let ok = *REGISTERED.get_or_init(|| unsafe {
         type ExtensionInit = unsafe extern "C" fn(

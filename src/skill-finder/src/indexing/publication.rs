@@ -45,7 +45,7 @@ impl std::fmt::Display for LockError {
     }
 }
 
-// The lock belongs to the operating system, not to the file. The system frees it when the
+// The operating system owns the lock and frees it when the
 // owner process ends, even after a crash. A leftover `.lock` file therefore never blocks a run.
 /// Owns the exclusive publication lock until dropped.
 #[derive(Debug)]

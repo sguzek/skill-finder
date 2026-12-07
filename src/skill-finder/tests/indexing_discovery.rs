@@ -182,7 +182,7 @@ fn exclusion_prunes_and_include_directory_bypasses_depth() {
 
 #[test]
 fn included_directory_is_a_leaf_even_when_it_is_inside_depth() {
-    // Inclusion selects only that folder's own skill, not descendants.
+    // Inclusion selects only that folder's own skill.
     let root = TempDir::new().unwrap();
     write_skill(root.path(), "selected", "selected", "included");
     write_skill(root.path(), "selected/child", "child", "must not appear");

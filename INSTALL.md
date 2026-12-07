@@ -14,7 +14,7 @@ Source builds need Rust and native C/C++ build tools. Linux also needs the devel
 
 On Linux and macOS, the shell wrapper runs Cargo from `src/skill-finder`. Build separately for each target architecture.
 
-The locked non-Windows dependencies enable ONNX Runtime archive acquisition during compilation. Their archive table includes Linux GNU x64/ARM64 and Apple Silicon; it has no Intel macOS archive. Intel macOS and other unsupported archive targets require a compatible locally built ONNX Runtime, selected with `ORT_LIB_PATH` before Cargo runs. This is a separate native dependency build, not a guarantee of support for every target. Native Linux/macOS application builds have not been executed in the Windows validation environment; the shell installers have fixture-based placement checks.
+The locked non-Windows dependencies enable ONNX Runtime archive acquisition during compilation. Their archive table includes Linux GNU x64/ARM64 and Apple Silicon; it has no Intel macOS archive. Intel macOS and other unsupported archive targets require a compatible locally built ONNX Runtime, selected with `ORT_LIB_PATH` before Cargo runs. This is a separate native dependency build. Support depends on each target. Native Linux/macOS application builds have not been executed in the Windows validation environment; the shell installers have fixture-based placement checks.
 
 The Windows x64 executable includes ONNX Runtime and the Visual C++ runtime. Using the executable requires no companion DLLs or separately installed Visual C++ Redistributable. The first local index build still downloads and caches the embedding model.
 

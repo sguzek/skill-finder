@@ -46,7 +46,7 @@ impl From<i64> for Arg {
 }
 
 // Sizes and counts arrive as `usize` or `u64`. The catalogue has one number type (`i64`).
-// A value too large to fit is clamped instead of failing, because a message must never panic.
+// A value too large to fit is clamped, because a message must never panic.
 impl From<usize> for Arg {
     fn from(value: usize) -> Self {
         Self::Int(i64::try_from(value).unwrap_or(i64::MAX))

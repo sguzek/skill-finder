@@ -186,7 +186,7 @@ fn read_rejects_empty_skill_text_fields() {
 
 #[test]
 fn read_rejects_non_utc_build_times() {
-    // Build timestamps must express UTC, not merely parse as RFC3339.
+    // Build timestamps must express UTC and parse as RFC3339.
     assert!(
         mutate_snapshot(|connection| {
             connection

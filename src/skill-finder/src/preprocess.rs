@@ -56,7 +56,7 @@ pub fn normalize(input: &str) -> String {
 }
 
 /// Drops a leading `---` block (at most 49 lines of metadata). An unclosed block is not
-/// front matter, so the input is returned unchanged rather than losing the whole file.
+/// front matter, so the input is returned unchanged and no text is lost.
 fn remove_frontmatter(input: &str) -> &str {
     let mut lines = input.split_inclusive('\n');
     if lines
@@ -165,7 +165,7 @@ fn remove_emphasis_markers(line: &str) -> String {
     line.chars().filter(|&ch| ch != '*' && ch != '_').collect()
 }
 
-/// Turns `[text](target)` into `text`. The target is a path or address, not prose.
+/// Turns `[text](target)` into `text`. The target is a path or address, so it is dropped.
 /// A bracket without a full link is kept as written.
 fn remove_markdown_links(input: &str) -> String {
     let mut out = String::with_capacity(input.len());

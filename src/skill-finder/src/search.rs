@@ -34,8 +34,8 @@ pub struct SearchResult {
 
 /// Ranks every record by cosine similarity, then applies the requested result cap.
 ///
-/// Any bad vector (wrong size, non-finite number) is an error and not a skipped record: a
-/// damaged index should be seen, not hidden.
+/// Any bad vector (wrong size, non-finite number) is an error: a
+/// damaged index should be seen.
 pub fn rank(
     query: &[f32],
     records: &[crate::snapshot::SkillRecord],

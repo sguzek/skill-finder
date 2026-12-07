@@ -6,7 +6,8 @@
 //! reasons are in the migrate contract, section "Candidate skills".
 //!
 //! It also computes the folder digest. Two skill copies are "identical" only if every file in
-//! the folder matches, not just `SKILL.md`. The digest is what makes that comparison cheap.
+//! the folder matches, including every script and reference file. The digest is what makes
+//! that comparison cheap.
 //!
 //! It only reads. It must never move, copy, change or delete anything, because a dry run
 //! uses it and a dry run must leave the disk untouched.
@@ -78,7 +79,7 @@ pub enum Status {
     Movable,
     /// An invalid skill, with its failure codes.
     Invalid(Vec<ValidationCode>),
-    /// A link or junction, or a folder that holds one. Its owner manages it, not `migrate`.
+    /// A link or junction, or a folder that holds one. Its owner manages it.
     Link {
         /// Finished text that says why the link is left alone.
         reason: String,
@@ -113,7 +114,7 @@ pub struct Candidate {
 }
 
 /// Names that are never candidates and count as kept. They are agent-owned folders, such as
-/// `.system`, not user skills.
+/// `.system`.
 fn is_kept_name(name: &str) -> bool {
     name.starts_with('.') || matches!(name, "plugins" | "commands" | "prompts")
 }
@@ -299,7 +300,7 @@ pub fn walk(
 /// Folder digest: MD5 over the sorted (relative path, file MD5) list.
 ///
 /// The map is sorted, so the same files always give the same digest. A changed script or
-/// reference file changes the digest, not only a changed `SKILL.md`.
+/// reference file or `SKILL.md` changes the digest.
 pub fn digest_of(files: &BTreeMap<String, String>) -> String {
     let mut text = String::new();
     for (path, md5) in files {

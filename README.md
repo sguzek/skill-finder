@@ -149,7 +149,7 @@ skill-finder rebuild --summary
 skill-finder search --help
 ```
 
-Quote multiword queries and patterns. A positional wildcard matches whole skill names; `--regex` supports lookahead, lookbehind, and backreferences. Without `--verbose`, list output contains names only. Wildcards and regular expressions filter names, not descriptions or file contents.
+Quote multiword queries and patterns. A positional wildcard matches whole skill names; `--regex` supports lookahead, lookbehind, and backreferences. Without `--verbose`, list output contains names only. Wildcards and regular expressions filter names only.
 
 Search accepts JSON input for agents:
 
@@ -292,16 +292,22 @@ This approach was chosen to support task-oriented discovery without requiring us
 
 On the project's 77 development cases, Hit@1 was 87.3% for Granite and 71.8% for BGE-small. The test used 204 skill records and provisional, assistant-authored relevance labels. [Benchmark and limitations](skill-finder-specification/encoder-benchmark-information.md#second-benchmark-granite-selection)
 
+### Optional handling of long descriptions
+
+The built-in model reads up to 8,192 tokens of a description (a token is a word or a piece of a word, so this is several thousand words). The indexer adds no length limit of its own. Many skill tools and the common skill format keep a description short, around a thousand characters, and a tool that loads skills directly may cut or reject more. A longer description is harmless to such a tool, and skill-finder embeds all of it, up to the model limit.
+
+This is a side effect of how the model works. If you need more room to say when a skill applies, such as extra task wording, synonyms or typical requests, skill-finder can use it. Write the description so that it stays valid for the standard skill format, and keep the skill working with other tools when the description is short. Text beyond the model limit is ignored by search.
+
 ## Potential weaknesses
 
 | Weakness                           | Consequence and practical response                                                                                                                                                                                                                            |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Retrieval is not a trust check     | A relevant skill can contain malicious or inappropriate instructions. Review sources, preserve the host's instruction hierarchy, and enforce tool permissions outside the finder. Descriptions can also be manipulated to attract retrieval.                  |
+| Retrieval and trust                | A relevant skill can contain malicious or inappropriate instructions. Review sources, preserve the host's instruction hierarchy, and enforce tool permissions outside the finder. Descriptions can also be manipulated to attract retrieval.                  |
 | Description quality limits recall  | Missing, vague, outdated, or truncated descriptions can hide useful capabilities. Write clear descriptions and check known tasks against the index; use `list` or literal names when appropriate. Full skill bodies are not searched semantically.            |
-| Similarity is not suitability      | Related wording can surface the wrong domain, and the finder can return nearest candidates even when none is useful. Scores are not confidence probabilities or approval signals. Inspect descriptions and instructions and accept that no candidate may fit. |
+| Similarity and suitability         | Related wording can surface the wrong domain, and the finder can return nearest candidates even when none is useful. Scores rank candidates by similarity. Inspect descriptions and instructions and accept that no candidate may fit. |
 | English and domain bias            | The encoder is English-focused. Other languages, specialist terminology, and ambiguous requests can rank poorly. Supply task context and evaluate representative requests from the actual library.                                                            |
 | Small evaluation set               | Development results can overstate general quality. Maintain independently reviewed examples, including distractors and tasks for which no skill should be chosen. The benchmark does not measure agent outcomes or poisoning resistance.                      |
-| Fixed result and scope choices     | A low result limit can omit the useful skill; a large one can reintroduce context clutter. Root-only search hides nested skills unless `--all` is used. Load selected instructions rather than every match.                                                   |
+| Fixed result and scope choices     | A low result limit can omit the useful skill; a large one can reintroduce context clutter. Root-only search hides nested skills unless `--all` is used. Load only the selected instructions.                                                   |
 | Stale or inaccessible records      | Added skills need indexing; moved files can leave unusable paths. Refresh the index after library changes and ensure the host can read the returned paths.                                                                                                    |
 | Host integration is still required | The finder cannot unload catalogs or instructions already injected by an agent host, nor force the agent to use discovery. Configure the host's routing deliberately.                                                                                         |
 | Local runtime and packaging costs  | Model download, storage, startup, and native runtime libraries add installation work. Each target platform needs a working native distribution; an offline search depends on already available model files.                                                   |

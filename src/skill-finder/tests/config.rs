@@ -118,7 +118,8 @@ fn explicit_config_inherits_adjacent_index_path_origin() {
 
 #[test]
 fn explicit_setting_overrides_invalid_lower_tier_value() {
-    // By-setting precedence validates the selected value, not a malformed overridden default.
+    // By-setting precedence validates only the selected value.
+    // A malformed overridden default is ignored.
     let (_temp, binary) = binary_dir();
     put_config(
         &binary,
@@ -184,7 +185,7 @@ fn explicit_root_suppresses_adjacent_index_path() {
 
 #[test]
 fn empty_environment_root_is_invalid() {
-    // An explicitly set empty root is a configuration error rather than an unset value.
+    // An explicitly set empty root is a configuration error.
     let (_temp, binary) = binary_dir();
     assert!(Config::load_selected(&binary, Some(""), None).is_err());
 }
@@ -249,7 +250,7 @@ fn environment_root_overrides_files() {
 
 #[test]
 fn result_limit_rejects_values_outside_one_through_one_hundred() {
-    // The finder refuses invalid defaults rather than deferring a broken config to search time.
+    // The finder refuses invalid defaults when it loads them, before any search.
     let (_temp, binary) = binary_dir();
     put_config(
         &binary,

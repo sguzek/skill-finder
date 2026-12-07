@@ -8,7 +8,7 @@ Encoder weights remain in the shared model cache and are not embedded in the dat
 
 ## SQLite and vector capabilities
 
-The `skill-finder` binary must provide SQLite and the **sqlite-vec 0.1.9** extension. This is an exact extension pin, not a compatible-version range or a request to obtain the latest release. The extension source/artifact checksum and SQLite dependency resolution must be pinned by the build. The selected release is [sqlite-vec v0.1.9](https://github.com/asg017/sqlite-vec/releases/tag/v0.1.9).
+The `skill-finder` binary must provide SQLite and the **sqlite-vec 0.1.9** extension. This is an exact extension pin. The extension source/artifact checksum and SQLite dependency resolution must be pinned by the build. The selected release is [sqlite-vec v0.1.9](https://github.com/asg017/sqlite-vec/releases/tag/v0.1.9).
 
 Register the bundled extension from the trusted application installation. Database content must not select a library path, download an extension, or enable arbitrary SQL extension loading. Record the extension name and exact version in the database, and compare them with the registered `sqlite-vec 0.1.9` implementation before vector access. A missing or mismatched `sqlite-vec` extension produces an actionable error; the utility does not substitute another extension or rewrite the index to make it load.
 
@@ -24,7 +24,7 @@ The indexer creates all persistent vector structures before publication. sqlite-
 
 The database must contain every persistent table and vector structure needed to search it. External vector-index sidecars are not permitted. `skills` and `skill_vectors` join by `skill_id` with a strict 1-to-1 row relationship in the published snapshot: every `skills` row has exactly one matching `skill_vectors` row, and every `skill_vectors` row has exactly one matching `skills` row. `skill_count` equals the number of rows in `skills` and `skill_vectors`. Window and token-vector layouts require an explicit supported retrieval contract before use; installing `sqlite-vec` does not itself enable ColBERT or windowing.
 
-Store vectors in `sqlite-vec`'s supported binary representation, with declared scalar format and dimensions. JSON arrays of decimal vector components are diagnostic/export values, not the persisted vector representation. Reject nonfinite values, invalid dimensions, invalid metadata, missing vectors, and orphan `skills` or `skill_vectors` rows before publication and before using an invalid snapshot.
+Store vectors in `sqlite-vec`'s supported binary representation, with declared scalar format and dimensions. JSON arrays of decimal vector components are diagnostic/export values. Reject nonfinite values, invalid dimensions, invalid metadata, missing vectors, and orphan `skills` or `skill_vectors` rows before publication and before using an invalid snapshot.
 
 Vector updates must be committed transactionally with their source skill metadata. SQL values must be bound; user search text is not executable SQL.
 
@@ -40,7 +40,7 @@ The finder reads and validates this profile; it does not repeat model discovery,
 
 ## Metadata dictionary and dense profile
 
-Store metadata in `metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)`, with each value encoded as a JSON value. Define its keys in `metadata_keys(key TEXT PRIMARY KEY, mandatory INTEGER NOT NULL, description TEXT NOT NULL)`. `mandatory` is a boolean encoded as 0 or 1; `description` explains the key's meaning. Every metadata value references a dictionary key. Required keys have exactly one valid value. Dictionary descriptions are documentation, not executable instructions or authority to change supported runtime behavior.
+Store metadata in `metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)`, with each value encoded as a JSON value. Define its keys in `metadata_keys(key TEXT PRIMARY KEY, mandatory INTEGER NOT NULL, description TEXT NOT NULL)`. `mandatory` is a boolean encoded as 0 or 1; `description` explains the key's meaning. Every metadata value references a dictionary key. Required keys have exactly one valid value. Dictionary descriptions are documentation only.
 
 The required keys are `embedding_parameters`, `built_at`, `skill_count`, `extension_name`, `extension_version`, and `retrieval_profile`. The extension identity is `sqlite-vec` and `0.1.9`. Optional documented metadata may be retained without changing search behavior; unsupported required keys fail validation. The optional dictionary key `description` has `mandatory = 0` and a JSON string value describing the indexed collection. It may be absent; an empty string represents an explicitly cleared description. Validate its type when present. Readers enforce their supported mandatory keys independently of dictionary flags, so changing a flag cannot bypass validation.
 

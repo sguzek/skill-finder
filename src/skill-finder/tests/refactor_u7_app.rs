@@ -222,7 +222,7 @@ fn startup_options_select_a_configuration_file_into_its_own_slot() {
 
 #[test]
 fn startup_options_require_a_value_when_the_selector_is_last() {
-    // A selector with no following value is an error, not a silent skip.
+    // A selector with no following value is an error.
     let error = app::startup_options(owned(&["q", "--config"])).unwrap_err();
     assert_eq!(
         error,

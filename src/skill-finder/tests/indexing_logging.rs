@@ -111,7 +111,7 @@ fn does_not_rotate_at_exact_size_limit() {
 
 #[test]
 fn malformed_utf8_is_reported() {
-    // Corrupt log bytes return an error instead of appearing to contain no warnings.
+    // Corrupt log bytes return an error and never look like an empty warning list.
     let dir = tempdir().unwrap();
     let logger = logger(dir.path());
     fs::create_dir_all(logger.path().parent().unwrap()).unwrap();

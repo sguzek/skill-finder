@@ -72,7 +72,7 @@ fn clear_readonly(path: &Path) {
 
 /// What a run knows while it applies the actions one by one.
 ///
-/// The plan lists actions, not skills, so this state links each action back to its skill and
+/// The plan lists actions, so this state links each action back to its skill and
 /// remembers which skills failed. A skill that failed or conflicted gets no further actions.
 /// Skills are identified by their position in `plan.skills`.
 struct State<'a> {
@@ -85,7 +85,7 @@ struct State<'a> {
     tmp_owner: HashMap<String, usize>,
     /// Skills that failed. Their originals stay in place.
     failed: HashSet<usize>,
-    /// Skills whose destination appeared during the run. They are skipped, not failed.
+    /// Skills whose destination appeared during the run. They are skipped.
     conflicted: HashSet<usize>,
     /// Skills whose source folder was removed, so the move or removal is complete.
     done: HashSet<usize>,
@@ -322,7 +322,7 @@ impl<'a> State<'a> {
         }
     }
 
-    /// Removes a source folder that no planned skill owns. A failure is noted, not counted.
+    /// Removes a source folder that no planned skill owns. A failure is only noted.
     fn remove_leftover(&mut self, source: &str) {
         if let Err(error) = remove_dir(Path::new(source)) {
             self.note(
@@ -485,7 +485,7 @@ fn check_bootstrap_source(plan: &MigratePlan, env: &dyn MigrateEnv) -> Result<()
 
 /// Records the outcome of every skill in the report and returns the totals.
 ///
-/// The totals count what happened, not what was planned, so a failed skill is not counted as
+/// The totals count what happened, so a failed skill is not counted as
 /// moved.
 fn tally_outcomes(plan: &MigratePlan, state: &State<'_>, report: &mut MigrateReport) -> Totals {
     let mut totals = Totals::default();

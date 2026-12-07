@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This contract defines the **utility language**: the language of the text that `skill-finder` shows to a person (results of commands, errors, warnings, help, prompts and log messages). It covers interface text only. It is not the language of skills. The **description language** is the language in which skill descriptions and search queries are written. The utility language never changes search results, and the contract does not translate skill names or skill descriptions. Translation of skill text is a separate feature that the [configuration contract](config-contract.md#supported-agents) reserves for a later version.
+This contract defines the **utility language**: the language of the text that `skill-finder` shows to a person (results of commands, errors, warnings, help, prompts and log messages). It covers interface text only. The **description language** is the language in which skill descriptions and search queries are written. The utility language never changes search results, and the contract does not translate skill names or skill descriptions. Translation of skill text is a separate feature that the [configuration contract](config-contract.md#supported-agents) reserves for a later version.
 
 The built-in model (`ibm-granite/granite-embedding-small-english-r2`) understands English only. Semantic search is therefore supported for English descriptions and English queries only, whatever the utility language is. The global help and the help of every command state this.
 

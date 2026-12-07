@@ -5,7 +5,7 @@
 //! Search must never download it (the specification requires this), so no search code calls
 //! the download path here.
 //!
-//! The rest of the indexer talks to the `Embedder` trait, not to the model library. Tests can
+//! The rest of the indexer talks only to the `Embedder` trait. Tests can
 //! then use a small fake embedder, and this file is the only place that needs the real model.
 
 use std::{

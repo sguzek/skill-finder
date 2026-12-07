@@ -20,9 +20,9 @@ Imagine a librarian choosing the right instruction book for a request.
 | Dimensions | The number of numbers describing each text. A 768-dimensional vector has 768 numbers; more numbers do not automatically mean better understanding. |
 | Relevant first | How often a useful skill was the first choice out of 24 requests. A result of 23/24 means 23 first choices matched the practice labels. Higher is better. |
 | CV-review rank | The position of the unwanted CV-review skill when searching for “code review”. Fourth means it appeared fourth; sixteenth means it appeared sixteenth. A larger number puts this unwanted result farther down. |
-| Encode corpus (seconds) | Time to turn all 153 skills into vectors. This is preparation work for indexing, rather than the cost of every search. Lower is faster. |
+| Encode corpus (seconds) | Time to turn all 153 skills into vectors. This is preparation work for indexing. Lower is faster. |
 | Query median (milliseconds) | The middle measured search time: half were faster and half slower. One thousand milliseconds equal one second. |
-| Query p95 (milliseconds) | The time within which at least 95% of observations finished, using nearest-rank p95. It shows a typical slower search rather than the single worst observation. |
+| Query p95 (milliseconds) | The time within which at least 95% of observations finished, using nearest-rank p95. It shows a typical slower search. |
 | Total (minutes) | Local model loading, document encoding, query evaluation, and diagnostics together. Model acquisition is timed separately. |
 
 Query latency includes warmed query encoding plus Python/NumPy cosine ranking. The model and corpus are already loaded. Rust CLI startup, index-file loading, and checksum validation are outside this query measurement.

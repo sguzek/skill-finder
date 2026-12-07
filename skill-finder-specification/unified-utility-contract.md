@@ -4,7 +4,7 @@
 
 The application is one Rust command-line utility named `skill-finder`. It performs skill discovery, validation, index rebuilds, index inspection, skill search through selectable operations. Deployment requires one application executable and its supported runtime dependencies.
 
-Indexing and querying are responsibilities within this application. The terms "indexer" and "finder" in the module specifications identify those responsibilities, not independently installed programs. Modules may share configuration resolution, model-cache access and index validation within the application. The published SQLite database remains the persistent boundary between a completed rebuild and a search invocation.
+Indexing and querying are responsibilities within this application. The terms "indexer" and "finder" in the module specifications identify those responsibilities within one program. Modules may share configuration resolution, model-cache access and index validation within the application. The published SQLite database remains the persistent boundary between a completed rebuild and a search invocation.
 
 The database schema, embedding identity, description-only preprocessing, ranking, batch merging, atomic publication and read-only search contracts remain applicable. Combining operations does not require re-embedding vectors whose change key is unchanged or changing the database schema by itself.
 

@@ -22,7 +22,7 @@ A directory directly under the skills root named `.<agent name>` is an **agent s
 - The scope folder is not a depth level. A skill folder directly inside `.claude` counts as a direct child, so it is plain and is found at the default `discovery_depth` of `1`; deeper folders are nested for that scope, using the same depth limit measured from the scope folder. The `include_dirs` and `exclude_paths` globs stay relative to the skills root, so a glob for a scoped skill starts with the scope folder, for example `.claude/review`.
 - Discovery treats each scope independently. A name found in `.claude` and in the global scope produces two valid records, each with its own classification, and no duplicate warning between them.
 - Other dotted directories keep their [exclusion rules](config-contract.md#indexer-only-discovery-options). A scope folder is excluded when a user `exclude_paths` pattern matches it, and then every record in it is omitted.
-- A skill folder named `.claude` or similar below a global skill folder is an ordinary path, not a scope. Only a direct child of the root is a scope.
+- A skill folder named `.claude` or similar below a global skill folder is an ordinary path. Only a direct child of the root is a scope.
 - Each valid record carries its scope as `agent`: the agent name, or no agent for the global scope. Warnings for scoped records name the scope after the path, for example `{path}: nested skill in scope claude`.
 - Scope folders named after a supported agent that contain no valid skills publish nothing and cause no warning.
 

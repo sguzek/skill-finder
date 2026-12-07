@@ -90,7 +90,7 @@ fn main() {
     // `catch_run` turns the crash into one clean error message instead.
     std::panic::set_hook(Box::new(|_| {}));
     let code = catch_run(run).unwrap_or_else(emit);
-    // `exit` is used, not a return from `main`, so that the exact code reaches the caller.
+    // The program calls `exit` so that the exact code reaches the caller.
     std::process::exit(code);
 }
 
@@ -349,7 +349,7 @@ fn needs_terminal(invocation: &Invocation, interactive: bool) -> bool {
     is_real_migrate(invocation) && invocation.regex.is_none() && !interactive
 }
 
-/// Whether the command is a `migrate` run that changes files, not a dry run.
+/// Whether the command is a `migrate` run that changes files.
 fn is_real_migrate(invocation: &Invocation) -> bool {
     invocation.operation == Operation::Migrate && !invocation.dry_run && !invocation.dry_run_json
 }
@@ -455,7 +455,7 @@ fn cancel() -> i32 {
 
 /// Asks the questions that stand between the plan and the first change to a file.
 ///
-/// `ask` is passed in, not called directly, so that tests can give answers without a terminal.
+/// The caller passes `ask` in, so that tests can give answers without a terminal.
 /// The rebuild question comes before the move question, because a rebuild is needed first.
 /// `--no-confirm` skips only the move question. It does not skip the rebuild question, unless
 /// `--force-rebuild` also answers that one.
@@ -606,8 +606,8 @@ fn is_yes(answer: &str) -> bool {
 
 /// The real process environment for `migrate`.
 ///
-/// `migrate` reads the environment through the `MigrateEnv` trait (a list of required
-/// methods), not directly. Tests then supply a fake environment, and the real one lives here
+/// `migrate` reads the environment only through the `MigrateEnv` trait (a list of required
+/// methods). Tests then supply a fake environment, and the real one lives here
 /// in the binary, next to the other process access.
 struct ProcessEnv {
     installation: PathBuf,

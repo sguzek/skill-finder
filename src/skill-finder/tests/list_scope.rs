@@ -300,7 +300,7 @@ fn list_help_does_not_load_missing_configuration() {
 
 #[test]
 fn selected_missing_or_corrupt_index_never_falls_back() {
-    // Listing must fail against its exact selected path instead of showing a different valid index.
+    // Listing must fail against its exact selected path and never show a different valid index.
     let fixture = Fixture::new(false);
     let selected = fixture.index.with_file_name("selected.sqlite");
     let args = ["list", "--index-path", selected.to_str().unwrap()];
@@ -315,7 +315,7 @@ fn selected_missing_or_corrupt_index_never_falls_back() {
 
 #[test]
 fn regex_help_like_values_remain_patterns() {
-    // A supported regex option consumes a help-looking literal rather than invoking help.
+    // A supported regex option consumes a help-looking literal as its value.
     let fixture = Fixture::new(false);
     assert_eq!(text(&fixture.run(&["list", "--regex", "--help"], b"")), "");
     assert_eq!(text(&fixture.run(&["list", "--reg", "--help"], b"")), "");

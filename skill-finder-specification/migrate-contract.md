@@ -94,7 +94,7 @@ Stage 5 and the JSON `reason` explain a case-insensitive bootstrap match when th
 
 ## Duplicate detection
 
-After finding candidates, `migrate` groups them by skill name across all selected sources. For each candidate it computes a **folder digest**: the sorted list of (relative path with forward slashes, MD5 of the file bytes) for every file in the skill folder. Two candidates are **identical** when their digests are equal. The comparison covers scripts and reference files, not only `SKILL.md`. Skill names are compared exactly after Unicode NFC normalisation.
+After finding candidates, `migrate` groups them by skill name across all selected sources. For each candidate it computes a **folder digest**: the sorted list of (relative path with forward slashes, MD5 of the file bytes) for every file in the skill folder. Two candidates are **identical** when their digests are equal. The comparison covers `SKILL.md`, scripts and reference files. Skill names are compared exactly after Unicode NFC normalisation.
 
 Each name group is classified:
 
@@ -344,8 +344,8 @@ Output is plain text on standard output. A real run groups its lines like the [d
 - Given `claude` and `codex` folders that hold byte-identical `review` folders, one `review` appears in the root, both agent copies are gone and `skill-finder` is installed in both agent folders.
 - If the two `review` folders differ in one file, the checklist shows two boxes. With both ticked, `<root>/.claude/review` and `<root>/.codex/review` exist and the agent folders no longer hold `review`. With only the `claude` box ticked, `<root>/review` holds Claude's copy and Codex's copy is untouched.
 - Migrating `claude` and `codex` when no skill name is shared leaves every skill in the global root and creates empty `<root>/.claude` and `<root>/.codex` folders. A dry run creates neither.
-- Agent-specific skills sit directly under the scope folder: `<root>/.claude/review/SKILL.md`, never `<root>/.claude/skills/review/SKILL.md`.
-- A skill folder that differs only by an extra reference file is classified as differing, not identical.
+- Agent-specific skills sit directly under the scope folder: `<root>/.claude/review/SKILL.md`.
+- A skill folder that differs only by an extra reference file is classified as differing.
 - `--dry-run` produces the plan for all skills, exits with code 0 and leaves every file, folder, configuration file and index byte-identical, with no lock, temporary folder or model file created.
 - The dry-run text report has the seven stages in order, prints each source folder once per group and no path per skill line, and no line is longer than 78 columns.
 - `--dry-run-json-report` alone behaves as a dry run: it prints one JSON line that has every field of the schema above and no text report, and changes nothing. With `--dry-run` added, the result is the same.

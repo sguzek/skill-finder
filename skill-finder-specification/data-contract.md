@@ -4,7 +4,7 @@ The indexer publishes a complete index file; the finder reads it without modifyi
 
 ## Published object
 
-The published object is a SQLite database under the [storage contract](sqlite-storage-contract.md), not a top-level JSON object. Its logical contents are:
+The published object is a SQLite database under the [storage contract](sqlite-storage-contract.md). Its logical contents are:
 
 | Component | Required content |
 | --- | --- |
@@ -17,7 +17,7 @@ The published object is a SQLite database under the [storage contract](sqlite-st
 | Vectors | `sqlite-vec` binary vector records in `skill_vectors`, joined 1-to-1 with `skills` by `skill_id`. |
 | Resolved profile and storage settings | Encoding/retrieval recipe, pinned `sqlite-vec 0.1.9` extension identity, and representation settings under the [storage contract](sqlite-storage-contract.md#indexing-time-discovery-and-resolved-profile). |
 
-Required tables, metadata values, types, 1-to-1 `skills`/`skill_vectors` row relationships, and supported versions must validate before use. `sqlite-vec` internal tables belong to the pinned `sqlite-vec 0.1.9` runtime; they are not unknown extra fields in a JSON envelope. No `graph.json` is produced or consumed. The existing dense search profile retains its [cosine ranking contract](skill-finder-search.md), independent of the storage backend.
+Required tables, metadata values, types, 1-to-1 `skills`/`skill_vectors` row relationships, and supported versions must validate before use. `sqlite-vec` internal tables belong to the pinned `sqlite-vec 0.1.9` runtime. No `graph.json` is produced or consumed. The existing dense search profile retains its [cosine ranking contract](skill-finder-search.md), independent of the storage backend.
 
 A change to published structure or field interpretation requires an application schema-version increment. The finder rejects any `PRAGMA user_version` other than **1** before using any skill records and directs the caller to run `skill-finder build`. The indexer publishes only schema 1, as described in the [lifecycle module](skill-indexer-index.md).
 
@@ -46,7 +46,7 @@ The following diagnostic export illustrates logical values for one skill; it is 
 }
 ```
 
-The model and source path in this example are placeholders. The export omits storage and profile metadata; vectors are exported as arrays for inspection but stored in binary form. Database `user_version`, rather than an exported JSON field, determines the actual schema version.
+The model and source path in this example are placeholders. The export omits storage and profile metadata; vectors are exported as arrays for inspection but stored in binary form. The database `user_version` determines the schema version.
 
 The optional index-level `description` is distinct from every skill record's frontmatter `description`. An index may omit it. A present value must be a string, including an explicitly empty string. It is not part of embedding identity or the retrieval profile.
 

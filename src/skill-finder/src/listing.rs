@@ -12,7 +12,8 @@ use fancy_regex::{Regex, RegexBuilder};
 use globset::{GlobBuilder, GlobMatcher};
 
 /// Upper bound on matching work for one name. A user-written regex can take exponential time
-/// on some input; the limit turns that into an error (`LISTING_REGEX_LIMIT`) instead of a hang.
+/// on some input; the limit turns that into an error (`LISTING_REGEX_LIMIT`), so the run
+/// never hangs.
 const REGEX_BACKTRACK_LIMIT: usize = 1_000_000;
 
 /// The name filter chosen by the user. A wildcard and a regex are exclusive, and both ignore
@@ -195,7 +196,7 @@ mod tests {
 
     #[test]
     fn evaluation_failure_does_not_return_partial_matches() {
-        // A later backtracking failure rejects the selection instead of silently omitting that name.
+        // A later backtracking failure rejects the whole selection and reports the failure.
         let regex = RegexBuilder::new(r"(?i)(a|b|ab)*(?>c)")
             .backtrack_limit(1_000)
             .seek(false)

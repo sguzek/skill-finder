@@ -69,7 +69,7 @@ pub struct AgentSpec {
 
 /// Why an agent folder is or is not processed.
 ///
-/// Only `Found` is read. The other states are kept, instead of being dropped, so that the plan
+/// Only `Found` is read. The other states are kept so that the plan
 /// can tell the user why an agent was skipped.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AgentState {

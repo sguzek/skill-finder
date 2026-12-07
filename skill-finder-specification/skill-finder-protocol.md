@@ -41,7 +41,7 @@ The `tool` field is optional. When present, its value is `"skill_search"`. The s
 
 ## Batch search input
 
-A top-level JSON array must contain at least one entry. Each entry is either a query string, shorthand for `{"query":"that string"}`, or a search request object using the existing request fields. Each entry invokes an independent search with its own query, `top_n` and debug setting. Omitted `tool` means `skill_search`. Nested arrays and other entry types are invalid. Array elements, rather than physical input lines, define the searches.
+A top-level JSON array must contain at least one entry. Each entry is either a query string, shorthand for `{"query":"that string"}`, or a search request object using the existing request fields. Each entry invokes an independent search with its own query, `top_n` and debug setting. Omitted `tool` means `skill_search`. Nested arrays and other entry types are invalid. Array elements define the searches.
 
 Validate all entries before embedding queries or ranking. Select and validate one index snapshot for the entire batch and use it for every search even if a rebuild publishes a newer snapshot during execution. The batch does not concatenate queries into one embedding. Successful search lists are merged under the [combined-results rules](skill-finder-search.md#combined-batch-results) and returned as one `{"results":[...]}` object using the same [finder response fields](data-contract.md#finder-response-record) as a single request.
 

@@ -349,7 +349,7 @@ fn present_skill_file(ctx: &Ctx, path: &Path) -> Result<Option<fs::Metadata>, St
     skill_metadata(path)
 }
 
-/// Metadata of the file itself, not of a link target. `None` when the file does not exist.
+/// Metadata of the file itself, without following a link. `None` when the file does not exist.
 fn skill_metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => Ok(Some(meta)),

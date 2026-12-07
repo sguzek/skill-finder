@@ -10,7 +10,7 @@ Every error message shown to a person or returned to an agent has three parts, w
 
 ## Minimal, explicit code
 
-Write the smallest code that satisfies the specified behavior. Avoid speculative abstractions, unused options, pass-through wrappers, redundant state, and boilerplate. Reuse a clear function when it reduces duplication within a binary; keep shared behavior inside the application rather than duplicating it across operation-specific paths. Favor explicit data and direct control flow over hidden defaults.
+Write the smallest code that satisfies the specified behavior. Avoid speculative abstractions, unused options, pass-through wrappers, redundant state, and boilerplate. Reuse a clear function when it reduces duplication within a binary; keep shared behavior in one place inside the application. Favor explicit data and direct control flow over hidden defaults.
 
 ## Failure behavior
 
