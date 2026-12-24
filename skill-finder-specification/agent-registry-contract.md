@@ -38,6 +38,8 @@ opencode = "XDG_CONFIG_HOME/opencode"
 | `[agents.home]` | Agent name. | The home folder, relative to the profile, with forward slashes. Not absolute, no `..`, not empty. |
 | `[agents.redirect]` | Agent name, which must also be in `[agents.home]`. | An environment variable name, or `VARIABLE/relative/path`. Optional; an agent without a key has no redirect. |
 
+For a blank assignment, use the corresponding value from the default seed. A redirect without a seeded value defaults to no redirect. A custom home without a seeded value requires a nonempty folder. Apply the table constraints to the resulting values.
+
 An invalid name or value is a configuration error that names the key. A `[agents.redirect]` key with no matching `[agents.home]` key is an error. User-chosen keys are kept as they are; the program never removes or rewrites a user's entries.
 
 The user may add, change or delete entries. An agent deleted from `[agents.home]` is not known by name; its scope folder in a skills root is still discovered by the [discovery module](skill-indexer-discovery.md#agent-scopes).
@@ -48,11 +50,11 @@ The user may add, change or delete entries. An agent deleted from `[agents.home]
 
 | Situation | Action |
 | --- | --- |
-| No configuration file exists | Create the adjacent `skill-finder.toml` containing `[agents.home]` and `[agents.redirect]` with the whole seed. |
+| No configuration file exists | Create `skill-finder.toml` in the [selected configuration directory](config-contract.md#configuration-and-location-precedence) with the [complete configuration template](config-contract.md#generated-configuration-and-defaults) and the whole agent seed. |
 | A configuration file exists and has no `[agents.home]` | Append `[agents.home]` and `[agents.redirect]` with the whole seed. Existing text, comments and settings stay unchanged. |
 | `[agents.home]` exists | Change nothing, even when the seed has agents the section lacks. New seed agents are not merged into an existing section; the user adds them. |
 
-The file written is the selected one: the explicit `--config` file, otherwise the adjacent `skill-finder.toml`. The local overlay `skill-finder.local.toml` is never written. The write is atomic (temporary file in the same folder, then rename). When the write fails, the command continues with the seed in memory and prints a warning that names the file; a failed write is not an error by itself. A run in which no configuration exists and the command is a dry run of `migrate` writes nothing.
+Only the native executable may seed a selected configuration in `bin/`. The file written is the selected one: the explicit `--config` file, otherwise the automatically selected `skill-finder.toml`. The local overlay `skill-finder.local.toml` is never written. The write is atomic (temporary file in the same folder, then rename). When the write fails, the command continues with the seed in memory and prints a warning that names the file; a failed write is not an error by itself. A run in which no configuration exists and the command is a dry run of `migrate` writes nothing.
 
 ### Default seed
 

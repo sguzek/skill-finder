@@ -2,7 +2,7 @@
 
 ## Purpose
 
-`skill-finder migrate` moves skills from selected source folders into the skills root that `skill-finder` indexes. Sources come from the agent registry or from explicit paths. After moving skills, the command installs the `skill-finder` bootstrap in each affected source folder.
+`skill-finder migrate` moves skills from selected source folders into the skills root that `skill-finder` indexes. Sources come from the agent registry, explicit paths or a [source index](#index-sources-and-destinations). For agent and explicit folder sources, the command installs the `skill-finder` bootstrap in each affected source folder.
 
 The skills root is the home of the global skills: a global skill lives at `<root>/<name>/SKILL.md`. Inside the root, each agent has a dotted scope folder (`.claude`, `.codex`, ...) that holds that agent's own skills directly, at `<root>/.claude/<name>/SKILL.md`. There is no intermediate folder such as `.claude/skills`.
 
@@ -11,32 +11,64 @@ A skill that is the same in every agent, or that only one agent holds, is stored
 ## Command
 
 ```text
-skill-finder migrate SOURCE_OPTIONS [--regex PATTERN [--exclude]]
+skill-finder migrate SOURCE_OPTIONS [WILDCARD | --regex PATTERN] [--exclude]
                      [--dry-run | --dry-run-json-report] [--no-confirm]
                      [--force-rebuild] [--persist-plan [PATH]]
-                     [--skills-root PATH] [--index-path PATH]
+                     [--skill-root PATH] [--index-name NAME | --index-path PATH]
                      [--config PATH]
+
+SOURCE_OPTIONS = --source NAME [--agent NAME[,NAME...]]
+               | --agent NAME[,NAME...]
+               | --skill-source PATH [--skill-source PATH ...]
 ```
 
 | Option | Effect |
 | --- | --- |
-| `--agent NAME[,NAME...]` | Select one or more supported agent names, separated by commas without spaces. Repeating a name is an argument error. |
+| `--source NAME` | Move skills from one [source index](#index-sources-and-destinations). |
+| `--index-name NAME` | Select one destination index. |
+| `WILDCARD` | Match whole skill names using [list wildcard syntax](combined-command-options-proposal.md#indexed-skill-listing-and-search-scope). |
+| `--agent NAME[,NAME...]` | With `--source`, filter recorded agent scopes. Otherwise select agent home folders. Supply one or more names, separated by commas without spaces. Repeating a name is an argument error. |
 | `--skill-source PATH` | Select a skill folder directly. Repeat the option to select multiple folders in one migration. See [Explicit source folders](#explicit-source-folders). |
-| `--regex PATTERN` | Select skills by name. Same engine, case-insensitive matching and backtracking limit as [`list --regex`](combined-command-options-proposal.md#indexed-skill-listing-and-search-scope). Without it, `migrate` offers every skill. |
-| `--exclude` | Reverse `--regex`: select every skill whose name does not match. Valid only with `--regex`. |
-| `--dry-run` | Print the complete plan as readable text and change nothing. No prompt appears and every skill is considered, or every `--regex` selection. See [Dry-run report](#dry-run-report). |
+| `--regex PATTERN` | Select skills by name. Same engine, case-insensitive matching and backtracking limit as [`list --regex`](combined-command-options-proposal.md#indexed-skill-listing-and-search-scope). Use at most one pattern of either kind. |
+| `--exclude` | Invert the supplied wildcard or regex. Requires a pattern. |
+| `--dry-run` | Print the complete plan as readable text and change nothing. No prompt appears and every skill is considered, or every filtered selection. See [Dry-run report](#dry-run-report). |
 | `--dry-run-json-report` | A dry run that prints the same plan as one JSON document instead of text, for external tools. It implies `--dry-run` and needs no other flag. Giving both is accepted and means the same. Never the default. |
 | `--persist-plan [PATH]` | Save the plan to a file instead of printing it, and carry on. With `--dry-run` the command then stops, as a dry run does. Without `--dry-run` the run continues as usual after the plan is saved. PATH is optional; see [Saving the plan](#saving-the-plan). |
 | `--no-confirm` | Skip the final confirmation question. Does not skip the checklist or the rebuild question. |
 | `--force-rebuild` | Rebuild the existing index first without asking, when it was made by a different encoder. It has no effect when the index is missing, unreadable, unsupported, or made by the current encoder. See [Plan and confirmation](#plan-and-confirmation). |
-| `--skills-root PATH` | Destination skills root for this invocation. Allowed by `migrate` in addition to `build`. |
+| `--skill-root PATH` | Override the single migration destination. The existing spelling `--skills-root PATH` is also accepted. See [destination selection](#skills-root-requirement). |
 | `--index-path PATH`, `--config PATH` | Common selectors, with the usual meaning. |
 
 Duplicate detection has no option. Every run performs it.
 
-Supply either one `--agent` option or one or more `--skill-source` options. Omitting both or mixing them is an argument error (exit code 2) before configuration access or any change.
+Supply one of the three source forms above. Missing sources, repeated `--source` or `--agent`, and combining `--skill-source` with either option are argument errors (exit 2) before configuration access or mutation.
+
+## Index sources and destinations
+
+`--index-name NAME` selects exactly one [configured destination](named-indexes.md#selection-and-results) for any source kind. An agent or explicit folder can omit it when there is only one target. With multiple targets require an unambiguous choice before planning. Use the destination's first root by default. A named destination accepts a root override only for one of its configured roots. Discovery for its closing build uses only its own roots in configured order.
+
+Use `--source NAME` or `--source=NAME` for one exact source index name. Require an explicit destination name. Reject empty or unknown names, the same source and destination, multiple source or destination indexes, a direct file selector, overlapping physical root trees or aliased database files with exit 2 before mutation. Index transfers never read agent home folders, seed the registry or install a bootstrap.
+
+Without `--agent`, consider global and all agent versions in the source index. With `--agent`, consider only records whose stored agent matches one of the requested scopes. Use the recorded lowercase agent names, independent of local agent installations. Never include a global fallback, even when the requested version is absent. Apply wildcard, regex, inversion and checklist selection only within the eligible scopes. An empty selection succeeds without moving files or refreshing indexes. Preserve scope even when only one version is selected.
+
+```text
+skill-finder migrate --source=software --index-name=archive 'rust-*' --dry-run
+skill-finder migrate --source=software --agent=codex --index-name=archive --regex '^(rust|go)-' --dry-run-json-report
+```
+
+Read the source snapshot without modification. Require a readable source database and accessible configured roots. Only recorded skills are candidates. Validate each selected physical folder against its recorded name, scope and source root before moving it. Reject stale, missing or out-of-root paths with a source build remedy. Apply the existing link, bootstrap, plugin and invalid-folder exclusions. Never move an ancestor containing another skill as a side effect of selecting one skill. Report such folders as conflicts.
+
+Preserve each global or agent scope and its folder name at the destination. Group conflicts by scope and skill name across all destination roots. Skip a collision without deleting either copy, including identical copies. Never overwrite a destination. Apply the [verified folder move](#moving-a-skill) to the entire skill directory and its supporting files. Check that destination discovery will include the moved skill before removing the original.
+
+Show both database names and absolute paths, each source and destination folder, preserved scope, skipped conflicts and both projected index changes in previews and confirmation. Use the source index name in the confirmation prompt. The text and JSON plans, including saved plans, preserve selectors and filters in the replay command. Dry runs have the same no-write guarantees as other sources. Index transfers use JSON report version 3. Retain the destination `index` and `index_path`, add `index_name`, `source_index_name`, `source_index_path` and `source_index` (same change fields as `index`), record the requested scopes in `source_agents` (empty array for all scopes), set `agents` to an empty array and use the recorded scope or null for each skill's agent. Report destination changes in the existing index totals and source removals in `source_index.remove`.
+
+Before real moves obtain both writer locks in absolute path order and revalidate the plan. A lock failure or changed plan aborts without moves. After any successful move, including partial success, refresh both affected indexes under their locks. Publish destination additions and remove moved records and vectors from the source, preserving unrelated source records and root ownership. A transfer of the last record publishes a valid zero-count source snapshot with its name, description, profile and roots intact. This exception applies only to the transfer, leaving ordinary empty build and rebuild failures unchanged. No moves means no publication.
+
+Each publication is atomic independently. A failed move or refresh returns exit 1. Report completed moves, remaining source copies, and each stale database with its recovery action. Never repeat a completed move to repair an index. If publication of an empty source fails, retain the verified pending snapshot for retry under the source lock. Retry publication only if the prior database is unchanged and the moved folders remain absent from the source. Otherwise report the conflicting state without replacing the database.
 
 ## Supported agents
+
+This section applies to agent home folder sources only. For `--source`, use the [recorded scope filter](#index-sources-and-destinations).
 
 The [agent registry contract](agent-registry-contract.md) defines the agents `migrate` accepts. The agents are the keys of the `[agents.home]` configuration section (home folder per agent, with optional redirect variables such as `CLAUDE_CONFIG_DIR` and `CODEX_HOME` in `[agents.redirect]`), plus other agents found by automatic discovery in the user profile. A first named-agent run writes the default seed (Claude, Codex, Gemini, Cursor, Copilot, Windsurf, Kiro and many more) into the configuration when the section is missing. Add an entry to `[agents.home]` to register another agent. The scope folder is always `.<agent name>` in the root.
 
@@ -52,7 +84,7 @@ Each `--skill-source` or `--skill-source=PATH` value identifies the directory th
 
 The command expands a leading `~/` or literal `$HOME/` to the current user's home directory. Windows also accepts the corresponding backslash forms. The application performs this expansion when the shell passes the prefix literally. Other relative paths resolve from the invocation directory. Other variable expressions and glob characters are literal. An unavailable home directory, empty value, missing or unreadable source, or source that is a file is an argument error. The error names the affected option or path and asks the caller to supply an existing readable skill directory.
 
-Resolve every selected source to an absolute physical directory before planning. Reject duplicate or nested source directories and any overlap with the destination skills root with exit code 2 before any change. Validate all sources together. The registry's [administrator-folder exclusions](agent-registry-contract.md#windows-notes) and the candidate exclusions apply to explicit sources. If an explicit path resolves directly to a `skill-finder` bootstrap folder, using an ASCII case-insensitive comparison, exit with code 2 and tell the caller to select the containing skills directory.
+Resolve every selected source to an absolute physical directory before planning. Reject duplicate or nested source directories and any overlap with any selected skills root with exit code 2 before any change. Validate all sources together. The registry's [administrator-folder exclusions](agent-registry-contract.md#windows-notes) and the candidate exclusions apply to explicit sources. If an explicit path resolves directly to a `skill-finder` bootstrap folder, using an ASCII case-insensitive comparison, exit with code 2 and tell the caller to select the containing skills directory.
 
 Example preview for two user-wide skill folders:
 
@@ -63,15 +95,21 @@ skill-finder migrate --skill-source '$HOME/.agents/skills' `
 
 ## Skills root requirement
 
-`migrate` needs an established skills root. A root is established when at least one of these supplies it: `--skills-root`, a `skills.root` value in the selected configuration, `SKILL_ROOT`, or an existing selected index file. The executable-directory fallback does not count, because moving a user's skills into the installation folder by accident is hard to undo.
+For a named target use [its own roots](#index-sources-and-destinations). For a single legacy target without an override, migrate into the first [configured or environment root](config-contract.md#ordered-skills-roots). Multiple roots from those sources are valid and produce no warning. `--skill-root PATH` overrides the destination for this invocation. Accept `--skill-root=PATH` and the existing plural spelling under the same rule.
 
-On a fresh run, with no configuration, no environment variable and no index, `--skills-root PATH` is therefore required. Without it the command exits with code 2 before reading any agent folder: `No skills root is set. Run again with --skills-root PATH, for example: skill-finder migrate --agent claude --skills-root ./skills`.
+Read override values in argument order, splitting semicolon lists from left to right. Use only the first path. Reject a missing or blank first path with exit code 2. If more than one path is supplied, even across repeated or mixed spellings, warn once before confirmation or any changes and continue with the first. Use `Warning: migrate accepts one destination. Using {absolute path}. Ignored {count} additional paths.` In JSON plans record this in `warnings[]` with code `extra_skill_roots` and null skill and agent. Replay only the effective override. Ignored arguments contribute no validation, writes or index sources.
 
-When `--skills-root` is the only source of the root, it also selects the default index `<PATH>/skill-finder.index.sqlite` for the closing build. `migrate` writes no root setting to configuration. After a successful run it prints the setting to persist (`skills.root = '<PATH>'`, or the `SKILL_ROOT` form), so later `search` and `build` commands select the same root. This is the only case in which `--skills-root` influences index selection; for `build` and `rebuild` it still does not.
+Use the destination for migrated skills, scope folders and conflict checks. For a legacy combined target, preview and run the closing build with the destination first, followed by that target’s configured roots in their original order, removing physical duplicates. Validate additional roots for readability before moves. Reject a planned write outside the chosen destination root for a migrated skill before changing files. Install the bootstrap only for agent and explicit folder sources.
+
+`migrate` needs an established skills root. A root is established when at least one of these supplies it: `--skill-root`, a selected index definition with roots, a `skills.root` value in the selected configuration, `SKILL_ROOT`, or an existing selected index file. The application-root fallback does not count, because moving a user's skills into the installation folder by accident is hard to undo.
+
+On a fresh run, with no configuration, no environment variable and no index, `--skill-root PATH` is therefore required. Without it the command exits with code 2 before reading any agent folder: `No skills root is set. Run again with --skill-root PATH, for example: skill-finder migrate --agent claude --skill-root ./skills`.
+
+When `--skill-root` is the only source of the root, it also selects the default index `<first root>/skill-finder.index.sqlite` for the closing build unless an explicit index is selected. `migrate` writes no root setting to configuration. After a successful run it prints the setting to persist for the entire ordered list using `skills.root` or `SKILL_ROOT`. This is the only case in which `--skill-root` influences index selection; for `build` and `rebuild` it still does not.
 
 ## Candidate skills
 
-For each selected source, a candidate is a direct child folder that contains a valid `SKILL.md` under the [discovery rules](skill-indexer-discovery.md#required-behavior). Deeper folders are not candidates. Reported but never moved:
+For agent and explicit folder sources, a candidate is a direct child folder that contains a valid `SKILL.md` under the [discovery rules](skill-indexer-discovery.md#required-behavior). Deeper folders are not candidates. Reported but never moved:
 
 - an invalid skill, with its failure codes;
 - a symbolic link, a junction, or a folder that contains one (plugin-managed and linked skills belong to their owner);
@@ -90,9 +128,11 @@ How each is classified and reported (the dry-run stage 5 shows the reason and, w
 
 A skill that is not moved because of one of these rules stays advertised by its agent. Making an agent stop advertising it is native registration work outside this command.
 
-Stage 5 and the JSON `reason` explain a case-insensitive bootstrap match when the folder name differs from `skill-finder`. For example, `Skill-Finder was not moved. Its name matches the skill-finder bootstrap folder, ignoring upper and lower case. To move it, rename the folder and run migrate again.` Stage 5 lists an exact `skill-finder` entry by name.
+For each `skip_bootstrap` folder, print `Warning: skill-finder was skipped during migration: {absolute folder path}` once in a real run or in Stage 5 of a text dry run. Report it even when the checklist or a name filter selects no other skills. For JSON reports, put the warning in `reason` and preserve a single JSON document. For case variants append `The folder name matches skill-finder ignoring ASCII case.` The warning alone does not change the exit code.
 
 ## Duplicate detection
+
+For index transfers use the [scope-preserving conflict rules](#index-sources-and-destinations) instead of the folder-source rules below.
 
 After finding candidates, `migrate` groups them by skill name across all selected sources. For each candidate it computes a **folder digest**: the sorted list of (relative path with forward slashes, MD5 of the file bytes) for every file in the skill folder. Two candidates are **identical** when their digests are equal. The comparison covers `SKILL.md`, scripts and reference files. Skill names are compared exactly after Unicode NFC normalisation.
 
@@ -117,12 +157,13 @@ Non-interactive selection works on names and applies to every movable candidate 
 
 | Invocation | Selection |
 | --- | --- |
-| No `--regex`, no `--dry-run` | Interactive checklist, described below. Requires a terminal on standard input and output. With redirected input the command exits with code 2 and names `--regex` and `--dry-run` as the remedies. |
+| No pattern, no dry run | Interactive checklist, described below. Requires a terminal on standard input and output. With redirected input the command exits with code 2 and names a wildcard, `--regex` and `--dry-run` as the remedies. |
 | `--dry-run` | All skills; no prompt. |
+| `WILDCARD` with optional `--exclude` | Case-insensitive whole-name matches, inverted with `--exclude`. No checklist. |
 | `--regex PATTERN` | Skills whose names match; no checklist. |
 | `--regex PATTERN --exclude` | Skills whose names do not match; no checklist. |
 
-An invalid pattern, or `--exclude` without `--regex`, is an argument error before any file is read. A pattern that selects nothing is reported and exits with code 0.
+An invalid pattern, multiple patterns, or `--exclude` without a pattern, is an argument error before any file is read. Evaluate all filters before changes. A runtime matching error aborts without moving any skills. A pattern that selects nothing is reported and exits with code 0.
 
 ### Interactive checklist
 
@@ -137,13 +178,13 @@ For named agents:
   - no box ticked: nothing moves.
 - An unticked copy stays untouched in its agent folder.
 
-For named agents, the rule for two or more ticked boxes applies both to the default checklist selection and to a differing group selected with `--dry-run` or `--regex`.
+For named agents, the rule for two or more ticked boxes applies both to the default checklist selection and to a differing group selected with a dry run or name filter.
 
 For explicit sources, the checklist identifies each holder by its resolved folder. A unique skill or an identical group has one box. A differing group has one box per holding folder. If two or more differing copies are selected, apply the explicit-source conflict rule above.
 
 ## Plan and confirmation
 
-Before any change, `migrate` validates the root, selected sources, pattern, destination conflicts and the bootstrap source (below), then builds one plan (see [Dry-run report](#dry-run-report)). With `--dry-run` the command prints that plan and stops with exit code 0. It creates no file or folder, writes no configuration, takes no lock, runs no build and acquires no model.
+Before any change, `migrate` validates the root, selected sources, pattern, destination conflicts and, for non-index sources, the bootstrap source (below), then builds one plan (see [Dry-run report](#dry-run-report)). With `--dry-run` the command prints that plan and stops with exit code 0. It creates no file or folder, writes no configuration, takes no lock, runs no build and acquires no model.
 
 Without `--dry-run` it prints a short summary of the same plan (the counts of the plan's stages) and asks `Move {n} skills and remove {m} folders from the agent folders? [y/N]` for named agents or uses `source folders` for explicit sources. `--no-confirm` skips the question. Without `--no-confirm` and without a terminal the command exits with code 2. Any answer other than `y` or `yes` cancels without change.
 
@@ -217,7 +258,7 @@ Stage 5 of 7 - Not moved (4 skills)
   plugin-managed:
     openai-docs  (plugin: openai; keep it registered in Codex)
   bootstrap:
-    skill-finder
+    Warning: skill-finder was skipped during migration: /home/ann/.claude/skills/skill-finder
 
 Stage 6 of 7 - Other changes
   Create scope folder /workspace/skills/.claude
@@ -249,13 +290,14 @@ Version 1 is the first report version and defines the field `index_missing`.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `report_version` | integer | `1` for agent selection. Explicit sources use version `2`, as defined below. |
+| `report_version` | integer | `1` for agent selection. Explicit sources use version `2`. Index transfers and wildcard selections use version `3`, retaining the applicable source fields. |
 | `dry_run` | boolean | Always `true`. |
 | `command` | string | The invocation as parsed, with resolved agent names. |
 | `real_command` | string | The command that runs the plan, with dry-run flags removed and `--no-confirm` added. A dry run without a pattern adds `--regex ".*"` to replay its all-skills selection without a checklist. When `index.rebuild_first` is true, the command also adds `--force-rebuild`. |
-| `skills_root`, `index_path` | string | Absolute paths. |
+| `skills_root`, `index_path` | string | Absolute migration destination and selected index path. |
+| `skills_roots` | array of strings | All absolute roots in discovery order. The first equals `skills_root`. |
 | `agents[]` | array | `{name, home, skill_folder, redirect_variable, found, candidates, selected, skipped, scope_folder}`. `redirect_variable` is `null` when none applies. |
-| `selection` | object | `{mode, regex, exclude}`. `mode` is `all`, `regex` or `regex_exclude`. |
+| `selection` | object | `{mode, regex, exclude}`. `mode` is `all`, `regex` or `regex_exclude`. Version 3 adds `wildcard` and `wildcard_exclude` modes with a `wildcard` string and null `regex`. |
 | `skills[]` | array | One entry per candidate: `{name, agent, source, digest, class, disposition, reason, destination, owner}`. `class` is `unique`, `identical`, `differing` or `none`. `disposition` is `move_global`, `move_scope`, `remove_duplicate`, `skip_conflict`, `skip_link`, `skip_plugin`, `skip_invalid`, `skip_bootstrap` or `skip_unselected`. `destination` and `owner` are `null` when not applicable. |
 | `fs_actions[]` | array | Ordered. `{seq, op, source, destination, digest}`. `op` is `create_dir`, `copy`, `verify`, `rename`, `remove`, `install_bootstrap`, `backup` or `seed_config`. Paths are absolute. A field that does not apply is `null`. |
 | `index` | object | `{action, index_missing, rebuild_first, reason, add[], update[], remove[], model}`. `action` is `incremental_build` or `none`. `rebuild_first` is a boolean: `true` when the index is readable but was made by a different encoder, so a real run asks to rebuild it first. `index_missing` is a boolean: `true` when the selected index file does not exist and the closing build creates it. `add`, `update` and `remove` are `{name, agent, file}`; `agent` is `null` for global skills. |
@@ -311,17 +353,17 @@ Creation happens after the confirmation, together with the first move for that a
 
 ## Bootstrap installation
 
-When the executable is in `bin/` with a `SKILL.md` in its parent, the parent is the bootstrap source. Otherwise, use `skills/skill-finder/` under the executable directory. Validation fails with exit code 1 before any change if it is missing, unless the run is a dry run, which reports the problem. For each selected source in which at least one skill was moved or removed, install it as `<source folder>/skill-finder/`:
+When the native executable is in `bin/` or the Python entry point is in `scripts/` with a `SKILL.md` in its parent, the parent is the bootstrap source. Otherwise, use `skills/skill-finder/` under the executable directory. Validation fails with exit code 1 before any change if it is missing, unless the run is a dry run, which reports the problem. For each selected source in which at least one skill was moved or removed, install it as `<source folder>/skill-finder/`:
 
 - absent: copy it;
 - present and identical: leave it;
-- present and different: copy the existing folder to a timestamped backup directory. For a bundled executable, put the backup under `.archive/skill-finder-backups/` beside the skill package; otherwise put it under `backups/` beside the executable, then replace it.
+- present and different: copy the existing folder to a timestamped backup directory. For a bundled executable, put the backup under `.archive/skill-finder-backups/` beside the skill package; otherwise put it under `backups/` at the application root, then replace it.
 
 The bootstrap is installed after the source's moves finish.
 
 ## Closing build
 
-After at least one skill was moved or removed, `migrate` runs the equivalent of `build` for the selected root and index, with the same output. `build` creates the index when it is missing and otherwise updates it incrementally. A build failure is reported with its usual message, makes the exit code 1 and does not undo any move. When nothing was moved, no build runs.
+[Index transfers](#index-sources-and-destinations) refresh both databases. For other sources, after at least one skill was moved or removed, `migrate` runs the equivalent of `build` for all selected roots and the single selected index, with the same output. `build` creates the index when it is missing and otherwise updates it incrementally. A build failure is reported with its usual message, makes the exit code 1 and does not undo any move. When nothing was moved, no build runs.
 
 ## Output and exit codes
 
@@ -335,12 +377,18 @@ Output is plain text on standard output. A real run groups its lines like the [d
 
 ## Acceptance
 
+- Given global, Codex and Claude versions of `review` plus a global-only `report`, run `migrate --source=shared --agent=codex --index-name=private 're*'`. Only `.codex/review` moves. The global versions and Claude version remain searchable in shared. Repeating the selection succeeds with zero moves. Verify the equivalent regex preview, and that `--exclude` never selects another scope.
+
+- Given global `rust-a`, scoped `.codex/rust-b` and `go-c`, an index transfer with `rust-*` moves the first two with scope and support files intact. Both snapshots reflect the move and a third database stays byte-identical. A regex dry run with `^rust-` previews those same paths without writes. Inverting either pattern selects only `go-c`.
+- Reject self-transfer, unknown or multiple destinations and mixed filters without writes. Test a destination conflict, failed verification, unavailable second lock, last-skill transfer and partial refresh failure. No transfer installs a bootstrap.
+
 - Given two valid folders passed as repeated `--skill-source` values, one migration plans and processes both. A unique skill and byte-identical copies become global entries. Each changed source receives its bootstrap.
 - Given the same literal suffixes after `$HOME/` and `~/`, both forms resolve inside the user home. Relative paths resolve from the invocation directory. Reports include resolved absolute paths and the dry-run plan reproduces the real file actions.
 - Missing or mixed selectors, a missing source, repeated paths to the same physical folder, and overlapping folders exit with code 2 before any change, including when another source is valid.
 - With two differently written skills of the same name selected from explicit folders, the plan and real run report a conflict and keep both originals. A single copy selected in the checklist can move when its global destination is available.
 - In global help and `migrate --help`, each built-in agent name appears with its default user-wide skill directory. The list uses the agent registry's seed and explains the shared `agents` entry for `~/.agents/skills`.
-- A fresh run without `--skills-root`, configuration, `SKILL_ROOT` or an index exits with code 2 and touches nothing.
+- Given configured roots A and B, migration defaults to A without a warning and indexes A and B. With `--skill-root "C;D" --skills-root E`, warn once about two extra paths, migrate only into C and index C, A and B. Text and JSON plans show the same destination and roots. D and E need not exist. An inaccessible B stops migration before moves.
+- A fresh run without `--skill-root`, configuration, `SKILL_ROOT` or an index exits with code 2 and touches nothing.
 - Given `claude` and `codex` folders that hold byte-identical `review` folders, one `review` appears in the root, both agent copies are gone and `skill-finder` is installed in both agent folders.
 - If the two `review` folders differ in one file, the checklist shows two boxes. With both ticked, `<root>/.claude/review` and `<root>/.codex/review` exist and the agent folders no longer hold `review`. With only the `claude` box ticked, `<root>/review` holds Claude's copy and Codex's copy is untouched.
 - Migrating `claude` and `codex` when no skill name is shared leaves every skill in the global root and creates empty `<root>/.claude` and `<root>/.codex` folders. A dry run creates neither.
@@ -358,5 +406,5 @@ Output is plain text on standard output. A real run groups its lines like the [d
 - `--regex '^(rust|python)-'` moves only matching names; the same pattern with `--exclude` moves every other skill.
 - A destination of the same name with different content causes a reported skip and no overwrite.
 - An interrupted or failed copy leaves the source skill in place.
-- A symlinked skill stays in place. For named and explicit sources, the plan reports `skill-finder` and `Skill-Finder` as `skip_bootstrap`, even with a matching filter and an identical copy in the destination. An explicit path directly to the bootstrap is an argument error.
+- A symlinked skill stays in place. For named and explicit sources, the plan reports `skill-finder` and `Skill-Finder` as `skip_bootstrap`, even with a matching filter and an identical copy in the destination. An explicit path directly to the bootstrap is an argument error. With `--regex "^skill-finder$" --exclude`, an encountered `skill-finder` still produces one explicit skip warning in text or its JSON reason.
 - After migration, `search` finds a moved global skill, and `search --agent codex` also finds `.codex` skills.

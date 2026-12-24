@@ -436,7 +436,7 @@ fn configured_index_and_cli_override() {
         value!({"results":[]})
     );
     assert_eq!(
-        json(&fixture.run_without_root(input, &["search", "--index=explicit.sqlite"]))["error"],
+        json(&fixture.run_without_root(input, &["search", "--index-p=explicit.sqlite"]))["error"],
         errors::missing_model(MODEL, &model_path(&fixture.model_cache()))
     );
 }
@@ -968,7 +968,7 @@ fn assert_skill_name_first(output: &str, result_count: usize) {
 fn search_with_an_empty_model_location_uses_the_default_folder_and_writes_no_standard_error() {
     // The search command never writes to standard error, so the empty value is ignored silently.
     let fixture = Fixture::new();
-    fixture.config("[model]\nlocation = \"\"\n");
+    fixture.config("[model]\nlocation = \n");
     write(
         &fixture.root.join("skill-finder.index.sqlite"),
         &[Row::global("selected", encoder_vector(&[1.0]))],
@@ -987,17 +987,13 @@ fn search_with_an_empty_model_location_uses_the_default_folder_and_writes_no_sta
 }
 
 #[test]
-fn list_with_an_empty_model_location_prints_the_warning_once_on_standard_error() {
-    // Every command except search keeps the warning.
+fn list_rejects_a_quoted_empty_model_location() {
+    // A quoted empty path is invalid, unlike a blank assignment.
     let fixture = Fixture::new();
     fixture.config("[model]\nlocation = \"\"\n");
     let output = fixture.run("", &["list"]);
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(
-        error.matches("model.location is empty").count(),
-        1,
-        "{error}"
-    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("model.location"));
 }
 
 #[test]

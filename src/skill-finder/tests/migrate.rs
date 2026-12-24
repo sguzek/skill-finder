@@ -371,7 +371,10 @@ fn the_skill_finder_bootstrap_is_never_moved() {
             Disposition::SkipBootstrap
         );
     }
-    let message = "Skill-Finder was not moved. Its name matches the skill-finder bootstrap folder, ignoring upper and lower case. To move it, rename the folder and run migrate again.";
+    let message = format!(
+        "Warning: skill-finder was skipped during migration: {} The folder name matches skill-finder ignoring ASCII case.",
+        mixed_case.display()
+    );
     let json: serde_json::Value = serde_json::from_str(&migrate::render_json(&plan)).unwrap();
     let mixed = json["skills"]
         .as_array()
@@ -381,13 +384,17 @@ fn the_skill_finder_bootstrap_is_never_moved() {
         .unwrap();
     assert_eq!(mixed["reason"], message);
     let rendered = migrate::render_text(&plan);
-    assert!(rendered.lines().any(|line| line.trim() == "skill-finder"));
+    assert_eq!(
+        rendered
+            .matches("Warning: skill-finder was skipped during migration:")
+            .count(),
+        2
+    );
     assert!(
         rendered
             .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .contains(message)
+            .collect::<String>()
+            .contains(&message.split_whitespace().collect::<String>())
     );
     assert!(plan.fs_actions.iter().all(|a| a.op != FsOp::Copy));
     request.dry_run = false;

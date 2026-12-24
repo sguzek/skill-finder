@@ -97,7 +97,7 @@ struct State<'a> {
 ///
 /// The expected digest comes from the plan, so a source that changed after planning is also
 /// caught. This check is what allows the source to be deleted safely.
-fn copy_verified(source: &str, dest: &str, expected: &Option<String>) -> bool {
+pub(super) fn copy_verified(source: &str, dest: &str, expected: &Option<String>) -> bool {
     let copy = classify::digest_folder(Path::new(dest));
     let original = classify::digest_folder(Path::new(source));
     copy.is_some() && copy == original && original == *expected

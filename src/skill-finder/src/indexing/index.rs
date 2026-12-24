@@ -23,7 +23,7 @@ use crate::encoder::{BATCH_SIZE, DIMENSIONS};
 use crate::i18n::{msg, t};
 use crate::indexing::config::Config;
 use crate::indexing::discovery::{
-    DiscoveredSkill, Discovery, SkillCheck, describe_validation, discover, read_recorded_skill,
+    DiscoveredSkill, Discovery, SkillCheck, describe_validation, read_recorded_skill,
 };
 use crate::indexing::embed::Embedder;
 use crate::indexing::logging::{Logger, debug};
@@ -124,7 +124,7 @@ pub fn reembed_existing(
     *stats = RebuildStats::default();
     let data = config.index_path();
     let state = publication::state_dir(&data);
-    let (_lock, logger) = start_write(&state, embedder)?;
+    let (_lock, logger) = start_write(&state, embedder, config.log.as_deref())?;
     finish_reembedding(config, &data, embedder, &logger, stats)
 }
 
@@ -148,7 +148,7 @@ fn finish_reembedding(
 ///
 /// The old database is read and closed before anything is published. The stored vectors of
 /// reusable skills are copied into the new file as raw bytes, so they are not decoded again.
-fn reembed_locked(
+pub(crate) fn reembed_locked(
     config: &Config,
     path: &Path,
     embedder: &mut dyn Embedder,
@@ -159,6 +159,7 @@ fn reembed_locked(
         database::read_for_rebuild(path).map_err(|error| database::build_remedy(path, &error))?;
     let prior_ids = database::read_skill_ids(&connection, path)
         .map_err(|error| database::build_remedy(path, &error))?;
+    let roots = database::saved_roots(&connection, path)?;
     let mut refresh = refresh_recorded(
         records,
         prior.embedding_parameters == config.identity(),
@@ -167,14 +168,23 @@ fn reembed_locked(
     let reused = refresh.read_reused_vectors(&connection, path, &prior_ids)?;
     drop(connection);
     stats.reused = reused.len();
-    embed_records(
+    let result = embed_records(
         &mut refresh.records,
         &refresh.pending,
         &reused,
         embedder,
         logger,
         stats,
-    )?;
+    );
+    let display_roots = if roots.is_empty() {
+        std::iter::once(config.skills.root.clone())
+            .chain(config.extra_roots.clone())
+            .collect()
+    } else {
+        roots.clone()
+    };
+    report_skills(config, &display_roots, &refresh.records, stats);
+    result?;
     if refresh.pending.is_empty() {
         embedder.ensure_available()?;
     }
@@ -205,6 +215,7 @@ fn reembed_locked(
         description,
         &prior_ids,
         &reused,
+        &roots,
     )?;
     let build = BuildResult {
         manifest,
@@ -341,7 +352,7 @@ fn run_build(
 ) -> Result<BuildResult, String> {
     let data = config.index_path();
     let state = publication::state_dir(&data);
-    let (_lock, logger) = start_write(&state, embedder)?;
+    let (_lock, logger) = start_write(&state, embedder, config.log.as_deref())?;
     debug("acquired publication lock");
     logger.write("INFO", None, "BUILD START")?;
     let result = build_locked(config, embedder, &data, &logger, stats);
@@ -356,8 +367,9 @@ fn run_build(
 fn start_write(
     state: &Path,
     embedder: &mut dyn Embedder,
+    log: Option<&Path>,
 ) -> Result<(publication::IndexLock, Logger), String> {
-    let logger = Logger::new(state);
+    let logger = Logger::selected(log);
     let lock = publication::IndexLock::try_acquire(state).map_err(|error| {
         if let publication::LockError::Busy(message) = &error {
             logger.write_lock_warning(message);
@@ -419,7 +431,7 @@ fn completion_warning(outcome: Result<(), String>, log: &Path) -> Option<String>
 }
 
 /// The build work itself. The caller holds the lock.
-fn build_locked(
+pub(crate) fn build_locked(
     config: &Config,
     embedder: &mut dyn Embedder,
     data: &Path,
@@ -441,7 +453,9 @@ fn build_locked(
     let (mut records, pending) = collect_records(&discovery.skills, &config.skills.root, reusable);
     stats.reused = records.len() - pending.len();
     let reused = BTreeMap::new();
-    embed_records(&mut records, &pending, &reused, embedder, logger, stats)?;
+    let result = embed_records(&mut records, &pending, &reused, embedder, logger, stats);
+    report_skills(config, &config.roots(), &records, stats);
+    result?;
     if pending.is_empty() {
         // A copied index may have reusable vectors even when its cache is absent.
         embedder.ensure_available()?;
@@ -456,7 +470,15 @@ fn build_locked(
     );
     let description = choose_description(config, old.as_ref().map(|(manifest, _)| manifest));
     let scopes = scope_summary(&records);
-    let manifest = publish_snapshot(data, records, identity, description, &prior_ids, &reused)?;
+    let manifest = publish_snapshot(
+        data,
+        records,
+        identity,
+        description,
+        &prior_ids,
+        &reused,
+        &config.roots(),
+    )?;
     Ok(build_result(&discovery, manifest, pending.len(), scopes))
 }
 
@@ -500,12 +522,7 @@ fn build_result(
 
 /// Run discovery, log every warning, and fail when there is no valid skill to index.
 fn discover_skills(config: &Config, logger: &Logger) -> Result<Discovery, String> {
-    let discovery = discover(
-        &config.skills.root,
-        config.skills.discovery_depth,
-        &config.skills.exclude_paths,
-        &config.skills.include_dirs,
-    )?;
+    let discovery = crate::indexing::discovery::combined(config, true)?;
     for warning in &discovery.warnings {
         logger.write("WARN", Some(&warning.file), &warning.message)?;
     }
@@ -521,6 +538,12 @@ fn discover_skills(config: &Config, logger: &Logger) -> Result<Discovery, String
             count = discovery.skills.len()
         )
     );
+    if discovery.skills.is_empty() && !logger.enabled() {
+        return Err(t!(
+            msg::SETTINGS_NO_SKILLS,
+            root = config.skills.root.display()
+        ));
+    }
     if discovery.skills.is_empty() {
         return Err(t!(
             msg::INDEXING_INDEX_NO_VALID_SKILLS,
@@ -655,6 +678,15 @@ fn embedding_failure(
     }
     let (path, reason) = &failures[0];
     let reason = reason.trim_end_matches('.');
+    if !logger.enabled() {
+        return Ok(t!(
+            msg::SETTINGS_EMBED_FAILED,
+            failed = failures.len(),
+            total = total,
+            path = path.as_str(),
+            reason = reason
+        ));
+    }
     Ok(t!(
         msg::INDEXING_INDEX_EMBEDDING_FAILURES,
         failed = failures.len(),
@@ -665,6 +697,27 @@ fn embedding_failure(
     ))
 }
 
+fn timed_batch(
+    embedder: &mut dyn Embedder,
+    texts: &[String],
+    stats: &mut RebuildStats,
+    chunk: &[usize],
+    records: &[SkillRecord],
+) -> Vec<Result<Vec<f32>, String>> {
+    let started = Instant::now();
+    let init = embedder.prepare_batch();
+    let encoding = Instant::now();
+    let responses = match init {
+        Ok(()) => embedder.embed_batch(texts),
+        Err(error) => vec![Err(error); texts.len()],
+    };
+    let seconds = encoding.elapsed().as_secs_f64() / texts.len() as f64;
+    stats.record_batch(started.elapsed(), texts.len());
+    for i in chunk {
+        stats.seconds.insert(records[*i].file.clone(), seconds);
+    }
+    responses
+}
 /// Embed the records that need it, in batches, and collect `(path, error)` for each failure.
 ///
 /// Failures are collected so the log lists every failed skill.
@@ -680,9 +733,7 @@ fn embed_pending(
             .iter()
             .map(|index| records[*index].embedding_text.clone())
             .collect();
-        let started = Instant::now();
-        let responses = embedder.embed_batch(&texts);
-        stats.record_batch(started.elapsed(), texts.len());
+        let responses = timed_batch(embedder, &texts, stats, chunk, records);
         if responses.len() != chunk.len() {
             failures.extend(chunk.iter().map(|index| {
                 (
@@ -740,6 +791,7 @@ fn publish_snapshot(
     description: Option<String>,
     prior_ids: &BTreeMap<String, i64>,
     reused: &BTreeMap<String, Vec<u8>>,
+    roots: &[std::path::PathBuf],
 ) -> Result<Manifest, String> {
     let mut records = records;
     records.sort_by(|left, right| left.file.cmp(&right.file));
@@ -752,7 +804,7 @@ fn publish_snapshot(
     };
     let working = publication::working_dir(data)?;
     let staged = working.path().join("index.sqlite");
-    database::write_reusing(&staged, &manifest, &records, prior_ids, reused)?;
+    database::write_reusing(&staged, &manifest, &records, prior_ids, reused, roots)?;
     // A leftover journal file next to the index could be applied to the new file by SQLite.
     database::check_no_sidecars(data)?;
     publication::publish_file(data, &staged)?;
@@ -843,12 +895,7 @@ pub fn preview(
     config: &Config,
     planned: &[PlannedSkill],
 ) -> Result<crate::migrate::plan::IndexPlan, String> {
-    let discovery = discover(
-        &config.skills.root,
-        config.skills.discovery_depth,
-        &config.skills.exclude_paths,
-        &config.skills.include_dirs,
-    )?;
+    let discovery = crate::indexing::discovery::combined(config, false)?;
     let wanted = wanted_skills(&config.skills.root, &discovery.skills, planned);
     Ok(preview_wanted(&config.index_path(), &wanted))
 }
@@ -1093,6 +1140,44 @@ pub(crate) fn planned_embedding_text(path: &Path) -> Option<String> {
         return None;
     };
     Some(preprocess::normalize(&description))
+}
+
+fn report_skills(
+    config: &Config,
+    roots: &[std::path::PathBuf],
+    records: &[SkillRecord],
+    stats: &RebuildStats,
+) {
+    if !config.verbose {
+        return;
+    }
+    for (i, root) in roots.iter().enumerate() {
+        println!(
+            "{}",
+            t!(
+                msg::SETTINGS_REPOSITORY,
+                path = root.to_string_lossy().replace('\\', "/")
+            )
+        );
+        for record in records
+            .iter()
+            .filter(|r| database::owner(roots, &r.file) == i)
+        {
+            let folder = Path::new(&record.file).parent().unwrap_or(root);
+            let relative = relative_folder(folder, root);
+            let seconds = stats.seconds.get(&record.file).copied().unwrap_or_default();
+            println!("{relative}\t{seconds:.6} s");
+        }
+    }
+}
+fn relative_folder(folder: &Path, root: &Path) -> String {
+    for (n, ancestor) in root.ancestors().enumerate() {
+        if let Ok(tail) = folder.strip_prefix(ancestor) {
+            let path = Path::new(&"../".repeat(n)).join(tail);
+            return path.to_string_lossy().replace('\\', "/");
+        }
+    }
+    folder.to_string_lossy().replace('\\', "/")
 }
 
 #[cfg(test)]

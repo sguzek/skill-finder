@@ -100,6 +100,9 @@ pub struct Selection {
     pub mode: SelectionMode,
     /// The pattern, when one was given.
     pub regex: Option<String>,
+    /// Positional filter in version 3 reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wildcard: Option<String>,
     /// Whether the pattern was reversed.
     pub exclude: bool,
 }
@@ -115,6 +118,10 @@ pub enum SelectionMode {
     Regex,
     /// Names that do not match the pattern.
     RegexExclude,
+    /// Include matching names.
+    Wildcard,
+    /// Exclude matching names.
+    WildcardExclude,
 }
 
 /// Classification of a name group, found by comparing folder digests across holders.

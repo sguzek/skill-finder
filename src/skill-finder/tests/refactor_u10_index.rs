@@ -51,6 +51,12 @@ fn config(root: &TempDir) -> Config {
     Config {
         output: None,
         description: None,
+        log: Some(
+            root.path()
+                .join("skill-finder.index.sqlite.state/index.log"),
+        ),
+        verbose: false,
+        extra_roots: vec![],
         skills: SkillsConfig {
             root: root.path().to_path_buf(),
             discovery_depth: 1,

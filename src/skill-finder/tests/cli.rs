@@ -402,7 +402,11 @@ fn migrate_accepts_location_options_and_rejects_foreign_ones() {
         let error = migrate(&[option]).unwrap_err();
         assert!(error.contains("migrate"), "{option}: {error}");
     }
-    assert!(migrate(&["extra"]).is_err());
+    assert_eq!(
+        migrate(&["extra"]).unwrap().pattern.as_deref(),
+        Some("extra")
+    );
+    assert!(migrate(&["extra", "another"]).is_err());
 }
 
 #[test]

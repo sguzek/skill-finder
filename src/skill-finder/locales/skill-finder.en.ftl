@@ -18,9 +18,11 @@ checklist-help = Choose skills to move. Up/Down move, Space ticks, a ticks all, 
 checklist-ticked-count = { $ticked } of { $total } ticked
 
 ## cli
+cli-selector-conflict = Select --index-name or --index-path, never both.
+cli-transfer-selectors = Use one --source and one different --index-name without --skill-source.
 
 cli-implicit-search-options = Options need an explicit command. Run `skill-finder search` for search options, or choose build, rebuild, list, stats, migrate.
-cli-exclude-needs-regex = The --exclude option reverses --regex. Add --regex PATTERN, or remove --exclude, and run the command again.
+cli-exclude-needs-regex = The --exclude option inverts a pattern. Add a wildcard or --regex PATTERN, or remove --exclude, and run the command again.
 cli-list-one-pattern = List accepts one wildcard pattern. Quote a multiword pattern and remove extra arguments.
 cli-positional-not-accepted = The `{ $command }` command does not accept positional arguments here. Run `skill-finder { $command } --help` for its options.
 cli-option-no-value = The `{ $option }` option does not take a value. Remove the value and run the command again.
@@ -92,9 +94,11 @@ encoder-runtime-load-failed = The ONNX Runtime library at { $path } could not be
 
 ## help
 
-help-opt-config = (all commands) Use this configuration file. Without it, read skill-finder.toml and optional skill-finder.local.toml beside the executable. An explicit file must exist; no local overlay is loaded beside it.
+help-opt-config = (all commands) Use this configuration file. Automatic lookup prefers skill-finder.toml beside SKILL.md, then bin/skill-finder.toml. Apply only its sibling skill-finder.local.toml. An explicit file must exist; no local overlay is loaded beside it.
+help-opt-index-name = Select configured indexes by exact name. Default to all in configuration order. Use one destination for migrate. Cannot combine with --index-path.
+help-opt-source = Transfer indexed skills to --index-name. Optionally filter by recorded --agent, wildcard or --regex. Preserve scope and refresh both indexes without installing a bootstrap.
 help-opt-index-path = (all commands) Select the exact index file. Build can create a missing file; reads fail if it is missing or invalid.
-help-opt-skills-root = (build, migrate) Build: select the source folder to scan; this does not move the selected index. Without it, use the configured root or SKILL_ROOT. Migrate: select the destination skills root; it is required when no root is configured.
+help-opt-skills-root = (build, migrate) Build: select the source folder to scan; this does not move the selected index. Without it, use the configured root or SKILL_ROOT. Migrate: select the destination skills root; it is required when no root is configured. For build, --skills-root "A;B" --skills-root C selects A, B and C.
 help-opt-summary = (build, rebuild) Print a summary of processed and reused skills and elapsed processing times. Default off.
 help-opt-description = (build, rebuild) Set the index description shown by stats and search --debug. Omit to keep an existing description; --description= clears it. A new index defaults to a description of its source folder.
 help-opt-discovery-depth = (build) Scan up to N folder levels (default 1). 0 means unlimited depth.
@@ -102,9 +106,9 @@ help-opt-exclude-path = (build) Exclude matching root-relative folders and their
 help-opt-top-n = (search) Return 1-100 results per query. Default: output.max_results_default, or 5 when unset.
 help-opt-root-only = (list, search) Include root-level skills only. This is the search default.
 help-opt-all = (list, search) Include root and nested skills. This is the list default. Cannot combine with --root-only.
-help-opt-verbose = (list) Show skill, description, root/nested type, file path and agent. Default: names only.
+help-opt-verbose = (list) Show skill, one-line description, root/nested type, file path and agent. Default: names only. Build and rebuild show repository-relative folders and embedding seconds, separated by a tab. Reused skills show 0.000000 s.
 help-opt-regex = (list, migrate) Select names with a regular expression. Matching ignores case. In list it replaces the positional wildcard. In migrate it selects the skills to move and replaces the checklist.
-help-opt-exclude = (migrate) With --regex, select the skills whose names do not match.
+help-opt-exclude = (migrate) With a wildcard or --regex, select the skills whose names do not match.
 help-opt-agent = (search, list, stats, migrate) Search, list and stats: use global skills plus the skills of one agent, such as claude. The agent's skill hides a global skill of the same name. Migrate: give names separated by commas, such as claude,codex, or use --skill-source. Repeating a name is an error.
 help-opt-skill-source = (migrate) Select a directory that directly contains skill folders. Repeat to select more directories. Use this instead of --agent. A leading ~/ or literal $HOME/ expands to the home directory.
 help-opt-dry-run = (migrate) Print the complete plan as text and change nothing. No question is asked and every skill, or every --regex selection, is planned.
@@ -156,42 +160,45 @@ help-search =
 help-list =
     Usage: skill-finder list [PATTERN] [options]
 
-    List all indexed names by default. --root-only excludes nested skills. Without --verbose, output contains names only. --verbose adds tab-separated skill, description, type (root/nested) and file columns.
+    List all indexed names by default. --root-only excludes nested skills. Each heading shows the index name, description and path. Without --verbose, rows contain names only. --verbose adds tab-separated skill, one-line description, type (root/nested), file and agent columns.
 
-    Quote a wildcard such as '[AB]*' to match whole names, or use --regex '^[AB]' for a regular expression. Both ignore case. Regex supports lookahead, lookbehind and backreferences. For example, --regex '^(?!al).*' excludes names starting with al. Use one wildcard or one regex. No matches produces empty output, or just the verbose header. If a matching-limit error occurs, simplify the expression.
+    Quote a wildcard such as '[AB]*' to match whole names, or use --regex '^[AB]' for a regular expression. Both ignore case. Regex supports lookahead, lookbehind and backreferences. For example, --regex '^(?!al).*' excludes names starting with al. Use one wildcard or one regex. Empty groups retain their headings. If a matching-limit error occurs, simplify the expression.
 help-migrate =
-    Usage: skill-finder migrate SOURCE_OPTIONS [options]
+    Usage: skill-finder migrate SOURCE_OPTIONS [WILDCARD] [options]
 
     Select sources with --agent NAME[,NAME...] or repeat --skill-source PATH. Move unique skills and identical copies into the global root. Differing agent copies go to agent scopes. Differing copies selected from explicit folders stay in place. Install the skill-finder bootstrap in each changed source and update the index.
 
-    Without --regex or --dry-run, migrate shows a checklist and needs a terminal: arrow keys move, Space ticks, a ticks all, Enter confirms, Escape or q cancels. Without --no-confirm it then asks before it changes anything. Redirected input is never read. A skills root must be set with --skills-root, skills.root, SKILL_ROOT or an existing index. Use --dry-run first to preview every step.
+    Without a wildcard, --regex or a dry run, migrate shows a checklist and needs a terminal: arrow keys move, Space ticks, a ticks all, Enter confirms, Escape or q cancels. Without --no-confirm it then asks before it changes anything. Redirected input is never read. A skills root must be set with --skills-root, skills.root, SKILL_ROOT or an existing index. Use --dry-run first to preview every step.
 
     Links and plugin-managed skills stay in their source folders. The report lists them as skipped and names their owner when known.
 help-stats =
     Usage: skill-finder stats [options]
 
-    Show the selected index's human description, skill count, build time, age, warnings and diagnostic location.
+    Show the selected index's human description, overall and per-root skill counts, build time, age, warnings and diagnostic location.
 help-common =
     Value options accept --option VALUE or --option=VALUE. Unique prefixes
     are accepted; ambiguous prefixes fail. Option values remain literal.
 
     Locations:
-      Skills:         skills.root or SKILL_ROOT; otherwise the executable directory.
-      Index:          <skills root>/skill-finder.index.sqlite
-      Configuration:  skill-finder.toml beside the executable, with optional skill-finder.local.toml overrides.
-      Diagnostics:    <selected index file>.state/index.log
+      Skills: SKILL_ROOT selects one index per semicolon-separated root. A skills.root array combines all roots into one index. Default is the application folder.
+      Index:          <first skills root>/skill-finder.index.sqlite
+      Configuration:  skill-finder.toml beside SKILL.md, then native bin/ fallback. Only the selected sibling skill-finder.local.toml overrides it. Blank assignments restore defaults.
+      Models:         models/ at the application root unless model.location is set.
+      Diagnostics:    <selected index file>.state/index.log by default. Set log.path and log.name separately. An empty quoted string disables logging.
 
     Language:
       Search:         the built-in model is multilingual. Queries and skill descriptions can use English, Polish, German, Spanish, Japanese, Simplified Chinese or Hindi, and each side can use a different language.
-      Messages:       the program speaks English. For another language, put a skill-finder.<code>.ftl file in a locales folder beside the executable and set output.language to <code> in the configuration.
+      Messages:       the program speaks English. For another language, put a skill-finder.<code>.ftl file in a locales folder beside SKILL.md and set output.language to <code> in the configuration.
 
     Relative command-line paths use the current working directory.
     Relative index.path settings use the configuration file's directory.
     Without --index-path, index selection uses explicit configuration,
-    SKILL_ROOT, adjacent configuration, then the executable directory.
+    SKILL_ROOT, adjacent configuration, then the application folder.
     For a read-only skills library, choose a writable --index-path.
 help-examples-migrate =
     PowerShell examples:
+      skill-finder migrate --source work --index-name archive 'rust-*' `
+        --dry-run
       skill-finder migrate --agent claude,codex --dry-run
       skill-finder migrate --skill-source "~/skills" --dry-run
       skill-finder migrate --agent claude --skills-root "./skills"
@@ -200,8 +207,11 @@ help-examples-migrate =
       skill-finder migrate --agent claude --dry-run-json-report
 help-examples =
     PowerShell examples:
+      skill-finder migrate --source work --index-name archive 'rust-*' `
+        --dry-run
       skill-finder "rust integration tests"
       skill-finder build --summary
+      skill-finder stats --index-name dev,work
       skill-finder rebuild --summary
       skill-finder search "python code review" --top-n 5
       skill-finder search "branching fiction" --all
@@ -369,6 +379,16 @@ listing-regex-invalid = The --regex pattern is invalid. Supply a supported expre
 listing-regex-limit = The --regex pattern exceeded the supported matching limit. Simplify the expression and retry.
 
 ## main
+main-move-index = Move from { $name }? [y/N]
+main-overlap = Overlapping source and destination roots
+main-invalid-name = Unknown or repeated index name "{ $name }".
+main-one-target = Select one target with --index-name.
+main-root-outside = Choose a root belonging to the destination index.
+main-unset = (not set)
+main-group =
+    index: { $name }
+    description: { $description }
+    path: { $path }
 
 main-language-unsupported = Language "{ $language }" is not available, so English is used.
 main-failed = Failed: { $message }
@@ -377,7 +397,7 @@ main-internal-failure = The utility stopped because an internal dependency faile
 main-executable-unknown = The utility cannot determine its executable location. Check executable access and retry the command.
 main-current-folder-unreadable = The current folder cannot be read. Run the command from an accessible folder, or give a full --persist-plan path.
 main-agents-not-saved = Warning: the default agent list was not saved to the configuration. { $error }
-main-terminal-needed = Migrate needs a terminal to show its checklist, and redirected input is never read. Run it in a terminal, or add --regex PATTERN to select skills by name, or add --dry-run to preview the plan.
+main-terminal-needed = Migrate needs a terminal to show its checklist, and redirected input is never read. Run it in a terminal, or add a wildcard or --regex PATTERN to select skills by name, or add --dry-run to preview the plan.
 main-cancelled = Cancelled. Nothing was changed.
 main-plan-saved = Plan saved to { $path }
 main-checklist-terminal-failed = The checklist could not use the terminal: { $error }. Use --regex or --dry-run instead.
@@ -444,6 +464,27 @@ migrate-classify-link-elsewhere = owned elsewhere
 migrate-classify-link-inside = contains a link
 
 ## migrate-execute
+migrate-execute-projection = Source remove: { $removed }. Destination add: { $add }, update: { $update }, remove: { $remove }.
+migrate-execute-skip = skipped
+migrate-execute-scope = global
+migrate-execute-rebuild-src = Source index { $name } stale. Retry publication or run build: { $error }
+migrate-execute-rebuild-dest = Run build --index-name { $name }: { $error }
+migrate-execute-remaining = { $file }: { $error }. Check remaining source copy.
+migrate-execute-moved-folder = Moved { $file }
+migrate-execute-pending = Published pending snapshot for { $file }
+migrate-execute-restore = Source restored: { $file }
+migrate-execute-stale = Stale source { $file }. Run build on the source index.
+migrate-execute-transfer-file = Invalid source file
+migrate-execute-transfer-mismatch = Pending snapshot does not match source.
+migrate-execute-transfer-conflict = Conflicting pending source snapshot. Verify the source before rebuilding.
+migrate-execute-transfer-check = Destination verification failed
+migrate-execute-transfer-exists = Destination already exists
+migrate-execute-transfer-verify = Copy verification failed
+migrate-execute-transfer-changed = Transfer plan changed. Preview again.
+migrate-execute-transfer-unsafe = Unsafe destination
+migrate-execute-transfer-invalid = Invalid destination
+migrate-execute-transfer-folder = Invalid source folder
+migrate-execute-transfer-missing = Missing source index. Run build.
 
 migrate-execute-copy-failed = copy failed: { $error }
 migrate-execute-digest-mismatch = the digests do not match
@@ -649,6 +690,12 @@ search-skill-embedding-dimension = A skill embedding has a different dimension f
 search-skill-embedding-nonfinite = A skill embedding contains a nonfinite value. Rebuild the index with the configured embedding model.
 
 ## settings
+settings-collision = Duplicate index name or path for { $name }
+settings-name-invalid = Invalid index name '{ $name }'
+settings-catalog-path-empty = Empty index.path
+settings-catalog-missing = Missing index roots
+settings-catalog-empty = Expected at least one index
+settings-catalog-mix = Cannot mix [[index]] and legacy locations
 
 settings-folder-unknown = Cannot determine the configuration folder from the binary path. Check the executable path and run the utility again.
 settings-skill-root-empty = SKILL_ROOT is empty. Set it to an accessible skills folder or unset the variable.
@@ -657,9 +704,27 @@ settings-section-not-table = { $setting } must be in a table. Correct that secti
 settings-string-required = { $setting } must be a string. Correct that setting in the selected configuration file.
 settings-index-path-empty = index.path is empty. Set it to an index file path in the selected configuration file, or remove the setting to use the default.
 settings-model-location-is-file = { $setting } names { $path }, which is a file. Set it to a folder path in the selected configuration file, or remove the setting to use the models folder beside the executable.
-settings-model-location-empty = { $setting } is empty, so the models folder { $path } is used. Set a folder path, or remove the setting.
 settings-cli-path-unresolved = Cannot resolve a command-line path from the invocation directory. Check the current folder and run the utility again.
 settings-root-relative = skills.root must be an absolute path, but { $root } is relative. Set skills.root or SKILL_ROOT to an absolute folder path.
 settings-selected-unreadable = The explicitly selected configuration file { $path } cannot be read. Check file permissions and encoding, or select another file with --config PATH.
 settings-file-unreadable = The configuration file { $path } cannot be read. Check file permissions and encoding, or rename the file to start with defaults.
 settings-file-invalid = The configuration file { $path } cannot be read: { $detail } at line { $line }, column { $column }. Fix that line, or rename the file to start with defaults.
+
+settings-root-entry = { $source } entry { $entry } is empty. Supply a nonempty path or remove this entry.
+settings-path-env = { $setting } references missing or empty variable { $name }. Set it or change the configured path.
+
+settings-log-name = log.name is invalid. Supply one filename without folder separators or drive prefixes.
+settings-no-skills = No valid skills were found under { $root }. Check the skill files and exclusions. The previous index was kept.
+settings-embed-failed = { $failed } of { $total } skills could not be embedded, so the previous index was kept. The first failure was { $path }: { $reason }. Correct it and run skill-finder build.
+settings-disabled = warnings: unavailable
+    log: disabled
+settings-skip-build = Warning: skill-finder was skipped during build: { $path }
+settings-migrate-help = (migrate) Choose one destination, also accepted as --skills-root. Default to the first configured root. Extra paths are ignored with one warning. The closing build includes configured roots.
+settings-extra-roots = Warning: migrate accepts one destination. Using { $path }. Ignored { $count } additional paths.
+settings-skip-migrate = Warning: skill-finder was skipped during migration: { $path }
+settings-case = The folder name matches skill-finder ignoring ASCII case.
+settings-repository = Processing skills repository: { $path }
+settings-root = root: { $path }
+settings-unavailable = roots: unavailable (run skill-finder build)
+settings-invalid-roots = The skill_roots metadata is inconsistent. Run skill-finder build to restore repository ownership.
+settings-secondary = Cannot migrate to { $path } inside secondary root { $root }. Choose a different destination with --skill-root.

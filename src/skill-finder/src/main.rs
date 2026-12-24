@@ -31,7 +31,7 @@ use skill_finder::{
     i18n::{self, detect, msg},
     listing, maintenance,
     migrate::{self, MigrateEnv, MigrateError, MigratePlan, MigrateRequest, persist},
-    settings::{self, Warnings},
+    settings::{self, Target, Warnings},
 };
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -188,7 +188,7 @@ fn print_help(args: &[String]) -> i32 {
 fn prepare(
     invocation: &Invocation,
     error_output: ErrorOutput,
-) -> Result<(settings::Resolved, Option<PathBuf>), i32> {
+) -> Result<(Vec<Target>, Option<PathBuf>), i32> {
     if let Some(error) = terminal_requirement(invocation) {
         return Err(fail(&error, 2, ErrorOutput::Text));
     }
@@ -197,7 +197,7 @@ fn prepare(
     let binary = binary_location(std::env::current_exe(), error_output)?;
     let env_root = std::env::var("SKILL_ROOT").ok();
     let warnings = warnings_for(invocation);
-    let resolved = settings::load_with(
+    let mut targets = settings::load_all(
         &binary,
         env_root.as_deref(),
         invocation.config.as_deref(),
@@ -205,8 +205,72 @@ fn prepare(
         warnings,
     )
     .map_err(|error| fail(&error, 1, error_output))?;
-    apply_language(&resolved, error_output, warnings)?;
-    Ok((resolved, plan_file))
+    select_targets(invocation, &mut targets).map_err(|e| fail(&e, 2, error_output))?;
+    for target in &mut targets {
+        let resolved = &mut target.resolved;
+        resolved.verbose = invocation.verbose;
+        if invocation.operation == Operation::Build && invocation.skills_root.is_some() {
+            resolved.extra_roots.clone_from(&invocation.extra_roots);
+        }
+        if invocation.operation == Operation::Migrate {
+            resolved.ignored = invocation.extra_roots.len();
+        }
+    }
+    apply_language(&targets[0].resolved, error_output, warnings)?;
+    Ok((targets, plan_file))
+}
+fn select_targets(i: &Invocation, items: &mut Vec<Target>) -> Result<(), String> {
+    if let Some(names) = &i.names {
+        let mut seen = std::collections::HashSet::new();
+        for n in names.split(',').chain(i.source.as_deref()) {
+            if n.is_empty() || !seen.insert(n) || !items.iter().any(|t| t.name == n) {
+                return Err(t!(msg::MAIN_INVALID_NAME, name = n));
+            }
+        }
+        items.retain(|t| seen.contains(t.name.as_str()));
+    }
+    if items[0].ambiguous
+        && i.skills_root.is_none()
+        && matches!(i.operation, Operation::Build | Operation::Migrate)
+    {
+        return Err(t!(msg::MAIN_ONE_TARGET));
+    }
+    if items.len() > 1
+        && (i.operation == Operation::Migrate && i.source.is_none()
+            || i.skills_root.is_some() && i.operation == Operation::Build)
+    {
+        return Err(t!(msg::MAIN_ONE_TARGET));
+    }
+    if i.operation == Operation::Migrate {
+        select_destination(i, items)?
+    }
+    Ok(())
+}
+fn select_destination(i: &Invocation, items: &mut [Target]) -> Result<(), String> {
+    items.sort_by_key(|t| i.source.as_ref() == Some(&t.name));
+    if i.source.is_some() {
+        let a = &items[0].resolved;
+        let b = &items[1].resolved;
+        for p in std::iter::once(&a.root).chain(&a.extra_roots) {
+            for q in std::iter::once(&b.root).chain(&b.extra_roots) {
+                if migrate::paths::key(p).starts_with(migrate::paths::key(q))
+                    || migrate::paths::key(q).starts_with(migrate::paths::key(p))
+                {
+                    return Err(t!(msg::MAIN_OVERLAP));
+                }
+            }
+        }
+    }
+    let t = &items[0];
+    let r = &t.resolved;
+    if t.registered
+        && i.skills_root
+            .as_ref()
+            .is_some_and(|p| p != &r.root && !r.extra_roots.contains(p))
+    {
+        return Err(t!(msg::MAIN_ROOT_OUTSIDE));
+    }
+    Ok(())
 }
 
 /// The `search` command never writes to standard error, so it loads its settings silently.
@@ -277,18 +341,51 @@ fn plan_file(invocation: &Invocation) -> Result<Option<PathBuf>, persist::Persis
 /// Sends the parsed command to its path: search, `migrate`, or maintenance and listing.
 fn execute(
     invocation: &Invocation,
-    resolved: &settings::Resolved,
+    targets: &[Target],
     redirected: bool,
     plan_file: Option<&Path>,
     error_output: ErrorOutput,
 ) -> i32 {
+    let resolved = &targets[0].resolved;
     if invocation.operation == Operation::Search {
-        return execute_search(invocation, resolved, redirected, error_output);
+        return execute_search(invocation, targets, redirected, error_output);
     }
     if invocation.operation == Operation::Migrate {
+        if invocation.source.is_some() {
+            return match run_transfer(invocation, targets, plan_file) {
+                Ok(code) => code,
+                Err(e) => fail(&e, 1, error_output),
+            };
+        }
         return execute_migrate(invocation, resolved, plan_file);
     }
-    match execute_maintenance(invocation, resolved) {
+    targets
+        .iter()
+        .map(|target| run_target(invocation, target))
+        .max()
+        .unwrap_or(1)
+}
+fn run_target(i: &Invocation, target: &Target) -> i32 {
+    let mut invocation = i.clone();
+    let resolved = &target.resolved;
+    if invocation.description.is_none() {
+        invocation.description.clone_from(&target.description);
+    }
+    if target.registered || matches!(i.operation, Operation::List | Operation::Stats) {
+        println!(
+            "{}",
+            t!(
+                msg::MAIN_GROUP,
+                name = target.name.as_str(),
+                description = target
+                    .description
+                    .as_deref()
+                    .unwrap_or(&t!(msg::MAIN_UNSET)),
+                path = migrate::paths::slashes(&migrate::paths::canonical(&resolved.index_path))
+            )
+        );
+    }
+    match execute_maintenance(&invocation, resolved) {
         Ok(code) => code,
         Err(error) => {
             println!("{}", t!(msg::MAIN_FAILED, message = error));
@@ -356,7 +453,10 @@ fn terminal_requirement(invocation: &Invocation) -> Option<String> {
 
 /// Whether a real migrate run without `--regex` must show the checklist, which needs a terminal.
 fn needs_terminal(invocation: &Invocation, interactive: bool) -> bool {
-    is_real_migrate(invocation) && invocation.regex.is_none() && !interactive
+    is_real_migrate(invocation)
+        && invocation.pattern.is_none()
+        && invocation.regex.is_none()
+        && !interactive
 }
 
 /// Whether the command is a `migrate` run that changes files.
@@ -399,6 +499,8 @@ fn migrate_request(invocation: &Invocation) -> MigrateRequest {
     MigrateRequest {
         agents: invocation.agents.clone(),
         skill_sources: invocation.skill_sources.clone(),
+        wildcard: invocation.pattern.clone(),
+        index_name: invocation.names.clone(),
         regex: invocation.regex.clone(),
         exclude: invocation.exclude,
         dry_run: invocation.dry_run || invocation.dry_run_json,
@@ -442,12 +544,22 @@ fn real_run(
     env: &ProcessEnv,
     plan_file: Option<&Path>,
 ) -> Result<i32, MigrateError> {
-    if request.regex.is_none() && !choose_skills(request, resolved, env)? {
+    if request.regex.is_none()
+        && request.wildcard.is_none()
+        && !choose_skills(request, resolved, env)?
+    {
         return Ok(cancel());
     }
     let plan = migrate::plan(request, resolved, env)?;
     if let Some(file) = plan_file {
         save_plan(&plan, file)?;
+    }
+    for warning in plan
+        .warnings
+        .iter()
+        .filter(|w| w.code == "extra_skill_roots")
+    {
+        println!("{}", warning.message);
     }
     if !confirm_migration(request, &plan, interactive(), ask_confirmation)? {
         return Ok(cancel());
@@ -672,11 +784,11 @@ impl MigrateEnv for ProcessEnv {
 /// `app`), so the calling program can read the reason.
 fn execute_search(
     invocation: &Invocation,
-    resolved: &settings::Resolved,
+    targets: &[Target],
     redirected: bool,
     error_output: ErrorOutput,
 ) -> i32 {
-    let mut config = match Config::from_settings(resolved) {
+    let mut config = match Config::from_settings(&targets[0].resolved) {
         Ok(config) => config,
         Err(error) => return fail(&error, 1, error_output),
     };
@@ -684,13 +796,23 @@ fn execute_search(
     config.agent = invocation.agents.first().cloned();
     if !redirected {
         let arguments = search_arguments(&invocation.search_args);
-        return emit(app::execute_config(&config, Input::Command(&arguments)));
+        return emit(app::execute_selected(
+            &config,
+            Input::Command(&arguments),
+            None,
+            targets,
+        ));
     }
     let mut request = String::new();
     if io::stdin().read_to_string(&mut request).is_err() {
         return emit(app::failure(&t!(msg::MAIN_STDIN_NOT_UTF8), 0));
     }
-    emit(app::execute_config(&config, Input::Json(&request)))
+    emit(app::execute_selected(
+        &config,
+        Input::Json(&request),
+        None,
+        targets,
+    ))
 }
 
 /// Builds the word list for the search request parser.
@@ -718,6 +840,78 @@ fn emit(outcome: Outcome) -> i32 {
 /// Prints a failure in the chosen style and returns its exit code.
 fn fail(message: &str, code: i32, output: ErrorOutput) -> i32 {
     emit(output.failure(message, code))
+}
+
+fn run_transfer(i: &Invocation, targets: &[Target], file: Option<&Path>) -> Result<i32, String> {
+    use migrate::transfer;
+    let mut selection = vec![];
+    let dry = i.dry_run || i.dry_run_json;
+    if !dry && transfer::recover(&targets[1].resolved.index_path)? {
+        return Ok(0);
+    }
+    let mut plan = transfer::plan(i, targets, &selection)?;
+    if !dry && i.pattern.is_none() && i.regex.is_none() && !plan.source_index.remove.is_empty() {
+        let rows = plan
+            .base
+            .skills
+            .iter()
+            .filter(|s| s.destination.is_some())
+            .map(|s| migrate::ChecklistRow {
+                name: s.name.clone(),
+                agents: vec![s.source.clone()],
+                class: s.class,
+                label: s.source.clone(),
+            })
+            .collect();
+        let Some(skipped) = checklist::run(rows).map_err(|e| e.to_string())? else {
+            return Ok(cancel());
+        };
+        selection = skipped;
+        plan = transfer::plan(i, targets, &selection)?;
+    }
+    if let Some(file) = file {
+        let json = matches!(persist::format_for(file), persist::Format::Json);
+        persist::write_content(file, &plan.render(json)).map_err(|e| e.message)?;
+    }
+    if dry {
+        if file.is_none() {
+            println!("{}", plan.render(i.dry_run_json))
+        }
+        return Ok(0);
+    }
+    println!("{}", plan.render(false));
+    if plan.source_index.remove.is_empty() {
+        return Ok(0);
+    }
+    match confirm_rebuild(
+        &migrate_request(i),
+        &plan.base,
+        interactive(),
+        ask_confirmation,
+    ) {
+        Ok(true) => {}
+        Ok(false) => return Ok(cancel()),
+        Err(e) => return Ok(fail(&e.message, e.exit_code, ErrorOutput::Text)),
+    }
+    if !i.no_confirm {
+        if !interactive() {
+            return Ok(fail(
+                &t!(msg::MAIN_CONFIRM_TERMINAL_NEEDED),
+                2,
+                ErrorOutput::Text,
+            ));
+        }
+        if !is_yes(
+            &ask_confirmation(&t!(
+                msg::MAIN_MOVE_INDEX,
+                name = plan.source_index_name.as_str()
+            ))
+            .map_err(|e| e.message)?,
+        ) {
+            return Ok(cancel());
+        }
+    }
+    transfer::execute(i, targets, &selection, &plan).map(|()| 0)
 }
 
 #[cfg(test)]

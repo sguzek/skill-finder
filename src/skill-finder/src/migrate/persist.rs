@@ -183,6 +183,10 @@ pub fn write(plan: &MigratePlan, file: &Path) -> Result<(), PersistError> {
             text
         }
     };
+    write_content(file, &content)
+}
+/// Save rendered plan content atomically.
+pub fn write_content(file: &Path, content: &str) -> Result<(), PersistError> {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     let temporary = file.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
     let written = fs::File::create(&temporary).and_then(|mut handle| {

@@ -123,11 +123,17 @@ fn stage_title(out: &mut Out, number: usize, title: &str) {
 
 /// The selection rule in words, for the heading of stage 1.
 fn selection_text(selection: &Selection) -> String {
-    let pattern = selection.regex.clone().unwrap_or_default();
+    let pattern = selection
+        .regex
+        .clone()
+        .or_else(|| selection.wildcard.clone())
+        .unwrap_or_default();
     match selection.mode {
         SelectionMode::All => t!(msg::MIGRATE_REPORT_TEXT_SELECTION_ALL),
-        SelectionMode::Regex => t!(msg::MIGRATE_REPORT_TEXT_SELECTION_REGEX, pattern = pattern),
-        SelectionMode::RegexExclude => t!(
+        SelectionMode::Regex | SelectionMode::Wildcard => {
+            t!(msg::MIGRATE_REPORT_TEXT_SELECTION_REGEX, pattern = pattern)
+        }
+        SelectionMode::RegexExclude | SelectionMode::WildcardExclude => t!(
             msg::MIGRATE_REPORT_TEXT_SELECTION_REGEX_EXCLUDE,
             pattern = pattern
         ),
@@ -414,7 +420,7 @@ fn not_moved_line(skill: &SkillPlan) -> String {
         Disposition::SkipLink => link_line(skill, &reason),
         Disposition::SkipPlugin => plugin_line(skill),
         Disposition::SkipInvalid | Disposition::SkipUnselected => skill_with_reason(skill, &reason),
-        Disposition::SkipBootstrap if skill.name != "skill-finder" => reason,
+        Disposition::SkipBootstrap => reason,
         Disposition::SkipConflict if skill.agent.is_none() => skill_with_reason(skill, &reason),
         _ => skill.name.clone(),
     }
@@ -875,9 +881,7 @@ fn outcome_line(skill: &SkillPlan, report: &MigrateReport) -> String {
         .copied()
         .unwrap_or(Outcome::Skipped);
     match (outcome, &skill.reason) {
-        (Outcome::Skipped, Some(reason))
-            if skill.disposition == Disposition::SkipBootstrap && skill.name != "skill-finder" =>
-        {
+        (Outcome::Skipped, Some(reason)) if skill.disposition == Disposition::SkipBootstrap => {
             reason.to_string()
         }
         (Outcome::Skipped, Some(reason)) => t!(

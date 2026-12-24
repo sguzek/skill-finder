@@ -215,7 +215,7 @@ fn local_file_overrides_merge_and_ignore_indexer_only_values() {
     put_config(
         &binary,
         "skill-finder.toml",
-        "[skills]\nroot = \"\"\ndiscovery_depth = -3\nexclude_paths = 7\ninclude_dirs = \"bad\"\n[output]\nmax_results_default = 8\n[translation]\nenabled = true\n",
+        "[skills]\nroot = \ndiscovery_depth = -3\nexclude_paths = 7\ninclude_dirs = \"bad\"\n[output]\nmax_results_default = 8\n[translation]\nenabled = true\n",
     );
     put_config(
         &binary,

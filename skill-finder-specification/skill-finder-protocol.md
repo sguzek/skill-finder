@@ -1,6 +1,6 @@
 # Finder JSON protocol module
 
-The [combined command contract](combined-command-options-proposal.md) is authoritative for invocation: incremental indexing is `build`, refreshing the already indexed skills is `rebuild`, index inspection is `stats`. Standalone validation is not an additional selected command. The [unified utility contract](unified-utility-contract.md) defines one `skill-finder` executable; operation behavior and JSON semantics below remain applicable.
+The [combined command contract](combined-command-options-proposal.md) is authoritative for invocation: incremental indexing is `build`, refreshing the already indexed skills is `rebuild`, index inspection is `stats`. Standalone validation is not an additional selected command. The [unified utility contract](unified-utility-contract.md) defines the Rust and Python entry points. Operation behavior and JSON semantics below remain applicable.
 
 ## Responsibility
 
@@ -43,7 +43,7 @@ The `tool` field is optional. When present, its value is `"skill_search"`. The s
 
 A top-level JSON array must contain at least one entry. Each entry is either a query string, shorthand for `{"query":"that string"}`, or a search request object using the existing request fields. Each entry invokes an independent search with its own query, `top_n` and debug setting. Omitted `tool` means `skill_search`. Nested arrays and other entry types are invalid. Array elements define the searches.
 
-Validate all entries before embedding queries or ranking. Select and validate one index snapshot for the entire batch and use it for every search even if a rebuild publishes a newer snapshot during execution. The batch does not concatenate queries into one embedding. Successful search lists are merged under the [combined-results rules](skill-finder-search.md#combined-batch-results) and returned as one `{"results":[...]}` object using the same [finder response fields](data-contract.md#finder-response-record) as a single request.
+Validate all entries before embedding queries or ranking. Select and validate one snapshot per [selected index](named-indexes.md#selection-and-results) for the entire batch and use the same set for every search even if a rebuild publishes a newer snapshot during execution. The batch does not concatenate queries into one embedding. Successful search lists are merged under the [combined-results rules](skill-finder-search.md#combined-batch-results) and returned as one `{"results":[...]}` object using the same [finder response fields](data-contract.md#finder-response-record) as a single request.
 
 If any entry fails validation or execution, return one error wrapper and no partial results. For entry-specific errors, prefix the existing error message with `Batch entry {position}: `, using a one-based array position. Shared index or startup failures use their existing messages without an entry prefix. Multiple validation failures report the first invalid entry in array order.
 

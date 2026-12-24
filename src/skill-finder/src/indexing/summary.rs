@@ -9,6 +9,7 @@ use std::time::Duration;
 /// Measurements for changed skills and reused records in one rebuild.
 #[derive(Debug, Default)]
 pub struct RebuildStats {
+    pub(crate) seconds: std::collections::HashMap<String, f64>,
     /// Distinct skill inputs sent for embedding.
     pub attempted: usize,
     /// Unchanged records whose stored vectors were reused.

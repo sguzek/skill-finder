@@ -21,8 +21,10 @@ For every cell marked `no`, a **rejection** test shows exit code 2, an actionabl
 | Option | build | rebuild | search | list | stats | migrate | Value |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `--config PATH` | yes | yes | yes | yes | yes | yes | path |
+| `--index-name NAMES` | yes | yes | yes | yes | yes | yes (one destination) | [Exact names](named-indexes.md#selection-and-results) |
 | `--index-path PATH` | yes | yes | yes | yes | yes | yes | path |
-| `--skills-root PATH` | yes | no | no | no | no | yes | path |
+| `--skills-root PATHS` | yes (repeatable) | no | no | no | no | yes (one destination) | [Ordered paths](config-contract.md#ordered-skills-roots) for build. Migration applies the single destination rule below. |
+| `--skill-root PATH` | no | no | no | no | no | yes | [First path wins](migrate-contract.md#skills-root-requirement). Test one warning for lists, repetition and mixed spellings. |
 | `--help`, `-h` | yes | yes | yes | yes | yes | yes | none |
 | `--summary` (`--sum`) | yes | yes | no | no | no | no | none |
 | `--description TEXT` | yes | yes | no | no | no | no | text |
@@ -32,9 +34,10 @@ For every cell marked `no`, a **rejection** test shows exit code 2, an actionabl
 | `--debug` | no | no | yes | no | no | no | none |
 | `--root-only` | no | no | yes | yes | no | no | none |
 | `--all` | no | no | yes | yes | no | no | none |
-| `--verbose` | no | no | no | yes | no | no | none |
+| `--verbose` | yes | yes | no | yes | no | no | none |
 | `--regex PATTERN` | no | no | no | yes | no | yes | pattern |
-| `--exclude` | no | no | no | no | no | yes (needs `--regex`) | none |
+| `--exclude` | no | no | no | no | no | yes (needs wildcard or regex) | none |
+| `--source NAME` | no | no | no | no | no | yes | One source index. Test alone and with agent scope filters. |
 | `--agent NAME` | no | no | yes (one) | yes (one) | yes (one) | yes (list) | name or comma list |
 | `--skill-source PATH` | no | no | no | no | no | yes (repeatable, instead of `--agent`) | skill directory path |
 | `--dry-run` | no | no | no | no | no | yes | none |
@@ -43,7 +46,11 @@ For every cell marked `no`, a **rejection** test shows exit code 2, an actionabl
 | `--no-confirm` | no | no | no | no | no | yes | none |
 | `--force-rebuild` | no | no | no | no | no | yes | none |
 
-Positional input: `search` takes query words; `list` takes an optional wildcard pattern. No other command takes positional input.
+Positional input: `search` takes query words; `list` and `migrate` take one optional wildcard pattern. No other command takes positional input.
+
+## Named selection and transfer cases
+
+Exercise both entry points with omitted, single and multiple names, unknown, duplicate and empty names, ambiguous `--index`, conflicting path selection and redirected JSON. Verify [grouping and local replacement](named-indexes.md#acceptance), independent publications and the [migration cases](migrate-contract.md#acceptance) including wildcard and regex inversion, both preview formats and scope preservation.
 
 ## Command and input modes
 
@@ -52,9 +59,9 @@ Positional input: `search` takes query words; `list` takes an optional wildcard 
 | Command prefixes | Unique prefixes (`b`, `r`, `se`, `l`, `st`, `m`); an exact full name wins; `s` is ambiguous. |
 | Options without a command | Exit code 2 with a message that names the commands. |
 | Default search | A bare query selects `search`; with redirected stdin a JSON object or array is accepted. |
-| Redirected stdin | An explicit maintenance command is not turned into a search; `migrate` without `--regex` or `--dry-run` exits 2 and never reads the input. |
+| Redirected stdin | An explicit maintenance command is not turned into a search; `migrate` without a pattern or dry run exits 2 and never reads the input. |
 | JSON search input | Single request and batch; stdin JSON overrides positional queries and search flags; selectors still apply. |
-| `SKILL_ROOT` | Selects the root as the config contract says; `migrate` counts it as an established root. |
+| `SKILL_ROOT` | Selects an ordered semicolon-separated list of roots as the config contract says; `migrate` counts it as an established root. |
 | `--opt=value` | Accepted for every value option. |
 | Help without configuration | Global and migrate help show all built-in registry names with their default user skill folders. |
 | Option prefixes | Unique prefixes expand within each command's vocabulary; `--exclude` is exact in `migrate` and a prefix of `--exclude-path` in `build`; `--dry-run` is exact and beats `--dry-run-json-report`; `--dry` is ambiguous; `--persist-plan` takes an optional value (the next word, unless it starts with `-`), also as `--persist-plan=PATH`, and `--per` is a unique prefix. |
@@ -76,5 +83,5 @@ Each scenario runs once with `--dry-run` (text and JSON) and once for real. The 
 11. A missing index (the closing build creates it) and an existing schema 1 index (the closing build updates it).
 12. Search after migration: a global skill, `--agent` scoped skill, and a skill that an agent copy hides.
 13. Repeated explicit sources using `--skill-source PATH` and `--skill-source=PATH`, including literal `~/` and `$HOME/` prefixes, Windows separator variants, and paths relative to the invocation directory.
-14. Missing or mixed source selectors, duplicate and nested physical source paths, explicit sources overlapping the destination, and an explicit path directly to the bootstrap all fail before any change.
+14. Missing sources or combining `--skill-source` with `--source` or `--agent`, duplicate and nested physical source paths, explicit sources overlapping the destination, and an explicit path directly to the bootstrap all fail before any change.
 15. The `skill-finder` bootstrap stays in every source, including a mixed-case folder name, a matching filter, or an identical destination copy. Both source selectors report `skip_bootstrap`.

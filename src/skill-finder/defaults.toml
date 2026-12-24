@@ -1,0 +1,30 @@
+[skills]
+# Absolute string or ordered array of skill folders. Default is the application folder.
+root = # Example: ["D:/Skill Root 1", "D:/Skill Root 2"]
+# Array of excluded glob strings. Defaults exclude archive, state and version control folders.
+exclude_paths = # Example: ["archive/**"]
+# Array of additional folder globs. Default is none.
+include_dirs =
+# Integer maximum depth, 1 by default. Set 0 for unlimited discovery.
+discovery_depth =
+
+[index]
+# Database filename string. Default is skill-finder.index.sqlite under the first root.
+path = # Example: "data/team.sqlite"
+
+[model]
+# Model cache directory string. Default is models in the application folder.
+location =
+
+[log]
+# Directory string for logs. Default is the index state directory. Use "" to disable.
+path =
+# Filename string. Default is index.log. Use "" to disable.
+name =
+
+[output]
+# Integer result limit for searches without a requested count. Default 5, range 1 to 100.
+max_results_default =
+# Interface language string, detected automatically by default.
+language =
+

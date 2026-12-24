@@ -1,0 +1,8 @@
+fluent.runtime==0.4.0
+numpy==2.5.5
+onnxruntime==1.32.0
+portalocker==4.5.0
+PyYAML==6.0.5
+regex==2026.12.23
+sqlite-vec==0.1.9
+tokenizers==0.22.2

@@ -13,7 +13,6 @@ use crate::{
         embed::{self, Embedder},
         index,
         logging::{self, Logger},
-        publication,
         summary::RebuildStats,
     },
     settings::Resolved,
@@ -84,11 +83,13 @@ pub fn stats(resolved: &Resolved, agent: Option<&str>) -> Result<i32, String> {
     let config = Config::for_inspection(resolved)?;
     print_index_location(&config)?;
     let data = config.index_path();
-    let logger = Logger::new(&publication::state_dir(&data));
-    let Some((manifest, records)) = index::read_selected(&config)? else {
+    let logger = Logger::selected(config.log.as_deref());
+    if !crate::indexing::database::index_exists(&data)? {
         print_missing_index(&data, &logger);
         return Ok(0);
-    };
+    }
+    let (connection, manifest, records) = crate::indexing::database::read_for_rebuild(&data)?;
+    let roots = crate::indexing::database::saved_roots(&connection, &data)?;
     let configured = crate::config::configured_agents(&resolved.values);
     check_agent_filter(agent, &records, &configured)?;
     let counts = scope_counts(records.iter().map(|r| r.agent.as_deref()), agent);
@@ -100,6 +101,7 @@ pub fn stats(resolved: &Resolved, agent: Option<&str>) -> Result<i32, String> {
             t!(msg::MAINTENANCE_SCOPE_COUNT, scope = scope, count = count)
         );
     }
+    print_roots(&roots, &records, agent);
     print_manifest_details(&manifest, &logger, &data)?;
     Ok(0)
 }
@@ -107,6 +109,10 @@ pub fn stats(resolved: &Resolved, agent: Option<&str>) -> Result<i32, String> {
 /// Print the report for an index that has not been built.
 fn print_missing_index(data: &Path, logger: &Logger) {
     println!("{}", t!(msg::MAINTENANCE_NO_INDEX, path = data.display()));
+    if !logger.enabled() {
+        println!("{}", t!(msg::SETTINGS_DISABLED));
+        return;
+    }
     println!("{}", t!(msg::MAINTENANCE_WARNINGS, count = 0_i64));
     println!(
         "{}",
@@ -170,6 +176,10 @@ fn print_manifest_details(
     println!("{}", t!(msg::MAINTENANCE_MODEL, model = model));
     if manifest.embedding_parameters != crate::encoder::identity() {
         println!("{}", crate::errors::stats_identity_warning(path));
+    }
+    if !logger.enabled() {
+        println!("{}", t!(msg::SETTINGS_DISABLED));
+        return Ok(());
     }
     println!(
         "{}",
@@ -280,6 +290,34 @@ fn age_unit(elapsed: i64) -> (i64, &'static str) {
 /// A build with nothing new to embed should not pay for the download or the load of a large
 /// model. The first load result (success or failure) is kept, so a failure is not retried
 /// for every batch.
+/// Refresh a transfer destination under the caller's existing publication lock.
+pub(crate) fn refresh_destination(
+    config: &Config,
+    models: &Path,
+    existing_only: bool,
+) -> Result<(), String> {
+    let mut encoder = LazyEmbedder::new(models);
+    let logger = Logger::selected(config.log.as_deref());
+    encoder.start(&logger)?;
+    if existing_only {
+        return index::reembed_locked(
+            config,
+            &config.index_path(),
+            &mut encoder,
+            &logger,
+            &mut RebuildStats::default(),
+        )
+        .map(|_| ());
+    }
+    index::build_locked(
+        config,
+        &mut encoder,
+        &config.index_path(),
+        &logger,
+        &mut RebuildStats::default(),
+    )
+    .map(|_| ())
+}
 struct LazyEmbedder {
     models_folder: PathBuf,
     cache: Option<embed::ModelCache>,
@@ -309,6 +347,9 @@ impl LazyEmbedder {
 }
 
 impl Embedder for LazyEmbedder {
+    fn prepare_batch(&mut self) -> Result<(), String> {
+        self.encoder().map(|_| ())
+    }
     fn start(&mut self, logger: &Logger) -> Result<(), String> {
         self.cache = Some(embed::prepare(&self.models_folder, Some(logger))?);
         Ok(())
@@ -331,6 +372,28 @@ impl Embedder for LazyEmbedder {
 
     fn embed(&mut self, text: &str) -> Result<Vec<f32>, String> {
         self.encoder()?.embed(text)
+    }
+}
+
+fn print_roots(roots: &[PathBuf], records: &[index::SkillRecord], agent: Option<&str>) {
+    if roots.is_empty() {
+        println!("{}", t!(msg::SETTINGS_UNAVAILABLE));
+    }
+    for (i, root) in roots.iter().enumerate() {
+        println!("{}", t!(msg::SETTINGS_ROOT, path = root.display()));
+        let scopes = records
+            .iter()
+            .filter(|r| crate::indexing::database::owner(roots, &r.file) == i)
+            .map(|r| r.agent.as_deref());
+        let counts = scope_counts(scopes, agent);
+        let total: usize = counts.iter().map(|(_, n)| n).sum();
+        println!("  {}", t!(msg::MAINTENANCE_SKILLS_TOTAL, total = total));
+        for (scope, count) in counts.into_iter().filter(|(_, n)| *n > 0) {
+            println!(
+                "  {}",
+                t!(msg::MAINTENANCE_SCOPE_COUNT, scope = scope, count = count)
+            );
+        }
     }
 }
 

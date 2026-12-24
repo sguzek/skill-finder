@@ -11,11 +11,19 @@ pub struct Resolved {
     pub values: toml::Value,
     /// Configured or inferred source-library root; build validates directory access.
     pub root: PathBuf,
+    /// Diagnostic file. None disables logging.
+    pub log: Option<PathBuf>,
+    /// Per-skill progress requested.
+    pub verbose: bool,
+    /// Number of extra migration destinations.
+    pub ignored: usize,
+    /// Additional repositories in source order.
+    pub extra_roots: Vec<PathBuf>,
     /// Selected index file, including the root-derived default.
     pub index_path: PathBuf,
     /// Whether the index file was selected explicitly by CLI or configuration.
     pub explicit_index: bool,
-    /// Directory containing the executable and the adjacent configuration.
+    /// Package root or standalone executable directory.
     pub installation_root: PathBuf,
     /// Whether the skills root came from binary-directory inference.
     pub inferred_root: bool,
@@ -60,28 +68,52 @@ pub fn load_with(
     index_override: Option<&Path>,
     warnings: Warnings,
 ) -> Result<Resolved, String> {
+    Ok(
+        load_all(binary, env_root, config_path, index_override, warnings)?
+            .remove(0)
+            .resolved,
+    )
+}
+mod catalog;
+pub use catalog::Target;
+/// Load all effective definitions once, retaining configuration order.
+pub fn load_all(
+    binary: &Path,
+    env_root: Option<&str>,
+    config_path: Option<&Path>,
+    index_override: Option<&Path>,
+    warnings: Warnings,
+) -> Result<Vec<Target>, String> {
     let binary_dir = configuration_folder(binary)?;
-    let installation_root = binary_dir.clone();
+    let installation_root = package_root(&binary_dir).to_owned();
+    let selected_dir = config_dir(&installation_root, &binary_dir);
     check_env_root(env_root)?;
-
-    let adjacent = read_adjacent(&binary_dir)?;
-    let explicit = read_explicit(config_path)?;
+    let mut explicit = read_explicit(config_path)?;
+    let mut named = Vec::new();
+    if let Some((file, values)) = &mut explicit {
+        catalog::extract(file, values, &mut named)?;
+    }
+    let mut adjacent = read_adjacent(selected_dir)?;
+    if let Some((_, selected)) = &explicit {
+        mask_defaults(&mut adjacent.values, selected);
+    }
     let mut values = adjacent.values.clone();
     if let Some((_, selected)) = &explicit {
         merge(&mut values, selected.clone());
     }
-
+    restore_agents(&mut values)?;
+    remove_defaults(&mut values);
     let cli_index = index_override.map(resolve_cli_path).transpose()?;
     let config_location = explicit_location(explicit.as_ref(), cli_index.is_none())?;
     let needs = AdjacentNeeds::for_sources(config_location.as_ref(), cli_index.is_some(), env_root);
     let adjacent_location = read_adjacent_location(&adjacent, needs)?;
-    let (root, inferred_root) = select_root(
-        config_location.as_ref(),
-        env_root,
-        &adjacent_location,
-        &binary_dir,
-    );
-    validate_root_path(&root)?;
+    let mut roots = choose_roots(config_location.as_ref(), env_root, &adjacent_location)?;
+    let inferred_root = roots.is_empty();
+    let root = if inferred_root {
+        installation_root.clone()
+    } else {
+        roots.remove(0)
+    };
     let (index_path, explicit_index) = select_index(IndexSelection {
         cli_index: cli_index.as_deref(),
         config: config_location.as_ref(),
@@ -90,22 +122,41 @@ pub fn load_with(
         adjacent: &adjacent_location,
         adjacent_origin: adjacent.index_origin.as_deref(),
         root: &root,
-        binary_dir: &binary_dir,
+        binary_dir: selected_dir,
     })?;
-
-    let models_folder =
-        select_models_folder(explicit.as_ref(), &adjacent.values, &binary_dir, warnings)?;
+    let models_folder = select_models_folder(
+        explicit.as_ref(),
+        &adjacent.values,
+        selected_dir,
+        &installation_root,
+        warnings,
+    )?;
+    let log = log_file(&values, explicit.as_ref(), selected_dir, &index_path)?;
     strip_locations(&mut values);
-    Ok(Resolved {
+    let base = Resolved {
         values,
         root,
+        verbose: false,
+        ignored: 0,
+        extra_roots: roots,
+        log,
         index_path,
         explicit_index,
-        installation_root,
+        installation_root: installation_root.clone(),
         inferred_root,
-        binary_dir,
+        binary_dir: binary_dir.clone(),
         models_folder,
-    })
+    };
+    catalog::targets(
+        named,
+        adjacent.named,
+        config_location.as_ref(),
+        env_root,
+        cli_index,
+        base,
+        explicit.as_ref(),
+        selected_dir,
+    )
 }
 
 /// Return the folder containing the executable, or fail when the path has no parent.
@@ -151,13 +202,14 @@ fn explicit_location(
 }
 
 struct Adjacent {
+    named: Vec<catalog::Definition>,
     values: toml::Value,
     index_origin: Option<PathBuf>,
 }
 
 #[derive(Default)]
 struct Location {
-    root: Option<String>,
+    root: Option<Vec<PathBuf>>,
     index: Option<String>,
 }
 
@@ -196,11 +248,13 @@ fn read_adjacent_location(adjacent: &Adjacent, needs: AdjacentNeeds) -> Result<L
 
 fn read_adjacent(binary_dir: &Path) -> Result<Adjacent, String> {
     let mut values = empty_table();
+    let mut named = Vec::new();
     let mut index_origin = None;
     for name in ["skill-finder.toml", "skill-finder.local.toml"] {
         let path = binary_dir.join(name);
         if path.exists() {
-            let parsed = read_config(&path, false)?;
+            let mut parsed = read_config(&path, false)?;
+            catalog::extract(&path, &mut parsed, &mut named)?;
             if parsed
                 .get("index")
                 .and_then(|value| value.get("path"))
@@ -211,7 +265,9 @@ fn read_adjacent(binary_dir: &Path) -> Result<Adjacent, String> {
             merge(&mut values, parsed);
         }
     }
+    catalog::check_legacy(&named, &values)?;
     Ok(Adjacent {
+        named,
         values,
         index_origin,
     })
@@ -229,22 +285,46 @@ fn has_index(config: Option<&Location>) -> bool {
     config.and_then(|value| value.index.as_ref()).is_some()
 }
 
-fn select_root(
+fn choose_roots(
     config: Option<&Location>,
-    env_root: Option<&str>,
+    env: Option<&str>,
     adjacent: &Location,
-    binary_dir: &Path,
-) -> (PathBuf, bool) {
-    let configured = config
-        .and_then(|value| value.root.as_deref())
-        .filter(|root| !root.is_empty());
-    if let Some(root) = configured.or(env_root.filter(|root| !root.is_empty())) {
-        return (PathBuf::from(root), false);
+) -> Result<Vec<PathBuf>, String> {
+    if let Some(roots) = config.and_then(|c| c.root.clone()) {
+        return Ok(roots);
     }
-    if let Some(root) = adjacent.root.as_deref().filter(|root| !root.is_empty()) {
-        return (PathBuf::from(root), false);
+    if let Some(raw) = env {
+        return split_roots(raw, "SKILL_ROOT");
     }
-    (binary_dir.to_path_buf(), true)
+    Ok(adjacent.root.clone().unwrap_or_default())
+}
+
+/// Parse ordered command line or environment paths relative to the caller.
+pub fn split_roots(raw: &str, source: &str) -> Result<Vec<PathBuf>, String> {
+    raw.split(';')
+        .enumerate()
+        .map(|(i, part)| {
+            let path = part.trim_matches([' ', '\t']);
+            if path.is_empty() {
+                return Err(t!(msg::SETTINGS_ROOT_ENTRY, source = source, entry = i + 1));
+            }
+            resolve_cli_path(Path::new(path))
+        })
+        .collect()
+}
+
+pub(crate) fn package_root(bin: &Path) -> &Path {
+    bin.parent()
+        .filter(|p| bin.ends_with("bin") && p.join("SKILL.md").is_file())
+        .unwrap_or(bin)
+}
+
+pub(crate) fn config_dir<'a>(package: &'a Path, bin: &'a Path) -> &'a Path {
+    if !package.join("skill-finder.toml").exists() && bin.join("skill-finder.toml").exists() {
+        bin
+    } else {
+        package
+    }
 }
 
 struct IndexSelection<'a> {
@@ -303,15 +383,13 @@ fn adjacent_index(selection: &IndexSelection<'_>) -> Option<PathBuf> {
 /// The default folder name for the models, directly inside the installation root.
 const DEFAULT_MODELS_FOLDER: &str = "models";
 
-/// Choose the models folder. The selected file comes first, then the adjacent files, then the
-/// default `models/` beside the executable. A relative value starts at the folder of the file
-/// that supplied it. A source that sets the value to empty selects the default and prints a
-/// warning once, unless `warnings` is silent; the lower sources are not consulted.
+/// Resolve relative paths from their supplying file, using package models by default.
 fn select_models_folder(
     explicit: Option<&(PathBuf, toml::Value)>,
     adjacent: &toml::Value,
     binary_dir: &Path,
-    warnings: Warnings,
+    package: &Path,
+    _warnings: Warnings,
 ) -> Result<PathBuf, String> {
     let selected = match explicit {
         Some((path, values)) => {
@@ -323,16 +401,10 @@ fn select_models_folder(
         Some(found) => Some(found),
         None => model_location(adjacent)?.map(|text| (text, binary_dir)),
     };
-    let default_folder = binary_dir.join(DEFAULT_MODELS_FOLDER);
+    let default_folder = package.join(DEFAULT_MODELS_FOLDER);
     let Some((text, origin)) = chosen else {
         return Ok(default_folder);
     };
-    if text.trim().is_empty() {
-        if warnings == Warnings::Print {
-            warn_empty_model_location(&default_folder);
-        }
-        return Ok(default_folder);
-    }
     let folder = resolve_from(&text, origin);
     if folder.is_file() {
         return Err(t!(
@@ -352,27 +424,6 @@ fn model_location(values: &toml::Value) -> Result<Option<String>, String> {
     location_value(values, "model", "location", MODEL_LOCATION_SETTING, false)
 }
 
-/// Tell the user that an empty `model.location` was ignored. Several commands load the settings
-/// more than once in one run, so the warning is printed only the first time. It goes to standard
-/// error to keep the standard output of JSON commands clean.
-fn warn_empty_model_location(default_folder: &Path) {
-    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        return;
-    }
-    eprintln!(
-        "{}",
-        t!(
-            msg::MAIN_WARNING,
-            message = t!(
-                msg::SETTINGS_MODEL_LOCATION_EMPTY,
-                setting = MODEL_LOCATION_SETTING,
-                path = default_folder.display()
-            )
-        )
-    );
-}
-
 /// The default index file name, directly inside a skills root.
 const DEFAULT_INDEX_FILE: &str = "skill-finder.index.sqlite";
 
@@ -381,8 +432,41 @@ pub fn default_index_in(root: &Path) -> PathBuf {
     root.join(DEFAULT_INDEX_FILE)
 }
 
-fn location_root(values: &toml::Value) -> Result<Option<String>, String> {
-    location_value(values, "skills", "root", "skills.root", false)
+fn location_root(values: &toml::Value) -> Result<Option<Vec<PathBuf>>, String> {
+    let Some(value) = section_table(values, "skills", "skills.root")?
+        .and_then(|s| s.get("root"))
+        .filter(|v| !blank(v))
+    else {
+        return Ok(None);
+    };
+    let parts = value
+        .as_array()
+        .map_or(std::slice::from_ref(value), Vec::as_slice);
+    if parts.is_empty() {
+        return Err(t!(
+            msg::SETTINGS_ROOT_ENTRY,
+            source = "skills.root",
+            entry = 1usize
+        ));
+    }
+    parts
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let raw = string_setting(v, "skills.root")?;
+            if raw.trim().is_empty() {
+                return Err(t!(
+                    msg::SETTINGS_ROOT_ENTRY,
+                    source = "skills.root",
+                    entry = i + 1
+                ));
+            }
+            let path = PathBuf::from(expand(raw, "skills.root")?);
+            validate_root_path(&path)?;
+            Ok(path)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
 }
 
 fn location_index(values: &toml::Value) -> Result<Option<String>, String> {
@@ -396,15 +480,22 @@ fn location_value(
     setting: &str,
     nonempty: bool,
 ) -> Result<Option<String>, String> {
-    let Some(table) = section_table(values, section, setting)? else {
-        return Ok(None);
-    };
-    let Some(value) = table.get(key) else {
+    let Some(value) = section_table(values, section, setting)?
+        .and_then(|t| t.get(key))
+        .filter(|v| !blank(v))
+    else {
         return Ok(None);
     };
     let text = string_setting(value, setting)?;
+    if !nonempty && text.trim().is_empty() {
+        return Err(t!(
+            msg::SETTINGS_ROOT_ENTRY,
+            source = setting,
+            entry = 1usize
+        ));
+    }
     check_nonempty(text, nonempty)?;
-    Ok(Some(text.to_owned()))
+    expand(text, setting).map(Some)
 }
 
 /// Return the named section as a table, or None when the section is absent.
@@ -488,6 +579,7 @@ fn read_config(path: &Path, selected: bool) -> Result<toml::Value, String> {
             t!(msg::SETTINGS_FILE_UNREADABLE, path = path.display())
         }
     })?;
+    let contents = normalize(&contents);
     toml::from_str(&contents).map_err(|error: toml::de::Error| {
         let (line, column) = error.span().map_or((1, 1), |span| {
             let before = &contents[..span.start.min(contents.len())];
@@ -519,5 +611,180 @@ fn merge(base: &mut toml::Value, overlay: toml::Value) {
             }
         }
         (base, overlay) => *base = overlay,
+    }
+}
+
+fn expand(raw: &str, setting: &str) -> Result<String, String> {
+    let mut rest = raw;
+    let mut out = String::new();
+    while let Some((prefix, tail)) = rest.split_once('%') {
+        let Some((name, suffix)) = tail.split_once('%') else {
+            break;
+        };
+        out.push_str(prefix);
+        if name.is_empty() {
+            out.push_str("%%");
+        } else {
+            let value = std::env::var(name)
+                .ok()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| t!(msg::SETTINGS_PATH_ENV, setting = setting, name = name))?;
+            out.push_str(&value);
+        }
+        rest = suffix;
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+// Only repair a missing value diagnosed by the TOML parser. Literal strings and
+// comments that happen to contain an assignment therefore stay byte-identical.
+const RESET: &str = "\u{0}skill-finder-default";
+pub(crate) fn normalize(raw: &str) -> String {
+    let mut text = raw.to_owned();
+    while let Err(error) = toml::from_str::<toml::Value>(&text) {
+        let Some(span) = error.span() else { break };
+        let Some(pos) = assignment_end(&text, span.start) else {
+            break;
+        };
+        text.insert_str(pos, r#""\u0000skill-finder-default""#);
+    }
+    text
+}
+fn assignment_end(text: &str, at: usize) -> Option<usize> {
+    let prefix = text.get(..at)?.trim_end_matches([' ', '\t']);
+    if !prefix.ends_with('=') {
+        return None;
+    }
+    let next = text.get(at..)?.chars().next();
+    matches!(next, None | Some('#' | '\r' | '\n')).then_some(prefix.len())
+}
+fn blank(v: &toml::Value) -> bool {
+    v.as_str() == Some(RESET)
+}
+fn mask_defaults(base: &mut toml::Value, selected: &toml::Value) {
+    let Some(base) = base.as_table_mut() else {
+        return;
+    };
+    let Some(overlay) = selected.as_table() else {
+        return;
+    };
+    for (key, value) in overlay {
+        if blank(value) {
+            base.remove(key);
+        } else if let Some(child) = base.get_mut(key) {
+            mask_defaults(child, value);
+        }
+    }
+}
+fn remove_defaults(values: &mut toml::Value) {
+    if let Some(table) = values.as_table_mut() {
+        table.retain(|_, v| !blank(v));
+        for (_, v) in table.iter_mut() {
+            remove_defaults(v);
+        }
+    }
+}
+
+fn log_file(
+    values: &toml::Value,
+    explicit: Option<&(PathBuf, toml::Value)>,
+    dir: &Path,
+    index: &Path,
+) -> Result<Option<PathBuf>, String> {
+    let table = section_table(values, "log", "log")?;
+    let name = table.and_then(|t| t.get("name"));
+    let path = table.and_then(|t| t.get("path"));
+    if [name, path]
+        .into_iter()
+        .flatten()
+        .any(|v| v.as_str() == Some(""))
+    {
+        return Ok(None);
+    }
+    let name = name
+        .map(|v| string_setting(v, "log.name"))
+        .transpose()?
+        .unwrap_or("index.log");
+    if !valid_name(name) {
+        return Err(t!(msg::SETTINGS_LOG_NAME));
+    }
+    let folder = match path {
+        None => crate::indexing::publication::state_dir(index),
+        Some(path) => {
+            let origin = explicit
+                .filter(|(_, v)| v.get("log").and_then(|t| t.get("path")).is_some())
+                .and_then(|(p, _)| p.parent())
+                .unwrap_or(dir);
+            resolve_from(
+                &expand(string_setting(path, "log.path")?, "log.path")?,
+                origin,
+            )
+        }
+    };
+    Ok(Some(folder.join(name)))
+}
+fn valid_name(name: &str) -> bool {
+    if matches!(name, "." | "..") || name.contains(['/', '\\', '\0']) {
+        return false;
+    }
+    if name.as_bytes().get(1) == Some(&b':') {
+        return false;
+    }
+    !cfg!(windows)
+        || !(name.ends_with([' ', '.'])
+            || name.contains([':', '<', '>', '"', '|', '?', '*'])
+            || name.chars().any(char::is_control))
+}
+
+fn restore_agents(values: &mut toml::Value) -> Result<(), String> {
+    let Some(agents) = values.get_mut("agents") else {
+        return Ok(());
+    };
+    for section in ["home", "redirect"] {
+        let Some(table) = agents.get_mut(section).and_then(toml::Value::as_table_mut) else {
+            continue;
+        };
+        for (name, v) in table.iter_mut().filter(|(_, v)| blank(v)) {
+            let seed = crate::migrate::registry::SEED
+                .iter()
+                .find(|(n, _, _)| n == name);
+            let default = match section {
+                "home" => Some(
+                    seed.ok_or_else(|| {
+                        t!(msg::MIGRATE_REGISTRY_HOME_FOLDER, name = name.as_str())
+                    })?
+                    .1,
+                ),
+                _ => seed.and_then(|(_, _, redirect)| *redirect),
+            };
+            if let Some(text) = default {
+                *v = toml::Value::String(text.into());
+            }
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod named_tests {
+    use super::*;
+    /// Derived names replace the corresponding main entry, including its old path.
+    #[test]
+    fn local_index_replaces_main() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let root = d.join("group");
+        std::fs::write(
+            d.join("skill-finder.toml"),
+            format!("[[index]]\nroots=['{}']\npath='old'", root.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("skill-finder.local.toml"),
+            format!("[[index]]\nroots=['{}']", root.display()),
+        )
+        .unwrap();
+        let s = load(&d.join("finder"), None, None, None).unwrap();
+        assert_eq!(s.index_path, default_index_in(&root));
     }
 }

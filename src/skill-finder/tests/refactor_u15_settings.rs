@@ -80,15 +80,18 @@ const CASES: &[Case] = &[
         ),
     },
     Case {
-        name: "a relative SKILL_ROOT is rejected with its text",
+        name: "a relative SKILL_ROOT resolves from the invocation directory",
         explicit: None,
         adjacent: None,
         local: None,
         env: Some("relative/skills"),
         cli: false,
-        expect: Expect::Failed(
-            "skills.root must be an absolute path, but {REL} is relative. Set skills.root or SKILL_ROOT to an absolute folder path.",
-        ),
+        expect: Expect::Found {
+            root: "{CWD}/relative/skills",
+            index: "{CWD}/relative/skills/skill-finder.index.sqlite",
+            explicit_index: false,
+            inferred_root: false,
+        },
     },
     Case {
         name: "the adjacent skills root applies when nothing higher is set",
@@ -366,7 +369,7 @@ const CASES: &[Case] = &[
     Case {
         name: "an empty adjacent root falls back to the executable folder",
         explicit: None,
-        adjacent: Some("[skills]\nroot = ''\n"),
+        adjacent: Some("[skills]\nroot = \n"),
         local: None,
         env: None,
         cli: false,
@@ -520,7 +523,7 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "an empty selected root falls back to SKILL_ROOT",
-        explicit: Some("[skills]\nroot = ''\n"),
+        explicit: Some("[skills]\nroot = \n"),
         adjacent: None,
         local: None,
         env: Some("{ENV}"),
@@ -533,22 +536,22 @@ const CASES: &[Case] = &[
         },
     },
     Case {
-        name: "an empty selected root falls back to the adjacent root",
-        explicit: Some("[skills]\nroot = ''\n"),
+        name: "a blank selected root masks the adjacent root",
+        explicit: Some("[skills]\nroot = \n"),
         adjacent: Some("[skills]\nroot = '{ADJ}'\n"),
         local: None,
         env: None,
         cli: false,
         expect: Expect::Found {
-            root: "{ADJ}",
-            index: "{ADJ}/skill-finder.index.sqlite",
+            root: "{BIN}",
+            index: "{BIN}/skill-finder.index.sqlite",
             explicit_index: false,
-            inferred_root: false,
+            inferred_root: true,
         },
     },
     Case {
         name: "an empty selected root with no other root infers the executable folder",
-        explicit: Some("[skills]\nroot = ''\n"),
+        explicit: Some("[skills]\nroot = \n"),
         adjacent: None,
         local: None,
         env: None,
@@ -675,6 +678,10 @@ const CASES: &[Case] = &[
 fn placeholders(temp: &Path) -> Vec<(&'static str, String)> {
     let bin = temp.join("install").join("bin");
     vec![
+        (
+            "{CWD}",
+            std::env::current_dir().unwrap().display().to_string(),
+        ),
         ("{BIN}", bin.display().to_string()),
         ("{ROOT}", temp.join("skills").display().to_string()),
         ("{ENV}", temp.join("environment").display().to_string()),

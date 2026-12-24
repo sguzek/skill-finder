@@ -106,6 +106,12 @@ fn config(root: &TempDir) -> Config {
     Config {
         output: Some(root.path().join("skill-finder.index.sqlite")),
         description: None,
+        log: Some(
+            root.path()
+                .join("skill-finder.index.sqlite.state/index.log"),
+        ),
+        verbose: false,
+        extra_roots: vec![],
         skills: SkillsConfig {
             root: root.path().to_path_buf(),
             discovery_depth: 0,
@@ -535,8 +541,11 @@ fn selected_outputs_keep_independent_snapshots() {
     write_skill(&root, "alpha", "alpha", "body");
     let mut first = config(&root);
     first.output = Some(root.path().join("outputs/a.sqlite"));
+    first.log = Some(skill_indexer::publication::state_dir(&first.index_path()).join("index.log"));
     let mut second = first.clone();
     second.output = Some(root.path().join("outputs/b.sqlite"));
+    second.log =
+        Some(skill_indexer::publication::state_dir(&second.index_path()).join("index.log"));
     let mut encoder = FakeEmbedder::default();
     build(&first, &mut encoder).unwrap();
     let first_bytes = fs::read(first.index_path()).unwrap();

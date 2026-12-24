@@ -1,6 +1,6 @@
 # Build and install on Windows, Linux or macOS
 
-The repository supplies noninteractive placement scripts for Windows and Linux/macOS. Windows x64 users can install the bundled executable on a supported Windows system. To build the executable yourself, use the toolchain for the target OS and CPU. Keep the directory containing the index writable for index builds and model downloads. A read-only skills library can use an explicitly selected writable index and a separately registered bootstrap skill.
+Choose an existing library containing at least one skill other than the bootstrap. A read-only library needs a separate writable index destination. Choose one runtime that the host permits. Both commands use the same SQLite index and pinned local model. After a failed build, rebuild or migration, diagnose the failure before retrying. Never automatically replay the operation with another runtime.
 
 ## Platform prerequisites and native outputs
 
@@ -20,31 +20,63 @@ The Windows x64 executable includes ONNX Runtime and the Visual C++ runtime. Usi
 
 ## Scripted placement
 
-Run the Windows example from the downloaded repository root. The installer uses a local standalone x64 build if available, or the bundled executable otherwise. It copies the executable, bootstrap and licence notices and writes configuration automatically.
+On Windows run the installer from the checkout and choose EXE, Python or both at the prompt. For unattended use specify `-Runtime exe`, `-Runtime python` or `-Runtime both` with `-NonInteractive`. Redirected input defaults to EXE. Use `-ExecutablePath` to select an exact build. Without it, the installer looks in the Windows release directory first and then in the package.
 
 ```powershell
-./install.ps1 -InstallRoot (Join-Path $HOME 'tools/skill-finder') -SkillsRoot (Resolve-Path -LiteralPath './skills').Path
+./install.ps1 --help
+./install.ps1 -InstallRoot "$HOME/tools/skill-finder" -SkillsRoot "$HOME/skills"
 ```
 
-For a skills library without an index, run `build --summary --description 'Company skills library'` with the executable path printed by the installer. It downloads the local model automatically on the first build and creates the index. Later searches reuse both.
-
-After a native Linux/macOS build:
+On Linux or macOS placement defaults to Python without a runtime prompt. Supply absolute paths. To place a locally built native executable instead, add `--runtime native`. For both use `--runtime both`. Native placement accepts `--executable-path` and `--runtime-directory`. Shared libraries go under `lib/`. Ensure your native loader can resolve them before use.
 
 ```sh
+sh install.sh --help
 sh install.sh --install-root "$HOME/.local/opt/skill-finder" --skills-root "$HOME/skills"
-finder="$HOME/.local/opt/skill-finder/skills/skill-finder/bin/skill-finder"
-"$finder" build --summary --description 'Company skills library'
-"$finder" stats
-"$finder" search 'review Rust code' --top-n 3
 ```
 
-Both scripts accept an index path, executable path and bootstrap directory. PowerShell uses `-IndexPath`, `-ExecutablePath` and `-SkillDirectory`. The shell script uses `--index-path`, `--executable-path` and `--skill-directory` with absolute paths. Linux and macOS also accept `--runtime-directory` for custom shared-library builds. The default index is `<skills root>/skill-finder.index.sqlite`. For a read-only library, supply a writable index path.
+The package defaults to `<install-root>/skills/skill-finder/`. Select another location with `-SkillDirectory` or `--skill-directory`. The index defaults to `<skills-root>/skill-finder.index.sqlite`. Override it with `-IndexPath` or `--index-path`. Placement sets unlimited discovery and five results. It leaves indexing, dependency installation and bootstrap registration to you.
 
-The default skill package is `<install-root>/skills/skill-finder/`. It contains `SKILL.md`, with the executable, runtime libraries, and configuration in `bin/`. Set `-SkillDirectory` or `--skill-directory` to choose another location. Register that directory through your agent's supported mechanism. The installers preserve existing configuration by default. Review or move any `skill-finder.local.toml` overlay before using `-ReplaceConfig` or `--replace-config`. New or replaced configuration sets the requested root and index, unlimited discovery depth, and five results by default. The installers back up replaced files under `<installation>/backups/<timestamp>/`. If the skill package still holds the executable in a `scripts/` folder from an earlier install, the installers offer to rename it to `bin/` so that its configuration and models carry over. Add `-RenamePrevious` or `--rename-previous` to accept without a prompt. Without a terminal and without that option, the installers leave the old folder and install into `bin/`.
+## Shared drives and multiple indexes
 
-After placement, use the installed executable to run `build --summary`, then verify the index with `stats` and a search.
+The installer sets up a single library. To separate collections, follow [Named indexes](README.md#named-indexes) after installation. Clear `SKILL_ROOT` before using the adjacent definitions. Each semicolon-separated environment root selects a separate database.
 
-Run `./scripts/test-installers.ps1` to test Windows placement of the executable alone. Supply `-ModelCacheDirectory` with a completed cache to also exercise local indexing and semantic search on the installed executable. Run `sh scripts/test-installers.sh` for Linux/macOS placement fixtures.
+SQLite records absolute physical paths. Reuse a synchronised index only with identical paths or drive mappings on every machine. Otherwise give each machine separate database paths. Keep private roots out of shared indexes and check whether the sync service also copies `skill-finder.local.toml`. Avoid publishing from two machines at once.
+
+After configuration, run `bin/skill-finder.exe build --summary` or `python scripts/skill-finder.py build --summary` from the installed package. Check each database with `stats` and test a query with `search`. Use `--index-name work` to restrict a command to a configured collection called `work`.
+
+## Python setup
+
+Use a separate environment outside the skill package. Python 3.12 or later needs compatible wheels, permission to load native code (ONNX Runtime and SQLite extensions), operating-system file locks and writable index storage for builds. Check the wheel availability for your platform. The Python launcher needs neither the Rust toolchain nor a project-supplied executable. From the installed folder containing `SKILL.md`, with your environment activated, run
+
+```sh
+python -m pip install -r scripts/requirements.txt
+python scripts/skill-finder.py --help
+python scripts/skill-finder.py build --summary
+python scripts/skill-finder.py stats
+python scripts/skill-finder.py search "review Rust code"
+```
+
+From other directories pass the absolute path of the script. Use the same Python interpreter for installation and execution. If a cloud host prohibits SQLite extensions or native modules, Python inference cannot run there.
+
+## Upgrades
+
+Rerun the installer with the same paths. Replaced files are backed up under `<install-root>/backups/`. An existing main file beside `SKILL.md` selects only its sibling overlay. The native executable can also use files under `bin/` when the shared file is absent. Python never loads those files in place.
+
+| Choice | PowerShell | Shell |
+| --- | --- | --- |
+| Move the native TOML pair beside SKILL.md, preserving relative targets | `-MigrateConfig` | `--migrate-config` |
+| Add missing fixed options with blank defaults | `-UpdateConfig` | `--update-config` |
+| Move legacy native files out of scripts, keeping Python files | `-RenamePrevious` | `--rename-previous` |
+| Replace configuration using the supplied paths | `-ReplaceConfig` | `--replace-config` |
+| Suppress questions | `-NonInteractive` | `--non-interactive` |
+
+Migration and adding settings have separate confirmation prompts. The switches explicitly accept the corresponding changes. Declining migration preserves the private settings and suppresses creation of a shared file. Review any local overlay before replacement. The Windows EXE-only updater handles section-based, single-line assignments. For complex TOML, review manually. Windows Python and combined upgrades use the active `python`. Shell configuration upgrades use `python3` (set `PYTHON` to select an interpreter). The installers preserve existing model caches.
+
+## Manual installation
+
+Copy `skills/skill-finder/` to a new directory including the bootstrap, README, LICENSE, notices and locales. For Python-only use omit `bin/`. For native-only use omit `scripts/` and install your platform binary under `bin/`. Avoid copying any private configuration from a working checkout. Set `SKILL_ROOT` or create `skill-finder.toml` alongside `SKILL.md` with an absolute `[skills]` root. Register this directory with your agent after verifying a search.
+
+The model is separate from the repository. On first build allow access to the [pinned model](https://huggingface.co/jinaai/jina-embeddings-v5-text-nano-retrieval/tree/ac5d898c8d382b17167c33e5c8af644a3519b47d) or copy a completed `models/` directory beside `SKILL.md`. The unmodified Jina AI model is licensed separately under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). The [Skill Finder licence](LICENSE) permits internal business use of the program and prohibits selling it or offering it as a paid service. It grants no rights to the model. With the cache in place builds and searches run offline. To share another cache, set `[model]` location. Search never downloads.
 
 ## Build the Windows executable from source
 
@@ -59,38 +91,13 @@ $env:ORT_LIB_PATH = Join-Path $nativeBuild 'static-lib'
 ./src/skill-finder/build.ps1 build --release --locked
 ```
 
-## Place the executable and configuration
-
-Choose a writable application directory and a readable library. The executable directory is the application/installation root. For a manual Windows skill package, copy the bundled executable and its licence notices into the `bin` folder.
-
-```powershell
-$installRoot = Join-Path $HOME 'tools/skill-finder/skills/skill-finder/bin'
-$env:SKILL_ROOT = (Resolve-Path -LiteralPath './skills').Path
-New-Item -ItemType Directory -Path $installRoot -Force | Out-Null
-Copy-Item './skills/skill-finder/bin/skill-finder.exe' $installRoot
-Copy-Item './skills/skill-finder/bin/onnxruntime-*.txt' $installRoot
-Copy-Item './skills/skill-finder/SKILL.md' (Split-Path -Parent $installRoot)
-$finder = Join-Path $installRoot 'skill-finder.exe'
-```
-
-If an installation already exists, inspect and preserve its executable, configuration and index before copying files. The executable's directory contains `skill-finder.toml` and optional `skill-finder.local.toml`; the latter overrides matching settings in the main file. For a writable index under the application root, create `skill-finder.toml` with the following setting. Clear `SKILL_ROOT` before using this layout because that variable selects the library's default index. To keep a separate library in this layout, set `[skills].root` to its resolved absolute path.
-
-```toml
-[index]
-path = 'index/skill-finder.index.sqlite'
-```
-
-The relative `index.path` is resolved from the configuration file's directory. This layout puts the database at `<application root>/index/skill-finder.index.sqlite` and model files at `<application root>/index/models`. With no explicit index path, the default is `<skills root>/skill-finder.index.sqlite`.
-
-To select a library for one session, resolve its path at runtime as in the PowerShell example. If the library moves, update any configured absolute paths and run `build` to refresh the stored skill locations. Root selection uses an explicit `--config` root, `SKILL_ROOT`, adjacent main/local settings, then the executable directory. Index selection uses CLI `--index-path` first; without it, the first applicable explicit-config index/root, `SKILL_ROOT` default, adjacent index/root, or executable-directory default wins. A higher-priority root supplies its default index before a lower-priority index setting. `--config PATH` selects one required explicit file and loads only that file. Use `--index-path PATH` for an exact writable database file, especially when the library is read-only.
-
 ## Interface language
 
-The English message catalogue is embedded in the executable and works after installation. To add or change a language without a rebuild, create a `locales` folder in the executable directory and put a file named `skill-finder.<code>.ftl` in it, for example `skill-finder.pl.ftl`. Messages there replace the embedded ones with the same identifiers. Select the language with `language` in the `[output]` section of `skill-finder.toml`. The [localization contract](skill-finder-specification/localization-contract.md) describes the file format and the fallback rules.
+The native executable embeds English messages. The Python package includes the English catalogue under `locales/`. To add or change a language without a rebuild, create a `locales` folder beside `SKILL.md` and put a file named `skill-finder.<code>.ftl` in it, for example `skill-finder.pl.ftl`. Messages there replace the embedded ones with the same identifiers. Select the language with `language` in the `[output]` section of `skill-finder.toml`. The [localization contract](skill-finder-specification/localization-contract.md) describes the file format and the fallback rules.
 
-## Build the first index and verify search
+## Verify the native installation
 
-The model files are too large for a GitHub repository (GitHub rejects files over 100 MB), so the repository does not contain them. Download the model package and extract it to `models/` beside the executable, or let the first `build` download the model. Builds and searches reuse a complete `models/` folder offline. To use another folder, set `location` in the `[model]` section of `skill-finder.toml`. A build downloads the model only when the complete model folder is missing.
+From the package root set `$finder = "./bin/skill-finder.exe"` for PowerShell or use `./bin/skill-finder` on Unix.
 
 Create the first index with `build --summary`. Add `--description TEXT` for a custom label. The default is `Global repository of all skills installed at <actual indexed source root>`. Then inspect the index and verify that search can open it using the same executable.
 

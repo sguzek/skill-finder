@@ -27,7 +27,10 @@ const F: bool = false;
 fn matrix() -> Vec<Row> {
     vec![
         row("--config", Some("c.toml"), [T, T, T, T, T, T]),
+        row("--source", Some("dev"), [F, F, F, F, F, T]),
+        row("--index-name", Some("work"), [T; 6]),
         row("--index-path", Some("i.sqlite"), [T, T, T, T, T, T]),
+        row("--skill-root", Some("root"), [F, F, F, F, F, T]),
         row("--skills-root", Some("root"), [T, F, F, F, F, T]),
         row("--summary", None, [T, T, F, F, F, F]),
         row("--description", Some("text"), [T, T, F, F, F, F]),
@@ -37,7 +40,7 @@ fn matrix() -> Vec<Row> {
         row("--debug", None, [F, F, T, F, F, F]),
         row("--root-only", None, [F, F, T, T, F, F]),
         row("--all", None, [F, F, T, T, F, F]),
-        row("--verbose", None, [F, F, F, T, F, F]),
+        row("--verbose", None, [T, T, F, T, F, F]),
         row("--regex", Some("^a"), [F, F, F, T, F, T]),
         row("--exclude", None, [F, F, F, F, F, T]),
         row("--agent", Some("claude"), [F, F, T, T, T, T]),
@@ -58,6 +61,9 @@ fn arguments(command: &str, row: &Row) -> Vec<String> {
     }
     if command == "migrate" && row.option == "--exclude" {
         args.extend(["--regex".into(), "^a".into()]);
+    }
+    if command == "migrate" && row.option == "--source" {
+        args.push("--index-name=work".into())
     }
     args.push(row.option.to_owned());
     args.extend(row.value.map(str::to_owned));
@@ -126,7 +132,7 @@ fn every_help_names_the_help_option_and_the_summary_prefix_works() {
 }
 
 #[test]
-fn index_is_a_unique_prefix_for_all_commands() {
+fn index_needs_a_disambiguating_suffix() {
     // Short and full selectors resolve identically with either value spelling.
     for command in COMMANDS {
         let row = row("--index-path", Some("index.sqlite"), [T; 6]);
@@ -135,9 +141,13 @@ fn index_is_a_unique_prefix_for_all_commands() {
         let option = full.len() - 2;
         let mut separate = full.clone();
         separate[option] = "--index".into();
+        assert!(cli::parse(separate.clone(), true).is_err());
+        separate[option] = "--index-p".into();
         assert_eq!(cli::parse(separate, true).unwrap().index, expected);
         let mut attached = full[..option].to_vec();
         attached.push("--index=index.sqlite".into());
+        assert!(cli::parse(attached.clone(), true).is_err());
+        attached[option] = "--index-p=index.sqlite".into();
         assert_eq!(cli::parse(attached, true).unwrap().index, expected);
     }
 }

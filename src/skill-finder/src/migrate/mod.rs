@@ -33,6 +33,7 @@ pub mod plan_build;
 pub mod registry;
 pub mod report_text;
 mod sources;
+pub mod transfer;
 
 use crate::i18n::{msg, t};
 use crate::settings::Resolved;
@@ -56,6 +57,10 @@ pub struct MigrateRequest {
     pub skill_sources: Vec<PathBuf>,
     /// `--regex` pattern, when given.
     pub regex: Option<String>,
+    /// Optional whole-name wildcard.
+    pub wildcard: Option<String>,
+    /// Selected destination for replay.
+    pub index_name: Option<String>,
     /// `--exclude`: select skills whose names do not match `regex`.
     pub exclude: bool,
     /// `--dry-run` or `--dry-run-json-report`.

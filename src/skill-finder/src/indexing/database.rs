@@ -15,12 +15,12 @@
 use crate::encoder;
 use crate::i18n::{msg, t};
 use crate::indexing::index::{Manifest, SCHEMA_VERSION, SkillRecord};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Pinned version of the vector extension. The file records it, and a reader with another
 /// version rejects the file, because the stored vector format could differ.
@@ -97,7 +97,7 @@ pub fn write(
     records: &[SkillRecord],
     prior_ids: &BTreeMap<String, i64>,
 ) -> Result<(), String> {
-    write_reusing(path, manifest, records, prior_ids, &BTreeMap::new())
+    write_reusing(path, manifest, records, prior_ids, &BTreeMap::new(), &[])
 }
 
 /// Write the snapshot: new vectors from the records, and reused vectors copied byte for byte.
@@ -110,10 +110,46 @@ pub(crate) fn write_reusing(
     records: &[SkillRecord],
     prior_ids: &BTreeMap<String, i64>,
     reused: &BTreeMap<String, Vec<u8>>,
+    roots: &[std::path::PathBuf],
 ) -> Result<(), String> {
     // The vector extension must be loaded before any `vec0` table can be created or read.
     crate::database::register_vec(path)?;
     let dimensions = check_input(path, manifest, records, reused)?;
+    write_checked(
+        path, manifest, records, prior_ids, reused, roots, dimensions,
+    )
+}
+/// Only removal of the last transferred skill may publish an empty index.
+pub(crate) fn write_empty(
+    path: &Path,
+    manifest: &Manifest,
+    roots: &[PathBuf],
+) -> Result<(), String> {
+    crate::database::register_vec(path)?;
+    check_manifest_counts(path, manifest, &[])?;
+    let dimensions = manifest.embedding_parameters["dimensions"]
+        .as_u64()
+        .unwrap_or_default() as usize;
+    check_db_metadata(manifest, dimensions, path)?;
+    write_checked(
+        path,
+        manifest,
+        &[],
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        roots,
+        dimensions,
+    )
+}
+fn write_checked(
+    path: &Path,
+    manifest: &Manifest,
+    records: &[SkillRecord],
+    prior_ids: &BTreeMap<String, i64>,
+    reused: &BTreeMap<String, Vec<u8>>,
+    roots: &[PathBuf],
+    dimensions: usize,
+) -> Result<(), String> {
     let connection = open_writer(path)?;
     create_schema(&connection, path, dimensions)?;
     // One transaction: either every row is written, or none is.
@@ -121,6 +157,7 @@ pub(crate) fn write_reusing(
     insert_skills(&tx, path, records, prior_ids, reused)?;
     insert_dictionary(&tx, path, manifest)?;
     insert_metadata(&tx, path, manifest, records.len(), dimensions)?;
+    write_roots(&tx, path, roots)?;
     set_user_version(&tx, path)?;
     commit_transaction(tx, path)?;
     close_writer(connection, path)?;
@@ -513,6 +550,7 @@ fn read_snapshot(
     let skill_count = count_rows(&connection, "skills", path)?;
     check_skill_counts(records.len(), skill_count, count, path)?;
     check_orphan_counts(&connection, path, count)?;
+    saved_roots(&connection, path)?;
     let manifest = build_manifest(&values, count);
     check_db_metadata(&manifest, dimensions, path)?;
     Ok((connection, manifest, records))
@@ -1156,6 +1194,82 @@ pub(crate) fn read_skill_ids(
         result.insert(file, id);
     }
     Ok(result)
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Repository {
+    path: String,
+    skill_ids: Vec<i64>,
+}
+
+/// The deepest selected root owns each path. No source access is required.
+pub(crate) fn owner(roots: &[PathBuf], file: &str) -> usize {
+    roots
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| Path::new(file).starts_with(r))
+        .max_by_key(|(_, r)| r.components().count())
+        .map_or(0, |(i, _)| i)
+}
+
+fn write_roots(db: &Connection, path: &Path, roots: &[PathBuf]) -> Result<(), String> {
+    if roots.is_empty() {
+        return Ok(());
+    }
+    let mut list: Vec<_> = roots
+        .iter()
+        .map(|root| Repository {
+            path: root.to_string_lossy().replace('\\', "/"),
+            skill_ids: vec![],
+        })
+        .collect();
+    for (file, id) in read_skill_ids(db, path)? {
+        list[owner(roots, &file)].skill_ids.push(id);
+    }
+    let value = serde_json::to_string(&list).map_err(|e| fail(path, &e.to_string()))?;
+    db.execute("INSERT INTO metadata_keys VALUES('skill_roots',0,'Repository paths and record identifiers in build order')",[])
+ .and_then(|_|db.execute("INSERT INTO metadata VALUES('skill_roots',?1)",[value])).map_err(|e|fail(path,&e.to_string()))?;
+    Ok(())
+}
+
+/// Read and validate optional repository ownership against this same snapshot.
+pub(crate) fn saved_roots(db: &Connection, path: &Path) -> Result<Vec<PathBuf>, String> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT value FROM metadata WHERE key='skill_roots'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| fail(path, &e.to_string()))?;
+    let Some(raw) = raw else { return Ok(vec![]) };
+    let invalid = || fail(path, &t!(msg::SETTINGS_INVALID_ROOTS));
+    let list: Vec<Repository> = serde_json::from_str(&raw).map_err(|_| invalid())?;
+    let roots: Vec<PathBuf> = list.iter().map(|r| PathBuf::from(&r.path)).collect();
+    if roots.is_empty() || roots.iter().collect::<HashSet<_>>().len() != roots.len() {
+        return Err(invalid());
+    }
+    let mut ids = BTreeMap::new();
+    for (i, r) in list.iter().enumerate() {
+        if r.path.contains('\\') || strip_root(&r.path).is_none() {
+            return Err(invalid());
+        }
+        for id in &r.skill_ids {
+            if ids.insert(*id, i).is_some() {
+                return Err(invalid());
+            }
+        }
+    }
+    for (file, id) in read_skill_ids(db, path)? {
+        let index = owner(&roots, &file);
+        if ids.remove(&id) != Some(index) || !Path::new(&file).starts_with(&roots[index]) {
+            return Err(invalid());
+        }
+    }
+    if !ids.is_empty() {
+        return Err(invalid());
+    }
+    Ok(roots)
 }
 
 #[cfg(test)]

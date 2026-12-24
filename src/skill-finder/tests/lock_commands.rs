@@ -160,6 +160,9 @@ fn write_commands_reuse_an_unchanged_index_with_a_stray_partial_cache() {
     let config = Config {
         output: Some(run.index.clone()),
         description: None,
+        log: Some(run.state.join("index.log")),
+        verbose: false,
+        extra_roots: vec![],
         skills: SkillsConfig {
             root: run.root.path().to_path_buf(),
             discovery_depth: 1,

@@ -27,6 +27,13 @@ try {
         $env:CARGO_BUILD_TARGET = 'x86_64-pc-windows-msvc'
         # Import the Windows system libraries used by the static ONNX archive.
         $env:RUSTFLAGS = "$savedFlags -l iphlpapi -l winhttp -l user32 -C target-feature=+crt-static".Trim()
+        if ($CargoArguments -contains '--release') {
+            # Rust panic locations otherwise expose the build user's registry path.
+            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+            if ($cargoHome -notmatch '\s') {
+                $env:RUSTFLAGS += " --remap-path-prefix=$cargoHome=/cargo"
+            }
+        }
         $env:ORT_PREFER_DYNAMIC_LINK = '0'
         & cargo '+stable-x86_64-pc-windows-msvc' @CargoArguments
     } else {

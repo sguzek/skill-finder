@@ -3,10 +3,12 @@
 /skills/skill-finder.index.sqlite
 /skills/skill-finder.index.sqlite.state/
 /skills/skill-finder/bin/*
-!/skills/skill-finder/bin/README.md
 !/skills/skill-finder/bin/skill-finder.exe
-!/skills/skill-finder/bin/onnxruntime-LICENSE.txt
-!/skills/skill-finder/bin/onnxruntime-ThirdPartyNotices.txt
+/skills/skill-finder/models/
+/skills/skill-finder/skill-finder*.toml
+/skills/skill-finder/*.sqlite
+/skills/skill-finder/*.sqlite.state/
+**/__pycache__/
 /src/*/target/
 /src/*/native/
 /src/**/skill-indexer.local.toml

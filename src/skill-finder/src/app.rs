@@ -69,6 +69,8 @@ struct ResultRecord {
     #[serde(flatten)]
     skill: search::SearchResult,
     #[serde(skip_serializing_if = "Option::is_none")]
+    index_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     skill_embedding_vector: Option<Vec<f32>>,
 }
 
@@ -161,6 +163,15 @@ pub fn execute_config(config: &Config, input: Input<'_>) -> Outcome {
 /// agent that parses the JSON, and it must be able to read the reason. A non-zero code would
 /// make many callers drop the output.
 pub fn execute_at(config: &Config, input: Input<'_>, index: Option<&Path>) -> Outcome {
+    execute_selected(config, input, index, &[])
+}
+/// Validate every selected snapshot before computing global rankings.
+pub fn execute_selected(
+    config: &Config,
+    input: Input<'_>,
+    index: Option<&Path>,
+    targets: &[crate::settings::Target],
+) -> Outcome {
     let command = matches!(input, Input::Command(_));
     let format_error = error_formatter(&input);
     let batch = match parse_input(config, input) {
@@ -168,7 +179,12 @@ pub fn execute_at(config: &Config, input: Input<'_>, index: Option<&Path>) -> Ou
         Err(error) => return format_error(&error, 0),
     };
     let pretty = command && debug_requested(&batch);
-    match search_request(config, batch, index, pretty) {
+    let answer = if targets.len() > 1 {
+        multi::run(config, batch, targets, pretty)
+    } else {
+        search_request(config, batch, index, pretty)
+    };
+    match answer {
         Ok(line) => Outcome { line, exit_code: 0 },
         Err(error) => format_error(&error, 0),
     }
@@ -437,6 +453,7 @@ fn render_results(
                 .then(|| result_embedding(&skill, snapshot))
                 .transpose()?;
             Ok(ResultRecord {
+                index_name: None,
                 skill,
                 skill_embedding_vector,
             })
@@ -563,3 +580,5 @@ fn set_selection(
     *slot = Some(path);
     Ok(())
 }
+
+mod multi;

@@ -26,7 +26,7 @@ fn messages_without_arguments() {
         ),
         (
             msg::MAIN_TERMINAL_NEEDED,
-            "Migrate needs a terminal to show its checklist, and redirected input is never read. Run it in a terminal, or add --regex PATTERN to select skills by name, or add --dry-run to preview the plan.",
+            "Migrate needs a terminal to show its checklist, and redirected input is never read. Run it in a terminal, or add a wildcard or --regex PATTERN to select skills by name, or add --dry-run to preview the plan.",
         ),
         (msg::MAIN_CANCELLED, "Cancelled. Nothing was changed."),
         (
@@ -43,7 +43,7 @@ fn messages_without_arguments() {
         ),
         (
             msg::CLI_EXCLUDE_NEEDS_REGEX,
-            "The --exclude option reverses --regex. Add --regex PATTERN, or remove --exclude, and run the command again.",
+            "The --exclude option inverts a pattern. Add a wildcard or --regex PATTERN, or remove --exclude, and run the command again.",
         ),
         (
             msg::CLI_LIST_ONE_PATTERN,

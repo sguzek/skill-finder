@@ -75,6 +75,19 @@ pub fn discover(
     exclude_paths: &[String],
     include_dirs: &[String],
 ) -> Result<Discovery, String> {
+    let mut discovery = scan(root, depth, exclude_paths, include_dirs, &[], false)?;
+    classify(&mut discovery);
+    Ok(discovery)
+}
+
+fn scan(
+    root: &Path,
+    depth: usize,
+    exclude_paths: &[String],
+    include_dirs: &[String],
+    roots: &[PathBuf],
+    report_skips: bool,
+) -> Result<Discovery, String> {
     // Work with the real path, so that links cannot make a folder look like it is inside the root.
     let root = root
         .canonicalize()
@@ -87,6 +100,8 @@ pub fn discover(
         warnings: Vec::new(),
     };
     let ctx = Ctx {
+        report_skips,
+        roots,
         root: &root,
         max_depth: depth,
         excludes: &excludes,
@@ -94,7 +109,6 @@ pub fn discover(
         agent: None,
     };
     walk(&ctx, &root, 0, &mut Vec::new(), &mut discovery)?;
-    classify(&mut discovery);
     Ok(discovery)
 }
 
@@ -118,6 +132,8 @@ fn compile_globs(patterns: &[String]) -> Result<GlobSet, String> {
 #[derive(Clone, Copy)]
 struct Ctx<'a> {
     root: &'a Path,
+    roots: &'a [PathBuf],
+    report_skips: bool,
     max_depth: usize,
     excludes: &'a GlobSet,
     includes: &'a GlobSet,
@@ -207,6 +223,9 @@ fn visit_child(
     stack: &mut Vec<PathBuf>,
     out: &mut Discovery,
 ) -> Result<(), String> {
+    if skip_repository(ctx, path) {
+        return Ok(());
+    }
     let Some(child_rel) = walkable_child(ctx, path, stack) else {
         return Ok(());
     };
@@ -663,4 +682,67 @@ fn scoped_message(message: String, agent: Option<&str>) -> String {
         ),
         None => message,
     }
+}
+
+/// Discover each repository separately before choosing canonical names globally.
+pub(crate) fn combined(
+    config: &super::config::Config,
+    report_skips: bool,
+) -> Result<Discovery, String> {
+    let roots = config.roots();
+    let mut out = Discovery {
+        skills: vec![],
+        warnings: vec![],
+        broken: vec![],
+    };
+    let mut seen = std::collections::HashSet::new();
+    for root in &roots {
+        let mut batch = scan(
+            root,
+            config.skills.discovery_depth,
+            &config.skills.exclude_paths,
+            &config.skills.include_dirs,
+            &roots,
+            report_skips,
+        )?;
+        batch.skills.sort_by(|a, b| a.file.cmp(&b.file));
+        for mut skill in batch.skills {
+            let path = root.join(&skill.file);
+            if seen.insert(crate::migrate::paths::key(&path)) {
+                skill.file = crate::migrate::paths::display(&path).replace('\\', "/");
+                out.skills.push(skill);
+            }
+        }
+        out.broken.extend(batch.broken);
+        out.warnings.extend(batch.warnings);
+    }
+    for indices in same_name_groups(&out.skills).values_mut() {
+        indices.sort_by_key(|i| out.skills[*i].nested);
+        let winner = out.skills[indices[0]].file.clone();
+        mark_group(&mut out, indices, &winner);
+    }
+    Ok(out)
+}
+
+fn skip_repository(ctx: &Ctx, path: &Path) -> bool {
+    if !is_folder_or_link(path) {
+        return false;
+    }
+    let real = crate::migrate::paths::canonical(path);
+    if ctx.roots.contains(&real) {
+        return true;
+    }
+    if !folder_name(path).eq_ignore_ascii_case("skill-finder") {
+        return false;
+    }
+    if ctx.report_skips {
+        println!(
+            "{}",
+            t!(
+                msg::SETTINGS_SKIP_BUILD,
+                path = crate::migrate::paths::slashes(&real)
+            )
+        );
+    }
+    true
 }

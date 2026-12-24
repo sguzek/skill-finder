@@ -105,7 +105,14 @@ fn seeding_creates_the_adjacent_file_when_none_exists() {
     let world = World::new();
     migrate::seed_agents_if_missing(&world.resolved(), None).unwrap();
     let text = fs::read_to_string(world.install.join("skill-finder.toml")).unwrap();
-    assert_eq!(text, registry::seed_text());
+    assert_eq!(
+        text,
+        format!(
+            "{}{}",
+            include_str!("../defaults.toml"),
+            registry::seed_text()
+        )
+    );
 }
 
 #[test]

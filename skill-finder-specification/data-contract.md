@@ -11,6 +11,7 @@ The published object is a SQLite database under the [storage contract](sqlite-st
 | Application schema version | Integer **1** in `PRAGMA user_version`, authoritative for the database format. Schema 1 includes the per-skill `agent` column in `skills`. |
 | `embedding_parameters` | Embedding identity object defined below. |
 | `built_at` | Build time in RFC3339 UTC. |
+| `skill_roots` | Ordered repository paths and record ownership for [per-root statistics](skill-indexer-commands.md#statistics-by-skills-root), stored under the [SQLite contract](sqlite-storage-contract.md#indexing-time-discovery-and-resolved-profile). |
 | `skill_count` | Nonnegative integer equal to the number of skill records. |
 | `description` | Optional string describing the indexed collection; preserved as application metadata under the [command contract](combined-command-options-proposal.md#index-description). |
 | Skills | Ordinary `skills` table records with the fields below and stable integer `skill_id` keys. `file` uniquely identifies a record; `name` need not be unique. Broken skills never appear here. |
@@ -71,6 +72,7 @@ The finder constructs response records from the selected index's skill and vecto
 | Field | Type | Description |
 | --- | --- | --- |
 | `skill_name` | string | Registered skill name, returned unchanged from the index. |
+| `index_name` | string | Effective index name for searches spanning multiple indexes. Omit for single-index searches. |
 | `skill_description_and_activation` | string | The stored `SKILL.md` frontmatter description, including any guidance it provides on when to use the skill. |
 | `skill_file_location` | string | Full absolute path to `SKILL.md`, returned unchanged from the index. Read this file for the skill's instructions. |
 | `skill_relevance_score` | float | Cosine similarity between the query and skill embeddings, clamped to `[0, 1]`. A combined batch result carries the highest similarity among its returned occurrences under the [merge rules](skill-finder-search.md#combined-batch-results). |
@@ -105,8 +107,14 @@ The finder validates metadata types, supported preprocessing, `skill_count`, rec
 
 A successful rebuild exposes one complete index under the [index selection contract](index-selection-contract.md#selecting-paths). A failed or interrupted rebuild leaves the previous complete index available, if one existed. Missing or corrupt published files produce explicit, distinguishable errors; no silent empty result is allowed. The lifecycle module defines [rebuild behavior](skill-indexer-index.md).
 
+All file logging and log-based warning counts below apply when [file logging is enabled](config-contract.md#diagnostic-log-destination).
+
 On Windows, a replacement can fail when another process has the destination open. The indexer must catch this condition, record the message defined in the [lifecycle module](skill-indexer-index.md) in the selected destination's diagnostic log, and preserve the prior index.
 
 Each destination has an indexer-owned diagnostic log independent of other outputs, as required by the [index selection contract](index-selection-contract.md#selecting-paths). Each line has the form `{RFC3339 UTC timestamp} [{severity}] {message}`, or `{RFC3339 UTC timestamp} [{severity}] {path}: {message}` when a skill path is available. Severity is `INFO`, `WARN`, or `ERROR`, in uppercase. Every discovered broken skill generates a `WARN` naming its validation failures; every valid nested or duplicate skill generates a `WARN` naming its classification. The `stats` command counts `[WARN]` lines written by the most recent completed build for its selected destination.
 
-Before each write, if the diagnostic log is larger than 10,485,760 bytes (10 MiB), the indexer rotates it: suffix `.2` becomes `.3`, suffix `.1` becomes `.2`, and the current log becomes `.1`, skipping any source file that does not exist. A new log then starts. At most three prior rotations are kept. The finder neither writes the index nor its log.
+The [diagnostic log settings](config-contract.md#diagnostic-log-destination) select the active file and the directory for all its rotations. `stats` reads the active file and its rotations at that destination. If those files contain no completed build, the warning count is `0`. Changing the configured destination only affects subsequent log access. Existing files stay at their previous destination.
+
+Before each write, if the diagnostic log is larger than 10,485,760 bytes (10 MiB), the indexer moves rotation 2 to 3, rotation 1 to 2, and the active log to rotation 1, skipping any source file that does not exist. A new log then starts. At most three prior rotations are kept. For `index.log`, rotate to `index.log.1` through `index.log.3` to preserve existing log history. For any custom filename, add `-1` through `-3` before its final extension, or at the end of a filename without an extension. The finder neither writes the index nor its log.
+
+With an oversized `team-index.txt` at a configured destination, the next write creates `team-index-1.txt` beside the active log. With an oversized extensionless `team-index`, it creates `team-index-1` in the same directory. If a completed build spans a rotation, `stats` counts its warnings across the active file and its rotations.

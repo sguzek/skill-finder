@@ -35,6 +35,12 @@ pub struct Config {
     pub skills: SkillsConfig,
     /// Whether `skills.root` came from the documented binary-relative fallback.
     pub inferred_root: bool,
+    /// Diagnostic file, if enabled.
+    pub log: Option<PathBuf>,
+    /// Additional roots, in source order.
+    pub extra_roots: Vec<PathBuf>,
+    /// Print repository timings.
+    pub verbose: bool,
 }
 
 /// Settings that control skill folder discovery.
@@ -151,6 +157,9 @@ impl Config {
             description: description.map(str::to_owned),
             skills: FileSkills::default().with_root(resolved.root.clone()),
             inferred_root: resolved.inferred_root,
+            verbose: resolved.verbose,
+            extra_roots: resolved.extra_roots.clone(),
+            log: resolved.log.clone(),
         }
     }
 
@@ -174,17 +183,43 @@ impl Config {
         if build {
             validate_build_settings(&mut file, overrides)?;
         }
-        fill_default_excludes(&mut file.skills);
+        if resolved
+            .values
+            .get("skills")
+            .and_then(|v| v.get("exclude_paths"))
+            .and_then(toml::Value::as_array)
+            .is_some_and(Vec::is_empty)
+        {
+            file.skills
+                .exclude_paths
+                .clone_from(&overrides.exclude_paths);
+        } else {
+            fill_default_excludes(&mut file.skills);
+        }
         let index_path = resolved.index_path.clone();
         add_generated_exclusions(&mut file.skills.exclude_paths, resolved, &root, &index_path);
         Ok(Self {
             output: writes_explicit_index(resolved, overrides, &root).then_some(index_path),
             description: overrides.description.clone(),
+            verbose: resolved.verbose,
+            extra_roots: resolved.extra_roots.clone(),
+            log: resolved.log.clone(),
             inferred_root: is_inferred_root(resolved, overrides),
             skills: file.skills.with_root(root),
         })
     }
 
+    /// Resolve the ordered repositories, dropping repeated physical directories.
+    pub(crate) fn roots(&self) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        for root in std::iter::once(&self.skills.root).chain(&self.extra_roots) {
+            let root = crate::migrate::paths::canonical(root);
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        roots
+    }
     /// Return stable embedding identity fields for index compatibility checks.
     ///
     /// A vector is reusable only when the index was made by the same model and text rules.
@@ -787,6 +822,10 @@ mod refactor_tests {
             root: PathBuf::from(root),
             index_path: PathBuf::from("/index/skill-finder.index.sqlite"),
             explicit_index: explicit,
+            log: None,
+            verbose: false,
+            ignored: 0,
+            extra_roots: vec![],
             installation_root: PathBuf::from("/install"),
             inferred_root: inferred,
             binary_dir: PathBuf::from("/install/bin"),

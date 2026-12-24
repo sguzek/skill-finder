@@ -1,13 +1,16 @@
-# Copy beside skill-finder as skill-finder.toml; local overrides use skill-finder.local.toml.
+# Copy beside SKILL.md as skill-finder.toml; local overrides use skill-finder.local.toml.
 [skills]
-root = "" # Infer the executable directory; SKILL_ROOT can override adjacent settings.
+# root = "D:/Skills" # Absolute path. Omit to allow inference.
+# discovery_depth = 1 # Direct children only. Set 0 for unlimited depth.
+# include_dirs = ["projects/*/review"] # Additional skill folders beyond the depth limit.
+# exclude_paths = ["**/.archive/**", "**/.system/**", "**/.git/**", "**/.obsidian/**", "**/.index/**", "drafts/**"]
 
 # Optional shared SQLite database destination; relative paths resolve from this configuration file.
 # [index]
 # path = "../index/team.sqlite" # Omit to use <skills root>/skill-finder.index.sqlite.
 
 # Optional folder that holds the model files. Relative paths resolve from this configuration file.
-# Omit it to use the models folder beside the executable.
+# Omit it to use the models folder beside SKILL.md.
 # [model]
 # location = "../shared-models"
 
@@ -15,3 +18,14 @@ root = "" # Infer the executable directory; SKILL_ROOT can override adjacent set
 max_results_default = 5
 
 # language = "auto"   # or "en", "pl", ...
+
+# Build seeds agent entries when the home table is absent. Edit the resulting tables.
+# [agents.home]
+# codex = ".codex" # Relative to the user profile.
+# [agents.redirect]
+# codex = "CODEX_HOME" # Absolute directory supplied by this environment variable.
+
+# Set a custom log destination or set name to an empty string to disable logging.
+# [log]
+# path = "%TEMP%/skill-finder"
+# name = "index.txt"

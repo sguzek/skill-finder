@@ -18,7 +18,7 @@ const REGEX_BACKTRACK_LIMIT: usize = 1_000_000;
 
 /// The name filter chosen by the user. A wildcard and a regex are exclusive, and both ignore
 /// case, because skill names are compared by people who do not know the exact case.
-enum NameFilter {
+pub(crate) enum NameFilter {
     Any,
     Wildcard(GlobMatcher),
     Regex(Regex),
@@ -26,7 +26,7 @@ enum NameFilter {
 
 impl NameFilter {
     /// Builds the filter and so checks the patterns. At most one of the two may be given.
-    fn new(pattern: Option<&str>, regex: Option<&str>) -> Result<Self, String> {
+    pub(crate) fn new(pattern: Option<&str>, regex: Option<&str>) -> Result<Self, String> {
         match (pattern, regex) {
             (Some(_), Some(_)) => Err(t!(msg::LISTING_TWO_FILTERS)),
             (Some(pattern), None) => GlobBuilder::new(pattern)
@@ -46,7 +46,7 @@ impl NameFilter {
 
     /// Whether `name` passes the filter. An error (not `false`) is returned when the regex
     /// hits its limit, so that a name is never left out of the list without telling the user.
-    fn matches(&self, name: &str) -> Result<bool, String> {
+    pub(crate) fn matches(&self, name: &str) -> Result<bool, String> {
         match self {
             Self::Any => Ok(true),
             Self::Wildcard(glob) => Ok(glob.is_match(name)),
@@ -174,7 +174,13 @@ fn record_line(record: &snapshot::SkillRecord, verbose: bool) -> String {
     format!(
         "{name}	{}	{kind}	{}	{}
 ",
-        field(&record.description),
+        field(
+            &record
+                .description
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
         field(&record.file),
         field(record.agent.as_deref().unwrap_or("global"))
     )

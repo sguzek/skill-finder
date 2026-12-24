@@ -2,6 +2,13 @@
 # Format: path relative to src/ | exact literal text (or a prefix ending in …) | reason
 # Entries match by file and literal text, not by line number.
 # == LEGITIMATE ==
+help.rs | --skill-root PATH | command option syntax
+indexing/database.rs | INSERT INTO metadata_keys VALUES('skill_roots',0,'Repository paths and record identifiers in build order') | SQL
+indexing/database.rs | INSERT INTO metadata VALUES('skill_roots',?1) | SQL
+indexing/database.rs | SELECT value FROM metadata WHERE key='skill_roots' | SQL
+indexing/index.rs | {relative}\t{seconds:.6} s | specified machine-readable timing row
+migrate/registry.rs | ../../defaults.toml | compile-time template path
+settings.rs | skills.root | configuration key
 app.rs | --config | command-line option syntax
 cli.rs | --top-n | command-line option syntax
 database.rs | SELECT value FROM metadata WHERE key='description' | SQL
@@ -103,5 +110,19 @@ protocol.rs | --top-n | command-line option syntax
 migrate/plan.rs | No index exists at  | English text that the persisted plan keeps for this reason; the person reads the catalogue message
 migrate/plan.rs | No index exists and there are no skills to index. | English text that the persisted plan keeps for this reason; the person reads the catalogue message
 migrate/plan.rs | The index was made by a different encoder. | English text that the persisted plan keeps for this reason; the person reads the catalogue message
+
+
+
+help.rs | --index-name NAME[,NAME...] | command option syntax
+help.rs | --source NAME | command option syntax
+help.rs | \n  skill-finder {name} --index-name work{}\n | command example syntax
+help.rs | search | command name
+help.rs |  "code review" | literal example query
+migrate/transfer.rs | skill-finder migrate --source {} --index-name {} | replay command
+migrate/transfer.rs |  --agent {} | replay option
+migrate/transfer.rs |  --regex {} | replay option
+migrate/transfer.rs | pending-empty-{hex}.sqlite | pending file name
+
+migrate/plan_build.rs |  --index-name {} | replay option
 
 # == PENDING CONVERSION ==

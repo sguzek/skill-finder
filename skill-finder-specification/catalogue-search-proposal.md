@@ -1,8 +1,10 @@
 ---
-status: proposed
+status: superseded
 ---
 
 # Multiple skill catalogues
+
+The [named index contract](named-indexes.md) governs configuration and selection. The examples below are historical proposals. Semantic routing remains outside the command contract.
 
 ## Outcome and scope
 

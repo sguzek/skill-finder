@@ -45,7 +45,7 @@ const AGENT_COMMANDS: &[&str] = &["search", "list", "stats", "migrate"];
 
 /// Every option of every command. The array length is part of the type, so adding or removing
 /// an option without updating the count is a compile error. The order is the help order.
-const OPTIONS: [OptionSpec; 22] = [
+const OPTIONS: [OptionSpec; 25] = [
     OptionSpec {
         name: "--config",
         usage: "--config PATH",
@@ -54,11 +54,32 @@ const OPTIONS: [OptionSpec; 22] = [
         text_id: msg::HELP_OPT_CONFIG,
     },
     OptionSpec {
+        name: "--index-name",
+        usage: "--index-name NAME[,NAME...]",
+        value: true,
+        commands: ALL,
+        text_id: msg::HELP_OPT_INDEX_NAME,
+    },
+    OptionSpec {
+        name: "--source",
+        usage: "--source NAME",
+        value: true,
+        commands: &["migrate"],
+        text_id: msg::HELP_OPT_SOURCE,
+    },
+    OptionSpec {
         name: "--index-path",
         usage: "--index-path PATH",
         value: true,
         commands: ALL,
         text_id: msg::HELP_OPT_INDEX_PATH,
+    },
+    OptionSpec {
+        name: "--skill-root",
+        usage: "--skill-root PATH",
+        value: true,
+        commands: &["migrate"],
+        text_id: msg::SETTINGS_MIGRATE_HELP,
     },
     OptionSpec {
         name: "--skills-root",
@@ -120,7 +141,7 @@ const OPTIONS: [OptionSpec; 22] = [
         name: "--verbose",
         usage: "--verbose",
         value: false,
-        commands: &["list"],
+        commands: &["build", "rebuild", "list"],
         text_id: msg::HELP_OPT_VERBOSE,
     },
     OptionSpec {
@@ -339,7 +360,16 @@ fn examples_section(command: Option<&str>) -> String {
     let id = match command {
         None => msg::HELP_EXAMPLES,
         Some("migrate") => msg::HELP_EXAMPLES_MIGRATE,
-        Some(_) => return String::new(),
+        Some(name) => {
+            return format!(
+                "\n  skill-finder {name} --index-name work{}\n",
+                if name == "search" {
+                    " \"code review\""
+                } else {
+                    ""
+                }
+            );
+        }
     };
     format!("{}\n", t!(id))
 }

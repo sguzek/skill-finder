@@ -590,7 +590,10 @@ fn merge_same_folder(folders: &mut [AgentFolder]) {
 /// A missing file is created; existing text stays unchanged and the seed is appended.
 pub fn write_seed(path: &Path) -> Result<(), String> {
     let Some(mut text) = read_existing_config(path)? else {
-        return atomic_write(path, &seed_text());
+        return atomic_write(
+            path,
+            &format!("{}{}", include_str!("../../defaults.toml"), seed_text()),
+        );
     };
     if config_has_agents_home(path, &text)? {
         return Ok(());
@@ -615,13 +618,14 @@ fn read_existing_config(path: &Path) -> Result<Option<String>, String> {
 
 /// True when the configuration text defines `[agents.home]`. A parse error names the file.
 fn config_has_agents_home(path: &Path, text: &str) -> Result<bool, String> {
-    let parsed = toml::from_str::<toml::Value>(text).map_err(|error| {
-        t!(
-            msg::MIGRATE_REGISTRY_PARSE_FAILED,
-            path = path,
-            error = error.message()
-        )
-    })?;
+    let parsed =
+        toml::from_str::<toml::Value>(&crate::settings::normalize(text)).map_err(|error| {
+            t!(
+                msg::MIGRATE_REGISTRY_PARSE_FAILED,
+                path = path,
+                error = error.message()
+            )
+        })?;
     Ok(has_agents_home(&parsed))
 }
 

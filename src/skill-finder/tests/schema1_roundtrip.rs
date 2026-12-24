@@ -42,6 +42,9 @@ fn library() -> Library {
     let config = Config {
         output: Some(index.clone()),
         description: None,
+        log: None,
+        verbose: false,
+        extra_roots: vec![],
         skills: SkillsConfig {
             root: root.path().to_path_buf(),
             discovery_depth: 1,
@@ -79,7 +82,16 @@ fn run(library: &Library, args: &[&str]) -> String {
     let output = Command::new(&library.binary).args(args).output().unwrap();
     assert!(output.status.success(), "{args:?}: {output:?}");
     assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
-    String::from_utf8(output.stdout).unwrap()
+    let text = String::from_utf8(output.stdout).unwrap();
+    if args.first() == Some(&"list") {
+        let heading = format!(
+            "index: {}\ndescription: (not set)\npath: {}\n",
+            library._root.path().file_name().unwrap().to_string_lossy(),
+            library.index.display().to_string().replace('\\', "/")
+        );
+        return text.strip_prefix(&heading).unwrap().to_owned();
+    }
+    text
 }
 
 #[test]

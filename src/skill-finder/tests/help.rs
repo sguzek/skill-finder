@@ -65,15 +65,12 @@ fn help_matcher_keeps_values_scoped_to_the_command() {
 fn supported_selector_prefixes_keep_help_values_literal() {
     // Supported selector prefixes consume help-looking values.
     for command in ["build", "rebuild", "search", "stats"] {
-        for prefix in [
-            "--i",
-            "--in",
-            "--ind",
-            "--inde",
-            "--index",
-            "--index-p",
-            "--index-pa",
-        ] {
+        for prefix in ["--i", "--in", "--ind", "--inde", "--index"] {
+            assert!(help::requested(
+                &[command, prefix, "--help"].map(str::to_owned)
+            ));
+        }
+        for prefix in ["--index-n", "--index-p", "--index-pa"] {
             let args = [command, prefix, "--help"].map(str::to_owned);
             assert!(!help::requested(&args), "{command} {prefix}");
         }
@@ -93,6 +90,11 @@ fn global_help_covers_user_commands_and_paths() {
         "list",
         "stats",
         "--skills-root PATH",
+        "--skill-root PATH",
+        "SKILL.md",
+        "models/",
+        "log.name",
+        "embedding seconds",
         "--index-path PATH",
         "--description TEXT",
         "--regex PATTERN",
@@ -107,7 +109,6 @@ fn global_help_covers_user_commands_and_paths() {
     }
     for unsupported in [
         "list-model",
-        "--skill-root",
         "--skill-index",
         "--output",
         "--out ",
@@ -115,7 +116,6 @@ fn global_help_covers_user_commands_and_paths() {
         "768",
         "quantized",
         "encoder",
-        "embedding",
         "provider",
         ".lock",
         "schema",
@@ -234,7 +234,7 @@ fn global_help_lists_migrate_its_prefix_and_its_options() {
 #[test]
 fn migrate_help_shows_usage_options_and_examples_within_seventy_columns() {
     let text = help::render(Some("migrate"));
-    assert!(text.contains("Usage: skill-finder migrate SOURCE_OPTIONS [options]"));
+    assert!(text.contains("Usage: skill-finder migrate SOURCE_OPTIONS [WILDCARD] [options]"));
     let help = normalized(&text);
     assert!(
         help.contains("Select sources with --agent NAME[,NAME...] or repeat --skill-source PATH.")

@@ -10,14 +10,14 @@ Normalize each description or query under the [preprocessing module](skill-index
 
 ## Required behavior
 
-- The executable runs the pinned model locally through the `fastembed` crate and ONNX Runtime. The indexer acquires the model files when required and the executable reuses them offline afterward.
+- Both runtimes run the pinned model locally through ONNX Runtime. The native executable uses the `fastembed` crate. The indexer acquires the model files when required and the executable reuses them offline afterward.
 - A skill that passes validation but whose embedding cannot be obtained is an embedding failure. The rebuild stops as described in the [lifecycle module](skill-indexer-index.md).
 - The change key drops symbols and punctuation, so "C++" and "C#" both become "c". This is a known limit of the [change key](skill-indexer-preprocess.md#change-key).
 - Never include skill content in errors or logs. Skill text never leaves the computer.
 
 ## Model file location and acquisition
 
-The application stores model files at `{models_folder}/{sanitised_model_name}/`. `{models_folder}` is the `model.location` setting of the [configuration contract](config-contract.md#model-location), or `models/` beside the executable when the setting is absent. The release zip contains the complete model folder there; the repository does not. Sanitisation has three steps in this order: replace every `/` with `_`; replace every `\` with `_`; remove every character not in `[A-Za-z0-9_.-]`. The built-in model folder is `jinaai_jina-embeddings-v5-text-nano-retrieval`. All operations use this rule to resolve the same cache path.
+The application stores model files at `{models_folder}/{sanitised_model_name}/`. `{models_folder}` is the `model.location` setting of the [configuration contract](config-contract.md#model-location), or `models/` at the application root when the setting is absent. The release zip contains the complete model folder there; the repository does not. Sanitisation has three steps in this order: replace every `/` with `_`; replace every `\` with `_`; remove every character not in `[A-Za-z0-9_.-]`. The built-in model folder is `jinaai_jina-embeddings-v5-text-nano-retrieval`. All operations use this rule to resolve the same cache path.
 
 Acquisition downloads into `{model_folder}.partial/` and renames it to `{model_folder}` only after all files are written. A model folder is complete whenever it exists, because the rename happens only after all files are written. When `build` or `rebuild` starts, it deletes any `{model_folder}.partial` folder first, under the model lock. If the complete model folder exists, it is kept and used and nothing is downloaded. If it does not exist, the model counts as "model not available" and is downloaded again. The finder never deletes or changes anything and never downloads a model. When the complete model folder exists, search uses it and ignores a leftover `.partial` sibling. When only a `.partial` folder exists, search reports "model not available".
 

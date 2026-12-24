@@ -2,7 +2,7 @@
 
 ## Command contract
 
-The application is one `skill-finder` executable under the [unified utility contract](unified-utility-contract.md). Its invocation is `skill-finder command [options]`; search additionally accepts query arguments. The supported command names are exactly `build`, `rebuild`, `search`, `list`, `stats`, `migrate`. Full command names and unique prefixes are accepted; an exact full name takes precedence over longer matching names.
+The application is the `skill-finder` utility under the [unified utility contract](unified-utility-contract.md). Its invocation is `skill-finder command [options]`; search additionally accepts query arguments. The supported command names are exactly `build`, `rebuild`, `search`, `list`, `stats`, `migrate`. Full command names and unique prefixes are accepted; an exact full name takes precedence over longer matching names.
 
 | Command | Behavior | Example |
 | --- | --- | --- |
@@ -10,8 +10,8 @@ The application is one `skill-finder` executable under the [unified utility cont
 | `rebuild` | Re-read every skill recorded in the selected index with the current rules, re-embed only when the change key or identity differs, remove skills whose file is gone or invalid (with a warning), and atomically replace the index. It never discovers or adds skills and applies no exclusions. Fail with the remedy to run `build` when the index is missing, corrupt or of another schema version, or when no recorded skill remains valid. Preserve the prior usable index on failure. | `skill-finder rebuild --summary` |
 | `search` | Search the selected existing index using its encoder identity; never build or acquire a model implicitly. | `skill-finder search "python code review" --debug` |
 | `list` | List indexed skill names, optionally filtered by name and root/nested scope; never initialize a model or scan sources. | `skill-finder list '[AB]*' --verbose` |
-| `stats` | Report the selected index's count, build time/age, encoder, warnings and diagnostic location without initializing a model. | `skill-finder stats` |
-| `migrate` | Move skills from one or more named agent folders or explicit source folders into the skills root, detect identical copies across sources, install the bootstrap skill in each affected folder and run an incremental build. Interactive unless `--dry-run` or `--regex` is given. Defined by the [migrate contract](migrate-contract.md). | `skill-finder migrate --agent claude,codex --dry-run` |
+| `stats` | Report [overall and per-root counts](skill-indexer-commands.md#statistics-by-skills-root), build time/age, encoder, warnings and diagnostic location without initializing a model. | `skill-finder stats` |
+| `migrate` | Move skills from agent folders, explicit folders or one named index to one destination. Use a wildcard or regex to bypass the checklist. Defined by the [migrate contract](migrate-contract.md). | `skill-finder migrate --agent claude,codex --dry-run` |
 
 The `rebuild` command re-reads the skills already indexed and never discovers or adds skills; `build` discovers, adds and applies exclusions. Index validation and source-skill validation are part of the relevant operations.
 
@@ -32,8 +32,10 @@ Options apply only to the commands listed below. Help is independent of configur
 | Option | Scope and effect |
 | --- | --- |
 | `--config PATH` | All commands; select one required explicit configuration source. Also accepts `--config=PATH`. |
+| `--index-name NAME[,NAME...]` | All commands. Apply [named selection](named-indexes.md#selection-and-results). Migration accepts one destination name. |
 | `--index-path PATH` | `build`, `rebuild`, `search`, `list`, `stats`, `migrate`; select the exact database file. Also accepts `--index-path=PATH`. The models folder does not depend on it. |
-| `--skills-root PATH` | Source-discovery override for `build`; it does not change the selected index or the models folder. For `migrate` it selects the destination root and, only when it is the sole source of a root, the default index, under the [migrate contract](migrate-contract.md#skills-root-requirement). |
+| `--skills-root PATHS` (repeatable) | `build` accepts [ordered roots](config-contract.md#ordered-skills-roots) by repetition, semicolon-separated values or both. |
+| `--skill-root PATH` | `migrate` accepts [one destination](migrate-contract.md#skills-root-requirement), also spelled `--skills-root PATH`. |
 | `--help`, `-h` | Show global or command-specific usage without configuration or model initialization. |
 
 Options follow the selected command, as in `skill-finder search --config team.toml "code review"`. Missing values and conflicting file selections are argument errors.
@@ -42,12 +44,12 @@ Options follow the selected command, as in `skill-finder search --config team.to
 
 | Command | Options |
 | --- | --- |
-| `build` | `--summary`, `--description TEXT`, `--skills-root PATH`, `--discovery-depth N`, repeatable `--exclude-path GLOB`, plus applicable common options. |
-| `rebuild` | `--summary`, `--description TEXT`, plus applicable common options (`--config`, `--index-path`). It rejects the discovery options above. |
+| `build` | [`--verbose`](skill-indexer-commands.md#verbose-skill-folders), `--summary`, `--description TEXT`, repeatable `--skills-root PATHS`, `--discovery-depth N`, repeatable `--exclude-path GLOB`, plus applicable common options. |
+| `rebuild` | [`--verbose`](skill-indexer-commands.md#verbose-skill-folders), `--summary`, `--description TEXT`, plus applicable common options (`--config`, `--index-path`, `--index-name`). It rejects the discovery options above. |
 | `search` | `--top-n N`, `--debug`, `--root-only`, `--all`, `--agent NAME`, plus applicable common options. Per-entry settings remain available in JSON batches. |
 | `list` | Optional wildcard pattern, or `--regex PATTERN`; `--root-only`, `--all`, `--verbose`, `--agent NAME`, plus applicable common options. |
 | `stats` | `--agent NAME` and applicable common location options. |
-| `migrate` | Select sources with either `--agent NAME[,NAME...]` or repeatable [`--skill-source PATH`](migrate-contract.md#explicit-source-folders). Also accepts `--regex PATTERN`, `--exclude`, `--dry-run`, `--dry-run-json-report` (a dry run that prints JSON; implies `--dry-run`), `--no-confirm`, `--force-rebuild` (rebuild an index made by a different encoder without asking; see the [migrate contract](migrate-contract.md#plan-and-confirmation)), `--persist-plan [PATH]` (save the plan to a file; see the [migrate contract](migrate-contract.md#saving-the-plan)), plus applicable common options. In this command `--exclude` is the full name of the negation flag; it is unrelated to the `--exclude-path` option of `build` and `rebuild`. `--dry-run` is an exact name and takes precedence over the longer `--dry-run-json-report`, so `--dry-run` is never ambiguous; shorter prefixes such as `--dry` are ambiguous and fail. Prefix matching uses each command's own vocabulary. |
+| `migrate` | Select one [index source](migrate-contract.md#index-sources-and-destinations) with `--source NAME` and optionally restrict it to recorded versions with `--agent NAME[,NAME...]`. For folder sources use `--agent NAME[,NAME...]` or repeatable [`--skill-source PATH`](migrate-contract.md#explicit-source-folders). Accepts a positional wildcard or `--regex PATTERN`, plus `--exclude`, `--dry-run`, `--dry-run-json-report` (a dry run that prints JSON; implies `--dry-run`), `--no-confirm`, `--force-rebuild` (rebuild an index made by a different encoder without asking; see the [migrate contract](migrate-contract.md#plan-and-confirmation)), `--persist-plan [PATH]` (save the plan to a file; see the [migrate contract](migrate-contract.md#saving-the-plan)), plus applicable common options. In this command `--exclude` is the full name of the negation flag; it is unrelated to the `--exclude-path` option of `build` and `rebuild`. `--dry-run` is an exact name and takes precedence over the longer `--dry-run-json-report`, so `--dry-run` is never ambiguous; shorter prefixes such as `--dry` are ambiguous and fail. Prefix matching uses each command's own vocabulary. |
 
 `--agent NAME` for `search`, `list` and `stats` takes exactly one supported agent name; a comma-separated list is valid only for `migrate`. Its behavior is defined under [agent selection](#agent-selection-for-search-list-and-stats).
 
@@ -59,15 +61,15 @@ Builds use the built-in encoder and preparation defined in the [embedding contra
 
 Filter search candidates before literal priority, score ordering and each request's result cap; preserve existing ordering/merging within that scope. Nested exact-name matches are eligible only with `--all`. Validate the full original index independently of the visibility filter, including when no visible records remain.
 
-Without `--verbose`, `list` writes only names, one per record per line. With `--verbose`, write a tab-separated header `skill`, `description`, `type`, `file`, `agent`, followed by those five fields for every selected record. Type is `root` or `nested` from stored metadata, relative to the record's scope; file is the stored absolute path; agent is `global` or the agent name from the record's scope. Escape backslash, tab, CR and LF in text fields as `\\`, `\t`, `\r`, `\n` so each record stays on one line. Preserve distinct-file records with duplicate names. Sort by name then file in byte order. No result limit or search similarity ranking applies.
+Within each [index group](named-indexes.md#selection-and-results), without `--verbose`, `list` writes only names, one per record per line. With `--verbose`, write a tab-separated header `skill`, `description`, `type`, `file`, `agent`, followed by those five fields for every selected record. For `description`, use the indexed `SKILL.md` frontmatter description. For display only, trim leading and trailing whitespace and replace each internal run of whitespace, including tabs and line breaks, with one space before escaping fields. Preserve case, punctuation and the full text. Type is `root` or `nested` from stored metadata, relative to the record's scope; file is the stored absolute path; agent is `global` or the agent name from the record's scope. Escape backslash, tab, CR and LF in text fields as `\\`, `\t`, `\r`, `\n` so each record stays on one line. Preserve distinct-file records with duplicate names. Sort by name then file in byte order. No result limit or search similarity ranking applies.
 
-`list '[AB]*'` applies a case-insensitive whole-name wildcard using the existing glob syntax. `list --regex '^[AB]'` applies a case-insensitive regular-expression name match, with normal regex anchoring rules and supported inline flags. Quote patterns to prevent shell expansion. Only names are filtered. One wildcard pattern or one regex is allowed per invocation; combining the two is an argument error. Invalid patterns fail with an actionable argument error before configuration or index access. No match produces empty names-only output or just the verbose header, with success and empty stderr.
+`list '[AB]*'` applies a case-insensitive whole-name wildcard using the existing glob syntax. `list --regex '^[AB]'` applies a case-insensitive regular-expression name match, with normal regex anchoring rules and supported inline flags. Quote patterns to prevent shell expansion. Only names are filtered. One wildcard pattern or one regex is allowed per invocation; combining the two is an argument error. Invalid patterns fail with an actionable argument error before configuration or index access. For an empty group retain its index heading and, in verbose mode, its column header, with success and empty stderr.
 
 Regex name filtering supports positive/negative lookahead, lookbehind and backreferences through a portable Rust engine. Existing case-insensitive matching, inline flags, anchoring and wildcard behavior remain applicable. For example, `^(?!al).*` excludes the prefix `al`, while `^(?![aAlL]).*` excludes names whose first letter is `a` or `l`. Invalid syntax remains an argument error before configuration access. Set a per-name backtracking limit of 1,000,000. A runtime regex evaluation failure stops listing with a nonzero error directing the caller to simplify the expression; it must not silently omit records or print a partial result/header. Evaluate every selected candidate successfully before rendering output.
 
-Listing ignores redirected stdin, needs no source or model availability, and never creates index/cache/state files. A missing, corrupt or unsupported selected index fails without fallback to another file. Root/all flags also remain effective when search consumes JSON stdin; query flags continue to follow existing JSON precedence. Verbose and name-pattern filtering are list-only and do not change search JSON.
+Listing ignores redirected stdin, needs no source or model availability, and never creates index/cache/state files. A missing, corrupt or unsupported selected index fails without fallback to another file. Root/all flags also remain effective when search consumes JSON stdin; query flags continue to follow existing JSON precedence. Name-pattern filtering is exclusive to `list`. Search rejects `--verbose`.
 
-Acceptance: a mixed root/nested index lists all records by default, only roots with `--root-only`, and all four columns with `--verbose`. The same index searches roots by default and admits nested matches with `--all`, before applying top_n in every request mode. Root-only results fill their limit even when excluded nested records score higher. Listing more than 100 records is complete. Wildcard `[AB]*` and regex `^[AB]` select matching names independently of case and record type; malformed patterns and conflicting filters/scopes fail without mutation.
+Acceptance: a mixed root/nested index lists all records by default, only roots with `--root-only`, and all five columns with `--verbose`. Given an indexed description containing `Review`, a line break, indentation and `code.`, the second field reads `Review code.` even when the source file is unavailable. The same index searches roots by default and admits nested matches with `--all`, before applying top_n in every request mode. Root-only results fill their limit even when excluded nested records score higher. Listing more than 100 records is complete. Wildcard `[AB]*` and regex `^[AB]` select matching names independently of case and record type; malformed patterns and conflicting filters/scopes fail without mutation.
 
 ## Agent selection for search, list and stats
 
@@ -77,7 +79,7 @@ An index can hold **global** skills and **agent-specific** skills, which come fr
 - `--agent NAME` selects global records plus the records of that agent. An unknown name is an argument error that lists the supported names; a supported name with no records is valid and selects the global records.
 - When the selection contains a global record and an agent record of the same name, the agent record hides the global one for that invocation. Hidden records are neither listed, matched literally nor ranked.
 - The agent selection combines with root/all scope: apply the root/all filter first, then the agent hiding rule, then literal priority, ranking and the result cap.
-- `stats` without `--agent` reports the total and a count per scope; with `--agent NAME` it reports only the global count and that agent's count.
+- `stats` without `--agent` reports totals and scope counts overall and per repository. With `--agent NAME`, include only global records and that agent’s records in both breakdowns.
 - The selection is invocation-wide, including redirected JSON, batches and debug, like the root/all scope. A JSON request can carry `agent`; see the [protocol module](skill-finder-protocol.md). Validate the full original index independently of this selection.
 
 ## Index description
@@ -90,15 +92,19 @@ Publish the description atomically with the index. A failed build or rebuild pre
 
 ## Source and index locations
 
-`--skills-root PATH` overrides source discovery for `build`, and selects the destination root of `migrate`. `rebuild` rejects it. Search, list and stats reject it. This invocation-only override does not relocate the selected index. Use configuration `skills.root` or `SKILL_ROOT` for the persistent library/root-derived index default; use `--index-path PATH` for an exact publication or query destination. Search returns the absolute skill paths recorded in the selected index and does not require source-directory access to load or rank the records.
+Build help shows `--skills-root "A;B" --skills-root C` as equivalent to three separate occurrences. Migration help documents `--skill-root PATH` and the warning for extra paths. Other commands reject both root options. For `build` this invocation-only override preserves the selected index location. Use configuration `skills.root` or `SKILL_ROOT` for the persistent library/root-derived index default; use `--index-path PATH` for an exact publication or query destination. Search returns the absolute skill paths recorded in the selected index and does not require source-directory access to load or rank the records.
 
 ## Abbreviations
 
-Publish one `skill-finder` executable. `--skills-root` is the sole source-root option and `--index-path` is the sole index-file option.
+Only `migrate` accepts the singular `--skill-root` spelling. Both spellings select one migration destination. `--index-path` selects the index file.
+
+For all six commands, `--index` is ambiguous. Use `--index-n` for names or `--index-p` for a path. Help shows both selectors, default selection and a filtered index transfer example in migration help.
 
 Long options accept unique prefixes within the selected command's supported vocabulary. Ambiguous or unknown prefixes fail before configuration or mutation. Commands accept unique prefixes among the six commands: `b`, `r`, `se`, `l`, `st` and `m` select build, rebuild, search, list, stats and migrate. Ambiguous `s` fails with code 2 and the matching names before help/configuration/stdin/index/model access. A first word matching no command prefix remains bare search text. Option values remain literal except for the home-directory prefixes defined for [`migrate --skill-source`](migrate-contract.md#explicit-source-folders).
 
 ## Detailed help
+
+Both entry points expose the same command vocabulary. Global and applicable command help describe repeated and semicolon-separated build roots, migration's first-path rule and warning for extras, the difference between discovery and index selection, and the fields printed by each verbose mode. Configuration help gives the shared file location, native-only fallback and explicit overrides. Help works without an index, configured library or downloaded model. Installer switches belong to [installer help](installation-and-storage.md#setup-interface-decision) only.
 
 `skill-finder -h` and `skill-finder --help` work alone and exit zero with plain-text output and empty stderr. Recognize help before loading configuration, reading stdin, inspecting an index or initializing a model. An unavailable root, invalid configuration or invalid redirected input cannot prevent help. A help-like string supplied as an option value remains a value.
 
@@ -117,4 +123,4 @@ Global help and every command's help explain that queries and descriptions may u
 - `skill-finder search stats` searches for the literal word `stats`; `skill-finder stats` reports index statistics.
 - `m` selects `migrate`; `s` remains ambiguous. In `migrate`, `--exclude` is an exact option name, while in `build` `--exclude` is a prefix of `--exclude-path`; `rebuild` has no `--exclude-path`.
 - `skill-finder search --agent claude` and `skill-finder list --agent claude` return global records plus Claude's, with Claude's record hiding a same-named global record; without `--agent` only global records appear. `search --agent claude,codex` is an argument error.
-- Redirected stdin never selects migration items; `migrate` with redirected stdin and neither `--regex` nor `--dry-run` fails with code 2 and changes nothing.
+- Redirected stdin never selects migration items; `migrate` with redirected stdin and neither a pattern nor a dry run fails with code 2 and changes nothing.

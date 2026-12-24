@@ -56,8 +56,14 @@ pub struct Invocation {
     pub config: Option<PathBuf>,
     /// Explicit published index file.
     pub index: Option<PathBuf>,
+    /// Comma-separated index selectors in caller order.
+    pub names: Option<String>,
+    /// Origin of a transfer between configured indexes.
+    pub source: Option<String>,
     /// Source skill library override.
     pub skills_root: Option<PathBuf>,
+    /// Additional build roots or ignored migration destinations.
+    pub extra_roots: Vec<PathBuf>,
     /// Optional literal description override for indexed skills.
     pub description: Option<String>,
     /// Maximum discovery depth for build operations.
@@ -110,7 +116,10 @@ impl Default for Invocation {
             operation: Operation::Search,
             config: None,
             index: None,
+            names: None,
+            source: None,
             skills_root: None,
+            extra_roots: vec![],
             description: None,
             discovery_depth: None,
             exclude_paths: Vec::new(),
@@ -204,6 +213,9 @@ pub fn parse_with_diagnostics(
         pretty_output: invocation.pretty_output(),
     })?;
     crate::listing::validate_filter(invocation.pattern.as_deref(), invocation.regex.as_deref())?;
+    if invocation.index.is_some() && invocation.names.is_some() {
+        return Err(t!(msg::CLI_SELECTOR_CONFLICT).into());
+    }
     validate_migrate(&invocation)?;
     if invocation.operation == Operation::Search && redirected {
         invocation.search_args.clear();
@@ -230,8 +242,20 @@ fn validate_migrate(invocation: &Invocation) -> Result<(), String> {
     if invocation.operation != Operation::Migrate {
         return Ok(());
     }
-    crate::migrate::validate_selectors(&invocation.agents, &invocation.skill_sources)?;
-    if invocation.exclude && invocation.regex.is_none() {
+    if let Some(src) = &invocation.source {
+        if !invocation.skill_sources.is_empty()
+            || src.contains(',')
+            || invocation
+                .names
+                .as_ref()
+                .is_none_or(|n| n == src || n.contains(','))
+        {
+            return Err(t!(msg::CLI_TRANSFER_SELECTORS));
+        }
+    } else {
+        crate::migrate::validate_selectors(&invocation.agents, &invocation.skill_sources)?;
+    }
+    if invocation.exclude && invocation.regex.is_none() && invocation.pattern.is_none() {
         return Err(t!(msg::CLI_EXCLUDE_NEEDS_REGEX));
     }
     Ok(())
@@ -319,7 +343,7 @@ fn parse_positional(
 ) -> Result<(), String> {
     match invocation.operation {
         Operation::Search => push_search_query(invocation, arg, redirected),
-        Operation::List => set_list_pattern(invocation, arg)?,
+        Operation::List | Operation::Migrate => set_list_pattern(invocation, arg)?,
         _ => return Err(positional_error(invocation.operation)),
     }
     Ok(())
@@ -544,7 +568,8 @@ fn apply_option(
 /// Name the group that owns an expanded option. Unknown names belong to the search group.
 fn option_group(option: &str) -> OptionGroup {
     match option {
-        "--config" | "--index-path" | "--skills-root" => OptionGroup::Location,
+        "--config" | "--index-name" | "--source" | "--index-path" | "--skill-root"
+        | "--skills-root" => OptionGroup::Location,
         "--root-only" | "--all" | "--verbose" | "--regex" => OptionGroup::Listing,
         "--agent"
         | "--skill-source"
@@ -568,8 +593,12 @@ fn apply_location_option(
 ) -> Result<(), String> {
     match option {
         "--config" => set_path(&mut invocation.config, option, value),
+        "--index-name" => set_once(&mut invocation.names, option, value.unwrap()),
+        "--source" => set_once(&mut invocation.source, option, value.unwrap()),
         "--index-path" => set_path(&mut invocation.index, option, value),
-        "--skills-root" => set_path(&mut invocation.skills_root, option, value),
+        "--skills-root" | "--skill-root" => {
+            add_roots(invocation, option, value.expect("root option"))
+        }
         _ => unreachable!("expanded options are exhaustive"),
     }
 }
@@ -829,5 +858,36 @@ fn operation_name(operation: Operation) -> &'static str {
         Operation::List => "list",
         Operation::Stats => "stats",
         Operation::Migrate => "migrate",
+    }
+}
+
+fn add_roots(invocation: &mut Invocation, option: &str, value: String) -> Result<(), String> {
+    for raw in value.split(';') {
+        if invocation.operation == Operation::Migrate && invocation.skills_root.is_some() {
+            invocation.extra_roots.push(raw.into());
+            continue;
+        }
+        let path = crate::settings::split_roots(raw, option)?.remove(0);
+        if invocation.skills_root.is_some() {
+            invocation.extra_roots.push(path);
+        } else {
+            invocation.skills_root = Some(path);
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod named_cli {
+    /// All explicit commands expose the same selector.
+    #[test]
+    fn named_options() {
+        for command in ["search", "list", "stats", "build", "rebuild", "migrate"] {
+            let mut args = vec![command.to_owned(), "--index-name=work".to_owned()];
+            if command == "migrate" {
+                args.extend(["--source=personal".into(), "test*".into()])
+            }
+            super::parse(args, false).unwrap();
+            assert!(crate::help::render(Some(command)).contains("--index-name"));
+        }
     }
 }

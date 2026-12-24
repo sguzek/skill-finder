@@ -337,9 +337,12 @@ fn migrate_no_confirm_sets_its_flag() {
 }
 
 #[test]
-fn migrate_exclude_without_a_regex_is_an_error_and_with_one_is_accepted() {
+fn migrate_exclude_requires_a_pattern() {
     let error = parse(&["migrate", "--agent=claude", "--exclude"], false).unwrap_err();
-    assert!(error.contains("reverses --regex"), "{error}");
+    assert!(error.contains("wildcard or --regex"), "{error}");
+    let wildcard = parse(&["migrate", "--agent=claude", "--exclude", "x*"], false).unwrap();
+    assert_eq!(wildcard.pattern.as_deref(), Some("x*"));
+    assert!(wildcard.exclude);
     let accepted = parse(
         &["migrate", "--agent=claude", "--exclude", "--regex=x"],
         false,

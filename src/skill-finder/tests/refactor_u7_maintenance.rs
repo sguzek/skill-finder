@@ -40,6 +40,9 @@ impl Library {
         let config = Config {
             output: Some(library.index.clone()),
             description: None,
+            log: None,
+            verbose: false,
+            extra_roots: vec![],
             skills: SkillsConfig {
                 root,
                 discovery_depth: 1,
@@ -97,6 +100,10 @@ fn resolved_for(library: &Library) -> skill_finder::settings::Resolved {
         root: library._root.path().to_path_buf(),
         index_path: library.index.clone(),
         explicit_index: true,
+        log: None,
+        verbose: false,
+        ignored: 0,
+        extra_roots: vec![],
         installation_root: installation_root.clone(),
         inferred_root: false,
         models_folder: installation_root.join("models"),

@@ -30,6 +30,10 @@ use crate::{
 /// A trait (a shared set of methods) lets the build code run with the real model or a test fake.
 /// Every input must give one vector of the same length, or one error.
 pub trait Embedder {
+    /// Load the model outside the per-skill timer.
+    fn prepare_batch(&mut self) -> Result<(), String> {
+        Ok(())
+    }
     /// Prepare model state before discovery or publication work.
     ///
     /// The default does nothing. Fakes and already-ready embedders are ready at once.

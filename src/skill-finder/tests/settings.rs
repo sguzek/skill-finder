@@ -260,7 +260,7 @@ fn the_local_overlay_overrides_the_main_file() {
 #[test]
 fn an_empty_model_location_in_the_adjacent_file_selects_the_default() {
     let (_temp, binary, _root) = fixture();
-    write_adjacent(&binary, "[model]\nlocation = \"\"\n", None);
+    write_adjacent(&binary, "[model]\nlocation = \n", None);
     let resolved = settings::load(&binary, None, None, None).unwrap();
     assert_eq!(
         resolved.models_folder,
@@ -283,7 +283,7 @@ location = \"local-models\"
     fs::write(
         &config,
         "[model]
-location = \"\"
+location =
 ",
     )
     .unwrap();
@@ -325,4 +325,53 @@ fn every_command_accepts_the_model_table() {
     let resolved = settings::load(&binary, root.to_str(), None, None).unwrap();
     assert!(FinderConfig::from_settings(&resolved).is_ok());
     assert!(IndexingConfig::from_settings(&resolved, &Overrides::default()).is_ok());
+}
+#[test]
+fn package_pair_and_models() {
+    // A package main shadows the entire native pair, with independent model defaults.
+    let (_temp, binary, _) = fixture();
+    let bin = binary.parent().unwrap();
+    let package = bin.parent().unwrap();
+    fs::write(package.join("SKILL.md"), "").unwrap();
+    fs::write(bin.join("skill-finder.toml"), "[index]\npath='native'").unwrap();
+    fs::write(
+        bin.join("skill-finder.local.toml"),
+        "[index]\npath='overlay'",
+    )
+    .unwrap();
+    let load = || settings::load(&binary, None, None, None).unwrap();
+    assert_eq!(load().index_path, bin.join("overlay"));
+    assert_eq!(load().models_folder, package.join("models"));
+    fs::write(package.join("skill-finder.toml"), "[index]\npath='shared'").unwrap();
+    assert_eq!(load().index_path, package.join("shared"));
+    assert_eq!(load().root, package);
+}
+#[test]
+fn blanks_arrays_and_expansion() {
+    // Reset one inherited setting without rewriting a multiline literal.
+    let (_temp, binary, root) = fixture();
+    let bin = binary.parent().unwrap();
+    fs::write(
+        bin.join("skill-finder.toml"),
+        format!(
+            "[skills]\nroot=[{:?}, {:?}]\ndiscovery_depth=3\n[index]\npath='override'",
+            root, bin
+        ),
+    )
+    .unwrap();
+    fs::write(bin.join("skill-finder.local.toml"),"[skills]\ndiscovery_depth= # reset\n[index]\npath=\n[model]\nlocation='%PATH_MISSING_TEST_X%'").unwrap();
+    assert!(
+        settings::load(&binary, None, None, None)
+            .unwrap_err()
+            .contains("PATH_MISSING_TEST_X")
+    );
+    fs::write(
+        bin.join("skill-finder.local.toml"),
+        "[skills]\ndiscovery_depth= # reset\n[index]\npath=\n[other]\ns='''a\nx=\n'''",
+    )
+    .unwrap();
+    let r = settings::load(&binary, None, None, None).unwrap();
+    assert_eq!(r.index_path, settings::default_index_in(&root));
+    assert_eq!(r.values["other"]["s"].as_str(), Some("a\nx=\n"));
+    assert!(r.values["skills"].get("discovery_depth").is_none());
 }

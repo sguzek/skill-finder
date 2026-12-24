@@ -29,6 +29,7 @@ const BACKTRACK_LIMIT: usize = 1_000_000;
 ///
 /// It is built once, so a bad pattern is an argument error before any folder is read.
 pub struct Selector {
+    wildcard: Option<globset::GlobMatcher>,
     regex: Option<fancy_regex::Regex>,
     exclude: bool,
 }
@@ -36,6 +37,18 @@ pub struct Selector {
 impl Selector {
     /// Compile the pattern. Argument errors exit with code 2.
     pub fn new(request: &MigrateRequest) -> Result<Self, MigrateError> {
+        if let Some(pattern) = &request.wildcard {
+            let wildcard = globset::GlobBuilder::new(pattern)
+                .case_insensitive(true)
+                .build()
+                .map_err(|_| MigrateError::new(2, t!(msg::LISTING_WILDCARD_INVALID)))?
+                .compile_matcher();
+            return Ok(Self {
+                wildcard: Some(wildcard),
+                regex: None,
+                exclude: request.exclude,
+            });
+        }
         let Some(pattern) = &request.regex else {
             if request.exclude {
                 return Err(MigrateError::new(
@@ -44,6 +57,7 @@ impl Selector {
                 ));
             }
             return Ok(Self {
+                wildcard: None,
                 regex: None,
                 exclude: false,
             });
@@ -54,6 +68,7 @@ impl Selector {
             .build()
             .map_err(|_| MigrateError::new(2, t!(msg::MIGRATE_PLAN_BUILD_REGEX_INVALID)))?;
         Ok(Self {
+            wildcard: None,
             regex: Some(regex),
             exclude: request.exclude,
         })
@@ -61,6 +76,9 @@ impl Selector {
 
     /// Whether the name is selected.
     pub fn selects(&self, name: &str) -> Result<bool, MigrateError> {
+        if let Some(g) = &self.wildcard {
+            return Ok(g.is_match(name) != self.exclude);
+        }
         let Some(regex) = &self.regex else {
             return Ok(true);
         };
@@ -72,6 +90,13 @@ impl Selector {
 
     /// The mode as reported in the plan.
     fn mode(&self) -> SelectionMode {
+        if self.wildcard.is_some() {
+            return if self.exclude {
+                SelectionMode::WildcardExclude
+            } else {
+                SelectionMode::Wildcard
+            };
+        }
         match (&self.regex, self.exclude) {
             (None, _) => SelectionMode::All,
             (Some(_), false) => SelectionMode::Regex,
@@ -172,12 +197,30 @@ pub fn prepare(
         .map_err(|message| MigrateError::new(2, message))?;
     let selector = Selector::new(request)?;
     let (root, index) = establish(request, resolved)?;
+    let others = resolved_for(resolved, &root, &index).extra_roots;
+    for other in &others {
+        if std::fs::read_dir(other).is_err() {
+            return Err(MigrateError::new(
+                2,
+                t!(
+                    msg::INDEXING_DISCOVERY_ROOT_UNREADABLE,
+                    path = other.display()
+                ),
+            ));
+        }
+    }
     if !request.skill_sources.is_empty() {
+        for other in &others {
+            super::sources::resolve(&request.skill_sources, other, env)?;
+        }
         return prepare_explicit(request, root, index, selector, env);
     }
     let agents = registry::resolve(&request.agents, &resolved.values, env)?;
     reject_missing_folders(&agents)?;
     check_overlap(&agents, &root)?;
+    for other in &others {
+        check_overlap(&agents, other)?;
+    }
     let scans = agents
         .iter()
         .map(|agent| match agent.state {
@@ -301,7 +344,7 @@ fn skill_plan(c: &Candidate, named: bool) -> SkillPlan {
         }
         Status::Bootstrap => {
             plan.disposition = Disposition::SkipBootstrap;
-            plan.reason = Some(bootstrap_reason(&c.name).into());
+            plan.reason = Some(bootstrap_reason(&c.name, &plan.source).into());
         }
     }
     plan
@@ -309,11 +352,12 @@ fn skill_plan(c: &Candidate, named: bool) -> SkillPlan {
 
 /// Why a folder is treated as the bootstrap. A different spelling of the name needs a longer
 /// explanation, because the user may not expect the match.
-fn bootstrap_reason(name: &str) -> String {
+fn bootstrap_reason(name: &str, path: &str) -> String {
+    let reason = t!(msg::SETTINGS_SKIP_MIGRATE, path = path);
     if name == "skill-finder" {
-        return t!(msg::MIGRATE_PLAN_BUILD_BOOTSTRAP_NAME);
+        return reason;
     }
-    t!(msg::MIGRATE_PLAN_BUILD_BOOTSTRAP_CASE, name = name)
+    format!("{} {}", reason, t!(msg::SETTINGS_CASE))
 }
 
 /// Movable candidates that share one skill name, found in one or more sources.
@@ -556,7 +600,7 @@ fn is_skip(d: Disposition) -> bool {
 ///
 /// The copy goes to a temporary name first, so a half-copied skill never looks like a finished
 /// one. A later run can find and clear such leftovers by the `.migrating-` marker.
-fn temp_name(dest: &Path, run_id: &str) -> PathBuf {
+pub(super) fn temp_name(dest: &Path, run_id: &str) -> PathBuf {
     let name = dest
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -565,6 +609,13 @@ fn temp_name(dest: &Path, run_id: &str) -> PathBuf {
 }
 
 /// The ordered list of filesystem actions under construction.
+pub(super) fn transfer_actions(skills: &[SkillPlan]) -> Vec<FsAction> {
+    let mut a = Actions { list: vec![] };
+    for skill in skills.iter().filter(|s| s.destination.is_some()) {
+        skill_actions(&mut a, skill, &std::process::id().to_string());
+    }
+    a.list
+}
 struct Actions {
     list: Vec<FsAction>,
 }
@@ -632,7 +683,10 @@ fn leftovers(root: &Path, agents: &[&AgentFolder]) -> Vec<PathBuf> {
 /// The seed goes only to the selected file. The local overlay file is never written.
 pub fn selected_config(resolved: &Resolved, explicit: Option<&Path>) -> PathBuf {
     explicit.map_or_else(
-        || resolved.binary_dir.join("skill-finder.toml"),
+        || {
+            crate::settings::config_dir(&resolved.installation_root, &resolved.binary_dir)
+                .join("skill-finder.toml")
+        },
         Path::to_path_buf,
     )
 }
@@ -646,7 +700,7 @@ pub fn needs_seed(resolved: &Resolved, explicit: Option<&Path>) -> bool {
     let Ok(text) = std::fs::read_to_string(&path) else {
         return !path.exists();
     };
-    match toml::from_str::<toml::Value>(&text) {
+    match toml::from_str::<toml::Value>(&crate::settings::normalize(&text)) {
         Ok(values) => !registry::has_agents_home(&values),
         Err(_) => false,
     }
@@ -882,7 +936,7 @@ fn index_without_build(ctx: &Ctx<'_>, resolved: &Resolved) -> IndexPlan {
 /// A skill as it will appear in the index after the move, at its destination path.
 ///
 /// Only a scope move carries an agent name. A global skill belongs to no agent.
-fn planned_skill(plan: &SkillPlan) -> Option<crate::indexing::index::PlannedSkill> {
+pub(super) fn planned_skill(plan: &SkillPlan) -> Option<crate::indexing::index::PlannedSkill> {
     let dest = PathBuf::from(plan.destination.as_ref()?);
     let embedding_text =
         crate::indexing::index::planned_embedding_text(&Path::new(&plan.source).join("SKILL.md"))?;
@@ -904,6 +958,11 @@ fn planned_skill(plan: &SkillPlan) -> Option<crate::indexing::index::PlannedSkil
 /// The settings alone could give other values.
 pub fn resolved_for(resolved: &Resolved, root: &Path, index: &Path) -> Resolved {
     let mut copy = resolved.clone();
+    if !resolved.inferred_root && paths::key(root) != paths::key(&resolved.root) {
+        copy.extra_roots.insert(0, resolved.root.clone());
+    }
+    copy.extra_roots
+        .retain(|other| paths::key(root) != paths::key(other));
     copy.root = root.to_path_buf();
     copy.index_path = index.to_path_buf();
     copy.explicit_index = true;
@@ -933,17 +992,20 @@ fn preview(
     planned: &[crate::indexing::index::PlannedSkill],
     resolved: &Resolved,
 ) -> Result<IndexPlan, String> {
-    if matches!(ctx.prepared.root.try_exists(), Ok(false)) {
+    let mut copy = resolved_for(resolved, &ctx.prepared.root, &ctx.prepared.index);
+    if !ctx.prepared.root.exists() && copy.extra_roots.is_empty() {
         return Ok(crate::indexing::index::preview_new_root(
             &ctx.prepared.root,
             &ctx.prepared.index,
             planned,
         ));
     }
-    let copy = resolved_for(resolved, &ctx.prepared.root, &ctx.prepared.index);
+    if !ctx.prepared.root.exists() {
+        copy.root = copy.extra_roots.remove(0);
+    }
     let overrides = build_overrides(
         ctx.request.config.as_deref(),
-        &ctx.prepared.root,
+        &copy.root,
         &ctx.prepared.index,
     );
     let config = crate::indexing::config::Config::from_settings(&copy, &overrides)?;
@@ -1093,7 +1155,7 @@ fn discovered_message(agent: &AgentFolder, env: &dyn MigrateEnv) -> String {
 }
 
 /// Quote a value for a printed command line when it holds characters a shell would split on.
-fn quote(text: &str) -> String {
+pub(super) fn quote(text: &str) -> String {
     if text.is_empty() || text.contains([' ', '"', '\'', '|', '&', '(', ')']) {
         format!("\"{}\"", text.replace('"', "\\\""))
     } else {
@@ -1115,6 +1177,7 @@ fn push_path_options(base: &mut String, request: &MigrateRequest) {
 }
 
 /// The invocation as parsed, without the run-only flags.
+#[allow(clippy::cognitive_complexity)] // Replay the supplied filters in argument order.
 fn base_command(request: &MigrateRequest, sources: &[PathBuf]) -> String {
     let mut base = "skill-finder migrate".to_owned();
     if sources.is_empty() {
@@ -1125,6 +1188,12 @@ fn base_command(request: &MigrateRequest, sources: &[PathBuf]) -> String {
             " --skill-source {}",
             quote(&paths::display(source))
         ));
+    }
+    if let Some(name) = &request.index_name {
+        base += &format!(" --index-name {}", quote(name))
+    }
+    if let Some(p) = &request.wildcard {
+        base += &format!(" '{}'", p.replace('\'', "''"))
     }
     if let Some(regex) = &request.regex {
         base.push_str(&format!(" --regex {}", quote(regex)));
@@ -1161,7 +1230,7 @@ fn commands(
     let mut real_command = base;
     push_flag(
         &mut real_command,
-        request.dry_run && request.regex.is_none(),
+        request.dry_run && request.regex.is_none() && request.wildcard.is_none(),
         " --regex \".*\"",
     );
     real_command.push_str(" --no-confirm");
@@ -1218,7 +1287,7 @@ fn conflict_warnings(plans: &[SkillPlan]) -> Vec<Warning> {
 }
 
 /// Counts per stage for the summary. They come from the same entries as the lists.
-fn totals(plans: &[SkillPlan], index: &IndexPlan) -> Totals {
+pub(super) fn totals(plans: &[SkillPlan], index: &IndexPlan) -> Totals {
     let count = |d: Disposition| plans.iter().filter(|p| p.disposition == d).count();
     Totals {
         move_global: count(Disposition::MoveGlobal),
@@ -1235,6 +1304,7 @@ fn totals(plans: &[SkillPlan], index: &IndexPlan) -> Totals {
 ///
 /// This is the single place where the plan is made. The dry run prints its result and the real
 /// run executes it. The exit code is 1 only when the bootstrap source is missing.
+#[allow(clippy::cognitive_complexity)] // Keep report version and source selection together.
 pub fn build(
     request: &MigrateRequest,
     resolved: &Resolved,
@@ -1248,7 +1318,23 @@ pub fn build(
     }
     let run_id = env.run_id();
     let (fs_actions, missing_bootstrap) = build_actions(&ctx, &plans, resolved, env, &run_id);
+    check_secondary_writes(
+        &fs_actions,
+        &resolved_for(resolved, &prepared.root, &prepared.index).extra_roots,
+    )?;
     let mut warnings = agent_warnings(prepared, env);
+    if resolved.ignored > 0 {
+        warnings.push(Warning {
+            code: "extra_skill_roots".into(),
+            message: t!(
+                msg::SETTINGS_EXTRA_ROOTS,
+                path = paths::display(&prepared.root),
+                count = resolved.ignored
+            ),
+            skill: None,
+            agent: None,
+        });
+    }
     warnings.extend(conflict_warnings(&plans));
     warnings.extend(leftover_warnings(&fs_actions));
     if missing_bootstrap {
@@ -1265,7 +1351,13 @@ pub fn build(
     let index = index_plan(&ctx, &plans, resolved, &mut warnings);
     let (command, real_command) = commands(request, &prepared.sources, index.rebuild_first);
     Ok(MigratePlan {
-        report_version: if prepared.sources.is_empty() { 1 } else { 2 },
+        report_version: if request.wildcard.is_some() {
+            3
+        } else if prepared.sources.is_empty() {
+            1
+        } else {
+            2
+        },
         dry_run: request.dry_run,
         command,
         real_command,
@@ -1276,6 +1368,7 @@ pub fn build(
         selection: Selection {
             mode: prepared.selector.mode(),
             regex: request.regex.clone(),
+            wildcard: request.wildcard.clone(),
             exclude: request.exclude,
         },
         totals: totals(&plans, &index),
@@ -1285,4 +1378,23 @@ pub fn build(
         warnings,
         exit_code: i32::from(missing_bootstrap),
     })
+}
+
+fn check_secondary_writes(actions: &[FsAction], others: &[PathBuf]) -> Result<(), MigrateError> {
+    for action in actions.iter().filter(|a| a.op != FsOp::Verify) {
+        let Some(path) = action.destination.as_deref().map(Path::new) else {
+            continue;
+        };
+        if let Some(root) = others.iter().find(|r| paths::inside(path, r)) {
+            return Err(MigrateError::new(
+                2,
+                t!(
+                    msg::SETTINGS_SECONDARY,
+                    path = path.display(),
+                    root = root.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }

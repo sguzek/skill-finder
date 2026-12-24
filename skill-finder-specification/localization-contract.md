@@ -18,7 +18,7 @@ The utility chooses one language for each invocation. Apply the following source
 
 There is no command-line option and no dedicated environment variable for the language.
 
-The values `auto`, `C`, `POSIX` and an empty value mean no preference, so the utility uses the next source. A code such as `pl_PL.UTF-8` or `pl-PL` selects the language `pl`.
+The values `auto`, `C` and `POSIX` mean no preference, so the utility uses the next source. A blank assignment resets the language to automatic detection from the operating-system locale, overriding lower configuration files. A quoted empty string supplies no language preference. A code such as `pl_PL.UTF-8` or `pl-PL` selects the language `pl`.
 
 A configured language (priority 1) that has no catalogue falls back to English. Every command except `search` prints one warning for the invocation. `search` falls back silently, because it never writes to standard error. A locale from the operating system (priority 2) that has no catalogue falls back to English without a warning. The warning goes to standard error for commands that write JSON, so standard output stays valid JSON.
 
@@ -68,13 +68,13 @@ A message that is missing in the selected language falls back to the English mes
 
 ## Override folder
 
-A folder `locales` in the directory of the executable adds or replaces messages at run time. A file `skill-finder.<code>.ftl` (any `*.<code>.ftl` is read) in that folder replaces the embedded messages with the same identifiers for that language and may add messages. A language that has files only in this folder counts as available. A new language therefore needs no rebuild.
+A folder `locales` at the application root adds or replaces messages at run time. A file `skill-finder.<code>.ftl` (any `*.<code>.ftl` is read) in that folder replaces the embedded messages with the same identifiers for that language and may add messages. A language that has files only in this folder counts as available. A new language therefore needs no rebuild.
 
 ## Adding a language
 
 1. Copy `locales/skill-finder.en.ftl` to `skill-finder.<code>.ftl`, where `<code>` is the language code, for example `pl`.
 2. Translate the values only. Keep the identifiers and the `$variables`.
-3. Put the file in a `locales` folder beside the executable. No rebuild is needed. To keep it in the repository, put it in `src/skill-finder/translations`.
+3. Put the file in a `locales` folder at the application root. No rebuild is needed. To keep it in the repository, put it in `src/skill-finder/translations`.
 4. Set `language = "<code>"` in the `[output]` section of `skill-finder.toml` and run a command to check the text.
 5. Run the parity test: `cargo test --test i18n_parity`. It checks each catalogue in `locales` and `translations` against English: the same identifiers and `$variables`. A partial language is allowed to omit messages; those messages use English.
 

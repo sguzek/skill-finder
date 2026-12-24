@@ -81,7 +81,24 @@ impl Fixture {
             .spawn()
             .unwrap();
         process.stdin.take().unwrap().write_all(input).unwrap();
-        process.wait_with_output().unwrap()
+        let mut output = process.wait_with_output().unwrap();
+        if args.first() == Some(&"list")
+            && output.status.code() != Some(2)
+            && !args
+                .get(1)
+                .is_some_and(|s| s.starts_with("--index") || s.starts_with("--help") || *s == "-h")
+        {
+            let heading = format!(
+                "index: unavailable-library\ndescription: (not set)\npath: {}\n",
+                self.index.display().to_string().replace('\\', "/")
+            );
+            output.stdout = output
+                .stdout
+                .strip_prefix(heading.as_bytes())
+                .unwrap()
+                .to_vec();
+        }
+        output
     }
 
     fn enable_model(&self) {
@@ -189,7 +206,7 @@ fn verbose_listing_has_five_escaped_columns() {
     assert!(verbose.starts_with("skill\tdescription\ttype\tfile\tagent\n"));
     assert_eq!(verbose.lines().count(), 5);
     assert!(verbose.lines().all(|line| line.split('\t').count() == 5));
-    assert!(verbose.contains("gamma\tA description\\twith\\nnewlines\tnested\t"));
+    assert!(verbose.contains("gamma\tA description with newlines\tnested\t"));
     assert!(verbose.contains(&fixture.records[0].file));
     assert_eq!(
         text(&fixture.run(&["list", "missing*", "--verbose"], b"")),

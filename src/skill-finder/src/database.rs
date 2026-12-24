@@ -74,6 +74,7 @@ pub fn open(
     let expected = count
         .as_u64()
         .ok_or_else(|| crate::errors::index_file(path))?;
+    crate::indexing::database::saved_roots(&connection, path)?;
     let records = read_records(&connection, path, dims as usize, expected as usize)?;
     crate::snapshot::validate_records(&records)
         .map_err(|()| crate::errors::selected_records(path))?;

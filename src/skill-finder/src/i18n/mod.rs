@@ -48,7 +48,7 @@ pub fn render(id: &str, args: &[(&str, Arg)]) -> String {
 /// the user runs the program.
 fn override_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?.join("locales");
+    let dir = crate::settings::package_root(exe.parent()?).join("locales");
     dir.is_dir().then_some(dir)
 }
 

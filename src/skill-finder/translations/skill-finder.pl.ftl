@@ -360,6 +360,8 @@ listing-regex-invalid = Wzorzec --regex jest nieprawidłowy. Podaj obsługiwane 
 listing-regex-limit = Wzorzec --regex przekroczył obsługiwany limit dopasowania. Uprość wyrażenie i spróbuj ponownie.
 
 ## main
+main-move-index = Przenieść z { $name }? [t/N]
+main-overlap = Katalogi źródłowe i docelowe nakładają się
 
 main-language-unsupported = Język "{ $language }" jest niedostępny, więc używany jest angielski.
 main-failed = Błąd: { $message }
@@ -443,6 +445,27 @@ migrate-classify-link-elsewhere = zarządzane gdzie indziej
 migrate-classify-link-inside = zawiera dowiązanie
 
 ## migrate-execute
+migrate-execute-projection = Usunięcia ze źródła: { $removed }. Cel, dodania: { $add }, zmiany: { $update }, usunięcia: { $remove }.
+migrate-execute-skip = pominięto
+migrate-execute-scope = globalny
+migrate-execute-rebuild-src = Nieaktualny indeks { $name }. Ponów publikację lub uruchom build: { $error }
+migrate-execute-rebuild-dest = Uruchom build --index-name { $name }: { $error }
+migrate-execute-remaining = { $file }: { $error }. Sprawdź kopię źródłową.
+migrate-execute-moved-folder = Przeniesiono { $file }
+migrate-execute-pending = Opublikowano oczekującą kopię { $file }
+migrate-execute-restore = Przywrócono źródło: { $file }
+migrate-execute-stale = Nieaktualne źródło { $file }. Uruchom build dla indeksu źródłowego.
+migrate-execute-transfer-file = Nieprawidłowy plik źródłowy
+migrate-execute-transfer-mismatch = Kopia nie odpowiada źródłu.
+migrate-execute-transfer-conflict = Konflikt oczekującej kopii. Sprawdź źródło przed przebudową.
+migrate-execute-transfer-check = Nie udało się sprawdzić celu
+migrate-execute-transfer-exists = Cel już istnieje
+migrate-execute-transfer-verify = Nie udało się sprawdzić kopii
+migrate-execute-transfer-changed = Plan przenoszenia uległ zmianie. Ponów podgląd.
+migrate-execute-transfer-unsafe = Niebezpieczny cel
+migrate-execute-transfer-invalid = Błędny cel
+migrate-execute-transfer-folder = Nieprawidłowy katalog źródłowy
+migrate-execute-transfer-missing = Brak indeksu źródłowego. Uruchom build.
 
 migrate-execute-copy-failed = kopiowanie nie powiodło się: { $error }
 migrate-execute-digest-mismatch = sumy kontrolne nie są zgodne
@@ -654,6 +677,12 @@ search-skill-embedding-dimension = Osadzenie umiejętności ma inny wymiar niż 
 search-skill-embedding-nonfinite = Osadzenie umiejętności zawiera wartość nieskończoną lub nieliczbową. Zbuduj indeks ponownie ze skonfigurowanym modelem osadzania.
 
 ## settings
+settings-collision = Powtórzona nazwa lub ścieżka indeksu { $name }
+settings-name-invalid = Błędna nazwa indeksu '{ $name }'
+settings-catalog-path-empty = Pusta wartość index.path
+settings-catalog-missing = Brak katalogów indeksu
+settings-catalog-empty = Wymagany jest co najmniej jeden indeks
+settings-catalog-mix = Nie łącz [[index]] z dawnymi ustawieniami lokalizacji
 
 settings-folder-unknown = Nie można ustalić folderu konfiguracji na podstawie ścieżki pliku wykonywalnego. Sprawdź ścieżkę pliku wykonywalnego i uruchom narzędzie ponownie.
 settings-skill-root-empty = Zmienna SKILL_ROOT jest pusta. Ustaw ją na dostępny folder umiejętności albo usuń zmienną.
@@ -662,9 +691,42 @@ settings-section-not-table = Ustawienie { $setting } musi być w tabeli. Popraw 
 settings-string-required = Ustawienie { $setting } musi być tekstem. Popraw to ustawienie w wybranym pliku konfiguracji.
 settings-index-path-empty = Ustawienie index.path jest puste. Ustaw w nim ścieżkę pliku indeksu w wybranym pliku konfiguracji albo usuń ustawienie, aby użyć wartości domyślnej.
 settings-model-location-is-file = Ustawienie { $setting } wskazuje { $path }, a to jest plik. Ustaw w wybranym pliku konfiguracji ścieżkę folderu albo usuń ustawienie, aby użyć folderu models obok pliku wykonywalnego.
-settings-model-location-empty = Ustawienie { $setting } jest puste, więc używany jest folder modeli { $path }. Ustaw ścieżkę folderu albo usuń ustawienie.
 settings-cli-path-unresolved = Nie można ustalić ścieżki z wiersza poleceń na podstawie folderu wywołania. Sprawdź bieżący folder i uruchom narzędzie ponownie.
 settings-root-relative = Ustawienie skills.root musi być ścieżką bezwzględną, ale { $root } jest względna. Ustaw skills.root lub SKILL_ROOT na bezwzględną ścieżkę folderu.
 settings-selected-unreadable = Nie można odczytać jawnie wybranego pliku konfiguracji { $path }. Sprawdź uprawnienia i kodowanie pliku albo wybierz inny plik za pomocą --config PATH.
 settings-file-unreadable = Nie można odczytać pliku konfiguracji { $path }. Sprawdź uprawnienia i kodowanie pliku albo zmień jego nazwę, aby uruchomić z ustawieniami domyślnymi.
 settings-file-invalid = Nie można odczytać pliku konfiguracji { $path }: { $detail } w wierszu { $line }, w kolumnie { $column }. Popraw ten wiersz albo zmień nazwę pliku, aby uruchomić z ustawieniami domyślnymi.
+
+settings-root-entry = Pusta ścieżka w { $source }, pozycja { $entry }. Podaj ścieżkę lub usuń wpis.
+settings-path-env = Ustawienie { $setting } odwołuje się do pustej lub nieistniejącej zmiennej { $name }. Ustaw zmienną lub zmień ścieżkę.
+settings-log-name = Nieprawidłowa wartość log.name. Podaj nazwę pliku bez ścieżki.
+settings-no-skills = Nie znaleziono umiejętności w { $root }. Sprawdź pliki i wykluczenia. Zachowano poprzedni indeks.
+settings-embed-failed = Nie udało się zakodować { $failed } z { $total } umiejętności. Pierwszy błąd { $path }: { $reason }. Popraw go i uruchom skill-finder build.
+settings-disabled = ostrzeżenia: niedostępne
+    dziennik: wyłączony
+settings-skip-build = Ostrzeżenie: pominięto skill-finder podczas indeksowania: { $path }
+settings-migrate-help = Podaj jeden katalog docelowy. Pozostałe ścieżki będą pominięte z ostrzeżeniem.
+settings-extra-roots = Ostrzeżenie: migrate obsługuje jeden katalog docelowy. Użyto { $path }. Liczba pominiętych ścieżek: { $count }.
+settings-skip-migrate = Ostrzeżenie: pominięto skill-finder podczas migracji: { $path }
+settings-case = Nazwa folderu odpowiada skill-finder bez uwzględniania wielkości liter ASCII.
+settings-repository = Przetwarzanie repozytorium umiejętności: { $path }
+settings-root = katalog: { $path }
+settings-unavailable = katalogi: niedostępne (uruchom skill-finder build)
+settings-invalid-roots = Metadane skill_roots są niespójne. Uruchom skill-finder build.
+settings-secondary = Nie można przenieść do { $path } w dodatkowym katalogu { $root }. Wybierz inną ścieżkę przez --skill-root.
+
+## cli
+cli-selector-conflict = Wybierz --index-name albo --index-path.
+cli-transfer-selectors = Wybierz jedno źródło --source i inny cel --index-name bez --skill-source.
+## help
+help-opt-index-name = Wybierz indeksy po dokładnej nazwie. Domyślnie wszystkie w kolejności konfiguracji. Dla migrate wybierz jeden cel. Nie łącz z --index-path.
+help-opt-source = Przenieś umiejętności do --index-name. Filtruj przez --agent, wzorzec lub --regex. Zachowaj zakres i odśwież oba indeksy bez instalacji programu.
+## main
+main-invalid-name = Nieznana lub powtórzona nazwa indeksu "{ $name }".
+main-one-target = Wybierz jeden cel przez --index-name.
+main-root-outside = Wybierz katalog indeksu docelowego.
+main-unset = (nie ustawiono)
+main-group =
+    indeks: { $name }
+    opis: { $description }
+    ścieżka: { $path }

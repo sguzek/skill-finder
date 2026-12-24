@@ -1977,6 +1977,7 @@ dependencies = [
  "md5",
  "ort",
  "regex",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

@@ -32,6 +32,28 @@ impl Logger {
         }
     }
 
+    /// Use the configured file, or suppress all file access.
+    pub fn selected(path: Option<&Path>) -> Self {
+        Self {
+            path: path.unwrap_or(Path::new("")).to_owned(),
+        }
+    }
+    /// Whether diagnostics can be written to a file.
+    pub fn enabled(&self) -> bool {
+        !self.path.as_os_str().is_empty()
+    }
+    fn archive(&self, index: usize) -> PathBuf {
+        if self.path.ends_with("index.log") {
+            return self.path.with_file_name(ROTATIONS[index]);
+        }
+        let mut name = self.path.file_stem().unwrap_or_default().to_owned();
+        name.push(format!("-{}", index + 1));
+        if let Some(ext) = self.path.extension() {
+            name.push(".");
+            name.push(ext);
+        }
+        self.path.with_file_name(name)
+    }
     /// Returns the log file path.
     pub fn path(&self) -> PathBuf {
         self.path.clone()
@@ -39,6 +61,9 @@ impl Logger {
 
     /// Appends one RFC3339 UTC record, rotating an oversized current log first.
     pub fn write(&self, severity: &str, path: Option<&str>, message: &str) -> Result<(), String> {
+        if !self.enabled() {
+            return Ok(());
+        }
         if !matches!(severity, "INFO" | "WARN" | "ERROR") {
             return Err(t!(
                 msg::INDEXING_LOGGING_INVALID_SEVERITY,
@@ -58,6 +83,9 @@ impl Logger {
     /// A build that lost the lock race must not rename the log: the winning build is writing it.
     /// A failed write is ignored because the caller is already stopping with a clearer error.
     pub(crate) fn write_lock_warning(&self, message: &str) {
+        if !self.enabled() {
+            return;
+        }
         let _ = self.append("WARN", None, message);
     }
 
@@ -84,6 +112,9 @@ impl Logger {
     /// comes from the last build that completed. Archives are read oldest first so that a build
     /// split by a rotation is still counted whole.
     pub fn completed_warnings(&self) -> Result<usize, String> {
+        if !self.enabled() {
+            return Ok(0);
+        }
         let mut scan = BuildScan::default();
         for path in self.log_paths() {
             let Some(text) = read_log_text(&path)? else {
@@ -99,9 +130,9 @@ impl Logger {
     /// The four log files, oldest first, so lines are read in the order they were written.
     fn log_paths(&self) -> [PathBuf; 4] {
         [
-            self.path.with_file_name("index.log.3"),
-            self.path.with_file_name("index.log.2"),
-            self.path.with_file_name("index.log.1"),
+            self.archive(2),
+            self.archive(1),
+            self.archive(0),
             self.path.clone(),
         ]
     }
@@ -133,12 +164,12 @@ impl Logger {
     /// Drops the oldest archive, moves each newer archive one slot older, and moves the current
     /// log to the first slot.
     fn rotate(&self) -> Result<(), String> {
-        let oldest = self.path.with_file_name(ROTATIONS[2]);
+        let oldest = self.archive(2);
         remove_if_exists(&oldest)?;
         for index in (0..2).rev() {
             self.shift_rotation(index)?;
         }
-        let first = self.path.with_file_name(ROTATIONS[0]);
+        let first = self.archive(0);
         remove_if_exists(&first)?;
         fs::rename(&self.path, &first)
             .map_err(|e| io_error(msg::INDEXING_LOGGING_OP_ROTATE, &self.path, &e))
@@ -146,11 +177,11 @@ impl Logger {
 
     /// Moves archive `index` one slot older when it exists.
     fn shift_rotation(&self, index: usize) -> Result<(), String> {
-        let source = self.path.with_file_name(ROTATIONS[index]);
+        let source = self.archive(index);
         if !source.exists() {
             return Ok(());
         }
-        let destination = self.path.with_file_name(ROTATIONS[index + 1]);
+        let destination = self.archive(index + 1);
         remove_if_exists(&destination)?;
         fs::rename(&source, &destination)
             .map_err(|e| io_error(msg::INDEXING_LOGGING_OP_ROTATE, &source, &e))

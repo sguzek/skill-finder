@@ -13,4 +13,4 @@ Resolve one effective configuration for discovery, embedding, and output. Use th
 
 ## Acceptance conditions
 
-With competing values in all supported sources, the effective value follows the stated precedence. Command-line exclusion globs add to configured exclusions. Every invalid setting stops the command before an index is published. A valid empty `skills.root` resolves to the documented inferred root.
+With competing values in all supported sources, the effective value follows the stated precedence. Command-line exclusion globs add to configured exclusions. Every invalid setting stops the command before an index is published. A blank `skills.root` follows the [default selection rules](config-contract.md#generated-configuration-and-defaults).
